@@ -74,6 +74,12 @@ Actions 自动建 Tag 和 Release，三平台资产带 SHA-256 校验文件。
 界面规范在 [docs/ui-design.md](docs/ui-design.md)，
 性能数据在 [docs/perf.md](docs/perf.md)。
 
+## 参考
+
+界面布局参考 FinalShell 和 Finallyshell，代码是自己写的，
+和它们没有关系。终端核心用 Ghostty 的 libghostty-vt，
+界面框架用 MyGo。
+
 ## 许可
 
 MIT。界面图标来自 Lucide（ISC），不打包字体，全用系统字体。
