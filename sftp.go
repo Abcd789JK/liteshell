@@ -254,10 +254,10 @@ func (a *app) fileTable() {
 		}
 	}
 	// 表头高跟主题 Spacing 走（8 倍，默认 32）：右松密度局部主题
-	// 设 3.75，表头 30 与行高一致；复制当前窗口主题只改 Spacing。
+	// 设 3.25，表头 26 与行高一致；复制当前窗口主题只改 Spacing。
 	ui.Themed(func() *ui.Theme {
 		c := *ui.Current().Theme()
-		c.Spacing = 3.75
+		c.Spacing = 3.25
 		return &c
 	}).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Transparent)).Children(func() {
 		a.fileTableInner(cols)

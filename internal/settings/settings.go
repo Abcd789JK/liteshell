@@ -265,7 +265,7 @@ func ValidRecent(ids []string, valid map[string]bool) []string {
 func Default() Settings {
 	return Settings{
 		Theme:               ThemeSystem,
-		TerminalFontSize:    14,
+		TerminalFontSize:    12,
 		MonitorIntervalSec:  2,
 		FollowCd:            true,
 		ConfirmCloseWindow:  true,

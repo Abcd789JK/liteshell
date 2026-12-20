@@ -165,7 +165,7 @@ func (a *app) connWindowView() {
 			// 一条连接都没有时藏表头，和密钥管理一致；只是过滤无结果时留着。
 			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
-				ui.Row().Style(s.Height(32), s.Margin(space2, space2, 0, space2),
+				ui.Row().Style(s.Height(28), s.Margin(space2, space2, 0, space2),
 					s.Padding(0, 8+scrollGutter, 0, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
 					s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
@@ -554,9 +554,9 @@ func (a *app) deselectConn() {
 // quickEmptyButtons 快速连接空状态双按钮：新建连接在上、连接管理在下。
 func (a *app) quickEmptyButtons() {
 	ui.Column().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
-		ui.PrimaryButton("＋ 新建连接").Style(btnPrimary, s.Width(160), s.Height(36), s.FontSize(textEmphasis)).
+		ui.PrimaryButton("＋ 新建连接").Style(btnPrimary, s.Width(160), s.Height(32), s.FontSize(textEmphasis)).
 			OnClick(func() { a.openConnWindow(); a.openForm(nil, "") })
-		ui.Button("连接管理").Style(btn, s.Width(160), s.Height(36), s.FontSize(textEmphasis)).
+		ui.Button("连接管理").Style(btn, s.Width(160), s.Height(32), s.FontSize(textEmphasis)).
 			OnClick(a.openConnWindow)
 	})
 }
@@ -608,7 +608,7 @@ func (a *app) connPicker() {
 					return
 				}
 				// 内缩圆角表头，消除方角外露。
-				ui.Row().Style(s.Height(30), s.Margin(space2, space2, 0, space2),
+				ui.Row().Style(s.Height(26), s.Margin(space2, space2, 0, space2),
 					s.Padding(0, space5+scrollGutter, 0, space5), s.Gap(space4),
 					s.Align(s.Center), s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))

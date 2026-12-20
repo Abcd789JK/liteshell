@@ -876,7 +876,7 @@ func (a *app) rightPane() {
 		}
 		_, bottom, _ := a.defaultLayout()
 		a.bottomSplit = ui.SplitVertical(a.sftpH, a.termPane, a.bottomPane).Second().
-			// 限值动态读收起状态：收起时下限同步降到页签条高 39 且锁死
+			// 限值动态读收起状态：收起时下限同步降到页签条高 37 且锁死
 			// （拖不动），不然分隔条把高度钳回 120、页签条下留空白带。
 			LimitsFunc(func(room float32) ui.SplitLimits {
 				if a.bottomHidden.Peek() {
@@ -1859,7 +1859,7 @@ func (a *app) formDialog() {
 				// 表格：边框圆角，空白点击取消选中，行点击选中、双击编辑。
 				ui.Column().Style(s.Background(cPanel), s.BorderWidth(1), s.BorderColor(cBorder),
 					s.Radius(radiusControl), s.MinHeight(220)).OnClick(func() { a.fwdSel.Set(-1) }).Children(func() {
-					ui.Row().Style(s.Height(32), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
+					ui.Row().Style(s.Height(28), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
 						s.Background(cTableHead), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 						s.Radius(radiusControl, radiusControl, 0, 0)).Children(func() {
 						head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
@@ -1880,7 +1880,7 @@ func (a *app) formDialog() {
 						for i, r := range a.fwdRules {
 							i, r := i, r
 							ui.Row().Style(s.Dynamic(func() s.Attr {
-								base := s.Of(s.Direction(s.Horizontal), s.Height(36), s.Padding(0, space5),
+								base := s.Of(s.Direction(s.Horizontal), s.Height(32), s.Padding(0, space5),
 									s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
 									s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 									s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
@@ -1937,7 +1937,7 @@ func (a *app) formDialog() {
 				for i, pg := range pages {
 					i, pg := i, pg
 					ui.Row().Style(s.Dynamic(func() s.Attr {
-						base := s.Of(s.Direction(s.Horizontal), s.Height(32), s.Padding(0, 12, 0, 10), s.Gap(space4),
+						base := s.Of(s.Direction(s.Horizontal), s.Height(28), s.Padding(0, 12, 0, 10), s.Gap(space4),
 							s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 							s.FontSize(textBody), s.TextColor(cText), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
 							s.BorderWidth(1), s.BorderColor(s.Transparent))

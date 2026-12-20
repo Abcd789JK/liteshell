@@ -84,7 +84,7 @@ func (a *app) keyWindowView() {
 			// 整表空时藏表头，和连接管理一致；有数据才出列名。
 			ui.Show(func() bool { a.keyVer.Get(); return len(a.cfg.Keys) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
-				ui.Row().Style(s.Height(32), s.Margin(space2, space2, 0, space2),
+				ui.Row().Style(s.Height(28), s.Margin(space2, space2, 0, space2),
 					s.Padding(0, 8+scrollGutter, 0, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
 					s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))

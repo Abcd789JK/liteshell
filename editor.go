@@ -205,10 +205,10 @@ func (ed *editorWin) view() {
 
 // tabBar 顶部标签条：文件名标签（未保存圆点/关闭钮）+ 保存按钮。
 func (ed *editorWin) tabBar() {
-	ui.Row().Style(s.Height(36), s.Padding(0, space3, 0, 0), s.Gap(space3), s.Align(s.Center),
+	ui.Row().Style(s.Height(32), s.Padding(0, space3, 0, 0), s.Gap(space3), s.Align(s.Center),
 		s.Background(cMaterial), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder),
 		s.Radius(radiusPanel, radiusPanel, 0, 0)).Children(func() {
-		ui.Row().Style(s.Height(36), s.Padding(0, space3, 0, space5), s.Gap(space3), s.Align(s.Center),
+		ui.Row().Style(s.Height(32), s.Padding(0, space3, 0, space5), s.Gap(space3), s.Align(s.Center),
 			s.Background(cPanel), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cAccent),
 			s.NoShrink(true)).Children(func() {
 			ui.Icon(iconSized(iconFile, 14)).Style(s.FontSize(textBody), s.TextColor(cFileConfig), s.NoShrink(true))

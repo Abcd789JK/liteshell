@@ -486,7 +486,7 @@ func TestUIShots(t *testing.T) {
 	if send.X < 245 {
 		t.Errorf("命令框不应横跨监控栏 send.X=%v", send.X)
 	}
-	// 页签条：页签高 24（点击区下限），整条 39。
+	// 页签条：页签高 24（点击区下限），整条 37。
 	if fileTab.H < 24 || fileTab.H > 26 {
 		t.Errorf("底部页签高度应为 24 左右，实际 %v", fileTab.H)
 	}
@@ -954,7 +954,7 @@ func TestBottomTabBarAboveContent(t *testing.T) {
 		t.Errorf("页签条应在内容区上方: tab=%+v head=%+v", tab, head)
 	}
 	tt.Close()
-	// 同一窗口里收起：高度真释放到 39，页签条在底边无空白带；展开恢复。
+	// 同一窗口里收起：高度真释放到 37，页签条在底边无空白带；展开恢复。
 	a.bottomHidden.Set(false)
 	a.sftpH.Set(h)
 	tt = ui.NewTester(a.view, 1440, 900)
@@ -967,7 +967,7 @@ func TestBottomTabBarAboveContent(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	if a.sftpH.Peek() != bottomBarH {
-		t.Errorf("收起后底栏高应 39，实测 %v", a.sftpH.Peek())
+		t.Errorf("收起后底栏高应 37，实测 %v", a.sftpH.Peek())
 	}
 	if tab, ok := tt.Find("文件"); !ok || tab.Y < 860 || tab.Y+tab.H > 900 {
 		t.Errorf("收起后页签条应在底边无空白: %+v ok=%v", tab, ok)

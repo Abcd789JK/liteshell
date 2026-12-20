@@ -330,7 +330,7 @@ func (a *app) settingsWindowView() {
 			for i, name := range setPages {
 				i, name := i, name
 				ui.Row().Style(s.Dynamic(func() s.Attr {
-					base := s.Of(s.Direction(s.Horizontal), s.Height(32), s.Padding(0, 12, 0, 10), s.Gap(space4),
+					base := s.Of(s.Direction(s.Horizontal), s.Height(28), s.Padding(0, 12, 0, 10), s.Gap(space4),
 						s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 						s.FontSize(textBody), s.TextColor(cText), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
 						s.BorderWidth(1), s.BorderColor(s.Transparent))

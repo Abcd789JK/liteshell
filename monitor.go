@@ -15,11 +15,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// monRowH 监控小表行高：28（13px 小表字，行距留呼吸感）。
-const monRowH = 28
+// monRowH 监控小表行高：24（11px 小表字，行距留呼吸感）。
+const monRowH = 24
 
-// diskRowH 磁盘行高：文字 25 + 间隔 1 + 用量细条 3 + 底边框 1。
-const diskRowH = 30
+// diskRowH 磁盘行高：文字 21 + 间隔 1 + 用量细条 3 + 底边框 1。
+const diskRowH = 26
 
 // monView 是一次监控快照，界面只读它。
 type monView struct {
@@ -321,7 +321,7 @@ func (a *app) monitorBody() {
 	a.monDivider()
 	// 磁盘表：全部挂载都列，撑满监控列剩余高度；装不下才表内滚动。
 	// 最小高留表头+6 行，矮窗口靠外层滚动看全，不挤没上面内容。
-	ui.Column().Style(s.Grow(1), s.MinHeight(26+6*diskRowH), s.Gap(space2)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.MinHeight(22+6*diskRowH), s.Gap(space2)).Children(func() {
 		a.tableHead([]tableCol{{label: "挂载路径"}, {label: "已用/总量", width: 114, alignEnd: true}}, scrollGutter)
 		ui.Dynamic(func() {
 			disks := a.mon().disks
@@ -346,7 +346,7 @@ func (a *app) monitorBody() {
 						// 每行底部一条 3px 用量细条（全行一致，不只根目录）。
 						ui.Column().Style(s.Height(diskRowH), s.Padding(0, space2), s.Gap(1),
 							s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
-							ui.Row().Style(s.Height(25), s.Gap(space2), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Height(21), s.Gap(space2), s.Align(s.Center)).Children(func() {
 								ui.Text(d.Mount).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
 									s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(d.Mount)
 								ui.Text(monitor.DiskSize(float64(d.UsedKB)*1024)+"/"+
@@ -418,7 +418,7 @@ func (a *app) monDivider() {
 // tableHead 监控小表表头；extraRight 是表体在内层滚动区时表头同步
 // 多留的右侧宽度（scrollGutter），保证末列右缘对齐。
 func (a *app) tableHead(cols []tableCol, extraRight float32) {
-	ui.Row().Style(s.Height(26), s.Padding(0, 4+extraRight, 0, 4), s.Gap(space2), s.Align(s.Center),
+	ui.Row().Style(s.Height(22), s.Padding(0, 4+extraRight, 0, 4), s.Gap(space2), s.Align(s.Center),
 		s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
 		for _, c := range cols {
 			label := c.label
@@ -439,7 +439,7 @@ func (a *app) tableHead(cols []tableCol, extraRight float32) {
 				continue
 			}
 			// 可点表头整格可点，悬停变底；宽度与数据列一致不挪位。
-			ui.Row().Style(s.Width(c.width), s.Height(24), s.Align(s.Center),
+			ui.Row().Style(s.Width(c.width), s.Height(20), s.Align(s.Center),
 				s.Radius(radiusSmall), s.Cursor(s.CursorPointer), s.NoShrink(true),
 				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).
 				Focusable().Role(ui.RoleButton).Label(func() string {
@@ -590,7 +590,7 @@ func (a *app) ifaceSelect() {
 }
 
 // chartCaption 图上方一行：左标签、右峰值。两图共用，同高、基线对齐，
-// 标签和峰值同为 12px 次要字，左右缘和占用条、表头同一条线。
+// 标签和峰值同为 11px 次要字，左右缘和占用条、表头同一条线。
 func (a *app) chartCaption(left func(), right func() string) {
 	ui.Row().Style(s.Height(20), s.Gap(space3), s.Align(s.Baseline)).Children(func() {
 		left()

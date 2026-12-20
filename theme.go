@@ -96,20 +96,20 @@ const scrollGutter = 6
 
 // 字号/间距/尺寸 token：新代码只用这些，不再散写数值。
 const (
-	textCaption  = 13
-	textBody     = 14
-	textEmphasis = 15
-	textTitle    = 16
+	textCaption  = 11
+	textBody     = 12
+	textEmphasis = 13
+	textTitle    = 14
 	space1       = 2
 	space2       = 4
 	space3       = 6
 	space4       = 8
 	space5       = 12
 	space6       = 16
-	controlH     = 30
-	rowH         = 30
-	treeRowH     = 24  // 左紧：目录树行高（14px 字）
-	fileRowH     = 30  // 右松：文件表行高（14px 字）
+	controlH     = 26
+	rowH         = 26
+	treeRowH     = 20  // 左紧：目录树行高（12px 字）
+	fileRowH     = 26  // 右松：文件表行高（12px 字）
 	dlgS         = 360 // 单字段弹窗
 	dlgM         = 400 // 确认/权限弹窗
 	dlgL         = 460 // 表单/指纹/系统信息弹窗
@@ -165,8 +165,8 @@ func fileIconColor(cat string) s.Color {
 	}
 }
 
-// 字号梯度：次要 13、正文 14、强调 15、标题 16；粗细全常规，数字路径等宽。
-// 间距 2 的网格（常用 2/4/6/8/10/12），面板内边距 12，表格行高 28，圆角三档见 radiusControl 等，控件高 28。
+// 字号梯度照 FinalShell：次要 11、正文 12、强调 13、标题 14；粗细全常规，数字路径等宽。
+// 间距 2 的网格（常用 2/4/6/8/10/12），面板内边距 12，表格行高 26，圆角三档见 radiusControl 等，控件高 26。
 // 静态面板零阴影，阴影只给分段选中片、弹窗等浮层。
 var (
 	fill      = s.Of(s.Width(s.Fill), s.Height(s.Fill))
@@ -180,19 +180,19 @@ var (
 	// 按钮三级：主（蓝底白字）、次（白底细边）、幽灵（无边框）。
 	// 按钮一律 NoShrink：MyGo 布局默认 flex-shrink 1，空间不够会把
 	// 按钮压窄、文字折行；要让的空间由搜索框/地址框这类输入框让。
-	btn = s.Of(s.FontSize(textBody), s.Height(30), s.Padding(0, space5), s.Radius(radiusControl), s.NoShrink(true),
+	btn = s.Of(s.FontSize(textBody), s.Height(26), s.Padding(0, space5), s.Radius(radiusControl), s.NoShrink(true),
 		s.Background(cPanel), s.TextColor(cText),
 		s.BorderWidth(1), s.BorderColor(cBorderStrong),
 		s.Hover(s.Background(cHover), s.BorderColor(cBorderHover)),
 		s.Pressed(s.Background(cPressed)),
 		s.Disabled(s.TextColor(cDisabled), s.Background(cPanel)))
-	btnPrimary = s.Of(s.FontSize(textBody), s.Height(30), s.Padding(0, 14), s.Radius(radiusControl), s.NoShrink(true),
+	btnPrimary = s.Of(s.FontSize(textBody), s.Height(26), s.Padding(0, 14), s.Radius(radiusControl), s.NoShrink(true),
 		s.Background(cAccentBtn), s.TextColor(cWhite),
 		s.BorderWidth(1), s.BorderColor(cAccentBtn),
 		s.Hover(s.Background(cAccentBtnHot), s.BorderColor(cAccentBtnHot)),
 		s.Pressed(s.Background(cAccentBtnPressed), s.BorderColor(cAccentBtnPressed)),
 		s.Disabled(s.Background(cDisabled), s.BorderColor(cDisabled)))
-	btnGhost = s.Of(s.FontSize(textBody), s.Height(30), s.Padding(0, 10), s.Radius(radiusControl), s.NoShrink(true),
+	btnGhost = s.Of(s.FontSize(textBody), s.Height(26), s.Padding(0, 10), s.Radius(radiusControl), s.NoShrink(true),
 		s.TextColor(cMuted), s.Cursor(s.CursorPointer),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.Background(cHover), s.TextColor(cText)),
@@ -210,14 +210,14 @@ var (
 		s.Radius(radiusControl), s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)),
 		s.Pressed(s.Background(cPressed)),
 		s.BorderWidth(1), s.BorderColor(s.Transparent))
-	// 表格行 28 高，底部分隔线。
-	fileRow = s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, space4), s.Gap(space4),
+	// 表格行 26 高，底部分隔线。
+	fileRow = s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, space4), s.Gap(space4),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
 
 	// 终端标签：激活白底描边，非激活透明灰字，关闭钮是文字。
-	tabChip = s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 2, 0, 10),
+	tabChip = s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, 2, 0, 10),
 		s.Gap(space2), s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 		s.TextColor(cMuted), s.FontSize(textBody), s.Hover(s.Background(cHover), s.TextColor(cText)),
 		s.Pressed(s.Background(cPressed)), s.Focused(s.Background(cHover), s.TextColor(cText)),
@@ -238,12 +238,12 @@ var (
 		s.Focused(s.Opacity(1)))
 
 	// 顶部工具栏：整行实色材质底 + 底部分隔线，按钮标签都在这一条里。
-	// 整条高 37（按钮 28 + 上下内边距 4 + 分隔线 1）。
+	// 整条高 35（按钮 26 + 上下内边距 4 + 分隔线 1）。
 	bar = s.Of(s.Padding(4, 10), s.Gap(space3), s.Align(s.Center), s.Background(cToolbar),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder))
 
 	// 底部页签：分段胶囊，灰轨道 + 选中白片微阴影。页签高 24（点击区下限），
-	// 轨道 28，页签条整条 39（收起按钮 30 + 外层上下内边距 4 + 分隔线 1）。
+	// 轨道 28，页签条整条 37（轨道 28 + 外层上下内边距 4 + 分隔线 1）。
 	bottomTabTrack = s.Of(s.Direction(s.Horizontal), s.Padding(space1), s.Gap(space1),
 		s.Radius(radiusControl+2), s.Background(cTrack), s.NoShrink(true))
 	// Height 24 固定：页签高不随字体行高变，没中文字体的机器上也保持点击区。
@@ -265,8 +265,8 @@ var (
 	treeRowOn = s.Of(treeRow, s.Background(cSelection), s.TextColor(cText),
 		s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 
-	// 图标按钮：26 宽 28 高，悬停出底色，禁用变淡。
-	toolBtn = s.Of(s.Direction(s.Horizontal), s.Width(26), s.Height(30), s.NoShrink(true),
+	// 图标按钮：26 宽 26 高，悬停出底色，禁用变淡。
+	toolBtn = s.Of(s.Direction(s.Horizontal), s.Width(26), s.Height(26), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusControl), s.TextColor(cMuted),
 		s.Cursor(s.CursorPointer),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
@@ -280,7 +280,7 @@ var (
 		s.Hover(s.Background(cRedBtnHot), s.BorderColor(cRedBtnHot)),
 		s.Pressed(s.Background(cRedBtnPressed), s.BorderColor(cRedBtnPressed)))
 
-	// 弹窗：圆角 14、柔和阴影，标题 15，内容区留白 18。
+	// 弹窗：圆角 14、柔和阴影，标题 14，内容区留白 18。
 	dlgPanel = s.Of(s.Padding(18), s.Gap(space5), s.Background(cPanel), s.Radius(radiusPanel),
 		s.BorderWidth(1), s.BorderColor(cBorder),
 		s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: s.RGBA(15, 23, 42, 0.16)}),
@@ -289,9 +289,9 @@ var (
 		s.Enter(s.Opacity(0), s.Scale(0.98)), s.Exit(s.Opacity(0), s.Scale(0.99)))
 	dlgTitle = s.Of(s.FontSize(textTitle), s.TextColor(cText))
 	// 弹窗底部按钮：紧凑定宽，容器右对齐（取消左、确定右）。
-	dlgBtn        = s.Of(btn, s.MinWidth(88), s.Height(32), s.Padding(0, space6), s.FontSize(textEmphasis))
-	dlgBtnPrimary = s.Of(btnPrimary, s.MinWidth(88), s.Height(32), s.Padding(0, space6), s.FontSize(textEmphasis))
-	dlgBtnDanger  = s.Of(btnDanger, s.MinWidth(88), s.Height(32), s.Padding(0, space6), s.FontSize(textEmphasis))
+	dlgBtn        = s.Of(btn, s.MinWidth(88), s.Height(28), s.Padding(0, space6), s.FontSize(textEmphasis))
+	dlgBtnPrimary = s.Of(btnPrimary, s.MinWidth(88), s.Height(28), s.Padding(0, space6), s.FontSize(textEmphasis))
+	dlgBtnDanger  = s.Of(btnDanger, s.MinWidth(88), s.Height(28), s.Padding(0, space6), s.FontSize(textEmphasis))
 	// 浮层（历史/下拉/菜单面板）统一：圆角 10、边框、阴影、150ms 进 100ms 出。
 	popoverPanel = s.Of(s.Background(cPanel), s.Radius(radiusControl+2),
 		s.BorderWidth(1), s.BorderColor(cBorder),

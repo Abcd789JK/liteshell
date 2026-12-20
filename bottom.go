@@ -24,7 +24,7 @@ const (
 )
 
 // bottomBarH 底栏收起后只剩页签条的高度。
-const bottomBarH = 39
+const bottomBarH = 37
 
 // toggleBottom 收起/展开底部面板：收起只留页签条，终端吃满；
 // 状态存 settings，重启保持。传输在后台队列里跑，隐藏不中断。
@@ -46,7 +46,7 @@ func (a *app) toggleBottom() {
 }
 
 // bottomPane 页签条在上、内容区在下。命令框在终端列底部。
-// 收起时只剩页签条 39，终端吃满、无空白带。
+// 收起时只剩页签条 37，终端吃满、无空白带。
 func (a *app) bottomPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(cPanel)).Children(func() {
 		ui.Row().Style(s.Padding(4, 10), s.Align(s.Center), s.NoShrink(true),
@@ -476,7 +476,7 @@ func (a *app) transferRows(paneEl ui.Element) {
 		} else if rec.Percent() < 0 {
 			frac = -1 // 总量未知，活动条
 		}
-		ui.Row().Style(fileRow, s.Height(36)).Children(func() {
+		ui.Row().Style(fileRow, s.Height(32)).Children(func() {
 			ui.Text(rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(140), s.MaxLines(1), s.Ellipsis("…")).
 				TooltipTruncated().Description(rec.Name)
 			ui.Row().Style(s.Width(transferDirW), s.NoShrink(true), s.Gap(space2), s.Align(s.Center)).Children(func() {
@@ -587,7 +587,7 @@ func (a *app) cmdGroupList() {
 }
 
 func (a *app) cmdGroupRow(name string, count int, on bool, onClick func(), menu func(*ui.Menu)) {
-	style := s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 10, 0, 6), s.Gap(space3),
+	style := s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, 10, 0, 6), s.Gap(space3),
 		s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
