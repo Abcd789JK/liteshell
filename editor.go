@@ -51,7 +51,7 @@ func (a *app) openEditor(t *tab, e files.Entry) {
 func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 	buf := editor.NewBuffer(content)
 	buf.SetLanguage(languageFor(name))
-	st := &editor.State{Buffer: buf, LineNumbers: editor.LineNumbersOn}
+	st := &editor.State{Buffer: buf, LineNumbers: editor.LineNumbersOn, KeepScrollbars: true}
 	status := ui.NewSignal("已打开")
 	closed := &atomic.Bool{}
 	ed := &editorWin{alerts: newAlertCenter(), app: a, tab: t, name: name, remote: remote, ending: ending,

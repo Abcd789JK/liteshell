@@ -90,7 +90,7 @@ func (a *app) keyWindowView() {
 					ui.Text("路径").Style(head, s.Grow(1), s.MinWidth(160))
 				})
 			})
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(0), s.Padding(4, scrollGutter, 4, 0)).Children(func() {
 					ui.Dynamic(a.keyRows)
 				})

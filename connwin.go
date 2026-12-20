@@ -161,7 +161,7 @@ func (a *app) connWindowView() {
 					ui.Text("备注").Style(head, s.Grow(1), s.MinWidth(120), s.MaxWidth(420))
 				})
 			})
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(0), s.Padding(4, scrollGutter, 4, 0)).Children(func() {
 					ui.Dynamic(a.connRows)
 				})
@@ -569,7 +569,7 @@ func (a *app) connPicker() {
 				ui.Text("文件夹").Style(head, s.Width(260), s.NoShrink(true))
 				ui.Text("用户名").Style(head, s.Width(160), s.NoShrink(true))
 			})
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(0), s.Padding(4, scrollGutter, 4, 0)).Children(func() {
 					ui.Dynamic(a.quickList)
 				})

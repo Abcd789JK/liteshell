@@ -9,7 +9,7 @@ import (
 
 func TestDefaults(t *testing.T) {
 	d := Default()
-	if d.Theme != ThemeSystem || d.TerminalFontSize != 13 || d.MonitorIntervalSec != 2 ||
+	if d.Theme != ThemeSystem || d.TerminalFontSize != 14 || d.MonitorIntervalSec != 2 ||
 		!d.FollowCd || !d.ConfirmCloseWindow || d.ConfirmCloseSession || d.SchemeFollowAppearance || !d.AutoSelectTab || !d.DangerConfirm {
 		t.Errorf("defaults = %+v", d)
 	}
@@ -32,7 +32,7 @@ func TestLoadMissingAndPartial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Theme != ThemeDark || s.FollowCd || s.TerminalFontSize != 13 ||
+	if s.Theme != ThemeDark || s.FollowCd || s.TerminalFontSize != 14 ||
 		s.Window.Width != 1000 || s.Window.X != 10 || !s.Window.HasPos || s.Window.LeftW != 244 {
 		t.Errorf("partial = %+v", s)
 	}

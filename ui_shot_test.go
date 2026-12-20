@@ -632,8 +632,8 @@ func TestFilesToolbarOneRow(t *testing.T) {
 	}
 }
 
-// TestFileTableCompact 文件表右松密度：表头 28（局部主题 Spacing 3.5）、
-// 行高 28（13px 字）；窄宽大小/修改时间列仍在画面内。
+// TestFileTableCompact 文件表右松密度：表头 30（局部主题 Spacing 3.75）、
+// 行高 30（14px 字）；窄宽大小/修改时间列仍在画面内。
 func TestFileTableCompact(t *testing.T) {
 	a := fakeApp(t)
 	tt := ui.NewTester(a.filesPane, 900, 420)
@@ -649,9 +649,9 @@ func TestFileTableCompact(t *testing.T) {
 	if d := r1.Y - r0.Y; d != fileRowH {
 		t.Errorf("文件行距应 %v，实测 %v（r0=%+v r1=%+v）", fileRowH, d, r0, r1)
 	}
-	// 表头文字居中于 28 高表头、首行文字居中于 28 高行：中心距约 28。
-	if d := (r0.Y + r0.H/2) - (head.Y + head.H/2); d > 29 {
-		t.Errorf("表头应为 28，表头到首行中心距 %v（head=%+v r0=%+v）", d, head, r0)
+	// 表头文字居中于 30 高表头、首行文字居中于 30 高行：中心距约 30。
+	if d := (r0.Y + r0.H/2) - (head.Y + head.H/2); d > fileRowH+1 {
+		t.Errorf("表头应为 30，表头到首行中心距 %v（head=%+v r0=%+v）", d, head, r0)
 	}
 	// 900 宽文件面板全列可见：用户组表头不省略、右缘不超出画面。
 	if owner, ok := tt.Find("用户组"); !ok || owner.X+owner.W > 900 {
@@ -957,5 +957,71 @@ func TestLayoutStableAcrossMinimize(t *testing.T) {
 	if size2.X-name2.X != off {
 		t.Errorf("resize 往返后文件名列宽应不变，改前偏移 %v 改后 %v", off, size2.X-name2.X)
 	}
+	tt.Close()
+}
+
+// thumbPixels 数右缘 20px 内滑块色像素：滑块叠浅色底实测
+// (167,168,174)~(174,174,179)，与底色 (238+) 拉开。
+func thumbPixels(tt *ui.Tester) int {
+	img := tt.Image()
+	b := img.Bounds()
+	n := 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Max.X - 20; x < b.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			if c.R >= 158 && c.R <= 184 && c.G >= c.R && c.G-c.R <= 3 && c.B-c.R >= 3 && c.B-c.R <= 9 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// TestScrollbarOverflowOnly 滚动条规则：内容溢出才出现且常显
+// （指针不在上面也画），不满一屏不画。监控磁盘表与文件表各一例。
+func TestScrollbarOverflowOnly(t *testing.T) {
+	a := fakeApp(t)
+	// 监控 560 高：磁盘表溢出，滑块常显。
+	tt := ui.NewTester(a.monitorPane, 220, 560)
+	tt.Frame()
+	tt.Frame()
+	if n := thumbPixels(tt); n < 200 {
+		t.Errorf("监控溢出时右缘应有常显滑块，滑块像素仅 %d", n)
+	}
+	saveTesterShot(t, "scrollbar-monitor-overflow", tt)
+	tt.Close()
+	// 监控 1500 高：内容不满，右缘无滑块。
+	tt = ui.NewTester(a.monitorPane, 220, 1500)
+	tt.Frame()
+	tt.Frame()
+	if n := thumbPixels(tt); n > 80 {
+		t.Errorf("监控不满一屏时不应画滑块，滑块像素 %d", n)
+	}
+	saveTesterShot(t, "scrollbar-monitor-fit", tt)
+	tt.Close()
+	// 文件表 40 项 420 高：溢出常显；6 项 800 高：不画。
+	dense := make([]files.Entry, 0, 40)
+	for i := 1; i <= 40; i++ {
+		dense = append(dense, files.Entry{Name: "file-" + strconv.Itoa(i) + ".txt",
+			Size: int64(i * 1024), ModTime: time.Now(), Mode: 0o644})
+	}
+	saved := a.fileList.Peek()
+	a.fileList.Set(dense)
+	tt = ui.NewTester(a.filesPane, 900, 420)
+	tt.Frame()
+	tt.Frame()
+	if n := thumbPixels(tt); n < 200 {
+		t.Errorf("文件表溢出时右缘应有常显滑块，滑块像素仅 %d", n)
+	}
+	saveTesterShot(t, "scrollbar-files-overflow", tt)
+	tt.Close()
+	a.fileList.Set(saved)
+	tt = ui.NewTester(a.filesPane, 900, 800)
+	tt.Frame()
+	tt.Frame()
+	if n := thumbPixels(tt); n > 80 {
+		t.Errorf("文件表不满一屏时不应画滑块，滑块像素 %d", n)
+	}
+	saveTesterShot(t, "scrollbar-files-fit", tt)
 	tt.Close()
 }

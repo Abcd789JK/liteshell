@@ -213,8 +213,8 @@ func (a *app) fileTable() {
 			a.updateSettings(func(st *settings.Settings) { st.FileColumnWidths = widths })
 		}
 	})
-	// 列宽收紧让大小/修改时间在窄宽也露出来：13px 字下限总和 452（含文件名
-	// 64），900 窗口文件表约 480 全列可见；再窄类型/权限/用户组先缩到
+	// 列宽收紧让大小/修改时间在窄宽也露出来：14px 字下限总和 486（含文件名
+	// 72），900 窗口文件表约 480 时类型/权限/用户组先缩、大小/时间不截断；再窄类型/权限/用户组先缩到
 	// 下限截断悬停看全，大小/时间下限仍够放下数值不截断。
 	// 文件名封顶 420：宽窗多余宽度留白在右侧，右列跟在文件名后不贴右缘。
 	// 框架 MaxWidth 只限拖拽不限弹性分配，文件名定宽按面板宽算并封顶 420。
@@ -222,11 +222,11 @@ func (a *app) fileTable() {
 	// 窄窗按可用宽等比压 MaxWidth，手动宽度不破坏全列可见，宽了自动恢复。
 	cols := []ui.TableColumn{
 		{Title: "文件名", ID: "name", Width: 420, MinWidth: 72, MaxWidth: 1200, Sortable: true},
-		{Title: "大小", ID: "size", Width: 76, MinWidth: 68, MaxWidth: 400, Sortable: true, Align: s.End},
-		{Title: "类型", ID: "type", Width: 68, MinWidth: 44, MaxWidth: 400},
-		{Title: "修改时间", ID: "time", Width: 140, MinWidth: 132, MaxWidth: 400, Sortable: true},
-		{Title: "权限", ID: "mode", Width: 80, MinWidth: 72, MaxWidth: 400},
-		{Title: "用户组", ID: "owner", Width: 72, MinWidth: 64, MaxWidth: 400},
+		{Title: "大小", ID: "size", Width: 82, MinWidth: 74, MaxWidth: 400, Sortable: true, Align: s.End},
+		{Title: "类型", ID: "type", Width: 74, MinWidth: 48, MaxWidth: 400},
+		{Title: "修改时间", ID: "time", Width: 152, MinWidth: 144, MaxWidth: 400, Sortable: true},
+		{Title: "权限", ID: "mode", Width: 86, MinWidth: 78, MaxWidth: 400},
+		{Title: "用户组", ID: "owner", Width: 78, MinWidth: 70, MaxWidth: 400},
 	}
 	if paneW := a.filePaneEl.Size().Get().Width; paneW > 0 {
 		avail := paneW - 24
@@ -256,17 +256,17 @@ func (a *app) fileTable() {
 		}
 	}
 	// 表头高跟主题 Spacing 走（8 倍，默认 32）：右松密度局部主题
-	// 设 3.5，表头 28 与行高一致；复制当前窗口主题只改 Spacing。
+	// 设 3.75，表头 30 与行高一致；复制当前窗口主题只改 Spacing。
 	ui.Themed(func() *ui.Theme {
 		c := *ui.Current().Theme()
-		c.Spacing = 3.5
+		c.Spacing = 3.75
 		return &c
 	}).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Transparent)).Children(func() {
 		a.fileTableInner(cols)
 	})
 }
 
-// fileTableInner 文件表本体（局部主题里表头 28、行高 28，字 13px，右松密度）。
+// fileTableInner 文件表本体（局部主题里表头 30、行高 30，字 14px，右松密度）。
 func (a *app) fileTableInner(cols []ui.TableColumn) {
 	tb := ui.Table(a.fileEntries, func(e files.Entry) string { return e.Name }, cols,
 		func(e files.Entry, col int) {
@@ -306,7 +306,7 @@ func (a *app) fileTableInner(cols []ui.TableColumn) {
 		Select(a.fileSel).
 		OnActivate(a.openEntry).
 		CellMenu(func(m *ui.Menu, e files.Entry, col int) { a.fileMenu(m, e) }).
-		ScrollbarStyle(thinScrollbar).
+		ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
 		Style(s.Grow(1), s.Width(s.Fill), s.FontSize(textBody))
 	// 选中淡蓝底（框架默认整块饱和蓝，与规范冲突）、行悬停与底分隔线。
 	// 空白区右键：行上的 CellMenu 是最内层优先，空白处落到表本身这个。

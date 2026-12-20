@@ -15,11 +15,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// monRowH 监控小表行高：26（12px 小表字，行距留呼吸感）。
-const monRowH = 26
+// monRowH 监控小表行高：28（13px 小表字，行距留呼吸感）。
+const monRowH = 28
 
-// diskRowH 磁盘行高：文字 23 + 间隔 1 + 用量细条 3 + 底边框 1。
-const diskRowH = 28
+// diskRowH 磁盘行高：文字 25 + 间隔 1 + 用量细条 3 + 底边框 1。
+const diskRowH = 30
 
 // monView 是一次监控快照，界面只读它。
 type monView struct {
@@ -99,7 +99,7 @@ func (a *app) monitorPane() {
 					s.Padding(0, 0, space2, space3)).Role(ui.RoleStatus)
 			}
 		})
-		ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			// Height Fill 让内容至少撑满视口，磁盘区 Grow 吃掉剩余高度；
 			// 矮窗口内容超高时列自然变高、外层滚动，磁盘区保最小高。
 			ui.Column().Style(s.Gap(space2), s.Padding(space2, scrollGutter, space2, 0),
@@ -284,15 +284,15 @@ func (a *app) monitorBody() {
 	a.monDivider()
 	// 磁盘表：全部挂载都列，撑满监控列剩余高度；装不下才表内滚动。
 	// 最小高留表头+6 行，矮窗口靠外层滚动看全，不挤没上面内容。
-	ui.Column().Style(s.Grow(1), s.MinHeight(24+6*diskRowH), s.Gap(space2)).Children(func() {
-		a.tableHead([]tableCol{{label: "挂载路径"}, {label: "可用/大小", width: 100, alignEnd: true}}, scrollGutter)
+	ui.Column().Style(s.Grow(1), s.MinHeight(26+6*diskRowH), s.Gap(space2)).Children(func() {
+		a.tableHead([]tableCol{{label: "挂载路径"}, {label: "可用/大小", width: 114, alignEnd: true}}, scrollGutter)
 		ui.Dynamic(func() {
 			disks := a.mon().disks
 			if len(disks) == 0 {
 				ui.Text("暂无数据").Style(emptyText)
 				return
 			}
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(6*diskRowH)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(6*diskRowH)).Children(func() {
 				ui.Column().Style(s.Gap(0), s.PaddingRight(scrollGutter)).Children(func() {
 					for _, d := range disks {
 						d := d
@@ -309,12 +309,12 @@ func (a *app) monitorBody() {
 						// 每行底部一条 3px 用量细条（全行一致，不只根目录）。
 						ui.Column().Style(s.Height(diskRowH), s.Padding(0, space2), s.Gap(1),
 							s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
-							ui.Row().Style(s.Height(23), s.Gap(space2), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Height(25), s.Gap(space2), s.Align(s.Center)).Children(func() {
 								ui.Text(d.Mount).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
 									s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(d.Mount)
 								ui.Text(monitor.DiskSize(float64(d.AvailKB)*1024)+"/"+
 									monitor.DiskSize(float64(d.TotalKB)*1024)+warn).
-									Style(mono, s.FontSize(textCaption), s.TextColor(color), s.Width(100), s.MaxLines(1),
+									Style(mono, s.FontSize(textCaption), s.TextColor(color), s.Width(114), s.MaxLines(1),
 										s.TextAlign(s.End))
 							})
 							var bar ui.Element
@@ -382,7 +382,7 @@ func (a *app) monDivider() {
 // tableHead 监控小表表头；extraRight 是表体在内层滚动区时表头同步
 // 多留的右侧宽度（scrollGutter），保证末列右缘对齐。
 func (a *app) tableHead(cols []tableCol, extraRight float32) {
-	ui.Row().Style(s.Height(24), s.Padding(0, 4+extraRight, 0, 4), s.Gap(space2), s.Align(s.Center),
+	ui.Row().Style(s.Height(26), s.Padding(0, 4+extraRight, 0, 4), s.Gap(space2), s.Align(s.Center),
 		s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
 		for _, c := range cols {
 			label := c.label
@@ -445,7 +445,7 @@ func (a *app) usageBar(label string, fill s.Color, get func(*monView) (pct float
 					text += " !" // 告警不只靠变色，带标记
 				}
 				return text
-			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(48),
+			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(52),
 				s.MaxLines(1), s.NoShrink(true), s.TextAlign(s.End))
 			ui.Text(func() string {
 				_, known, right := get(a.mon())
@@ -453,7 +453,7 @@ func (a *app) usageBar(label string, fill s.Color, get func(*monView) (pct float
 					return ""
 				}
 				return right
-			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(76),
+			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(84),
 				s.MaxLines(1), s.NoShrink(true), s.TextAlign(s.End))
 		})
 		var box ui.Element
@@ -788,7 +788,7 @@ func (a *app) sysInfoDialog() {
 				})
 		})
 		// 行多时弹窗内滚动，右侧预留滚动条宽不压值。
-		ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.MaxHeight(420)).Children(func() {
+		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.MaxHeight(420)).Children(func() {
 			ui.Column().Style(s.Gap(space4), s.PaddingRight(scrollGutter)).Children(func() {
 				ui.Dynamic(func() {
 					info := a.sysInfoData.Get()

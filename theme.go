@@ -86,10 +86,10 @@ const scrollGutter = 6
 
 // 字号/间距/尺寸 token：新代码只用这些，不再散写数值。
 const (
-	textCaption  = 12
-	textBody     = 13
-	textEmphasis = 14
-	textTitle    = 15
+	textCaption  = 13
+	textBody     = 14
+	textEmphasis = 15
+	textTitle    = 16
 	iconEmpty    = 32 // 空状态图标
 	space1       = 2
 	space2       = 4
@@ -97,16 +97,18 @@ const (
 	space4       = 8
 	space5       = 12
 	space6       = 16
-	controlH     = 28
-	rowH         = 28
-	treeRowH     = 22 // 左紧：目录树行高（13px 字）
-	fileRowH     = 28 // 右松：文件表行高（13px 字）
+	controlH     = 30
+	rowH         = 30
+	treeRowH     = 24 // 左紧：目录树行高（14px 字）
+	fileRowH     = 30 // 右松：文件表行高（14px 字）
 	dlgS         = 360 // 单字段弹窗
 	dlgM         = 400 // 确认/权限弹窗
 	dlgL         = 460 // 表单/指纹/系统信息弹窗
 )
 
-// thinScrollbar 全应用细滚动条：轨道 6、滑块 4，常态淡、悬停/拖动才明显。
+// thinScrollbar 全应用细滚动条：轨道 6、滑块 4。规则：内容溢出
+// 才出现、出现就常显（各滚动区 KeepScrollbars(true)），无溢出不画、
+// 不占宽；常态淡、悬停/拖动才明显。标签条例外隐藏，靠溢出箭头。
 var thinScrollbar = ui.ScrollbarStyle{
 	TrackWidth: 6, ThumbWidth: 4,
 	Thumb:  s.RGBA(120, 120, 128, 0.35),
@@ -167,19 +169,19 @@ var (
 	// 按钮三级：主（蓝底白字）、次（白底细边）、幽灵（无边框）。
 	// 按钮一律 NoShrink：MyGo 布局默认 flex-shrink 1，空间不够会把
 	// 按钮压窄、文字折行；要让的空间由搜索框/地址框这类输入框让。
-	btn = s.Of(s.FontSize(textBody), s.Height(28), s.Padding(0, space5), s.Radius(radiusControl), s.NoShrink(true),
+	btn = s.Of(s.FontSize(textBody), s.Height(30), s.Padding(0, space5), s.Radius(radiusControl), s.NoShrink(true),
 		s.Background(cPanel), s.TextColor(cText),
 		s.BorderWidth(1), s.BorderColor(cBorderStrong),
 		s.Hover(s.Background(cHover), s.BorderColor(cBorderHover)),
 		s.Pressed(s.Background(cPressed)),
 		s.Disabled(s.TextColor(cDisabled), s.Background(cPanel)))
-	btnPrimary = s.Of(s.FontSize(textBody), s.Height(28), s.Padding(0, 14), s.Radius(radiusControl), s.NoShrink(true),
+	btnPrimary = s.Of(s.FontSize(textBody), s.Height(30), s.Padding(0, 14), s.Radius(radiusControl), s.NoShrink(true),
 		s.Background(cAccentBtn), s.TextColor(cWhite),
 		s.BorderWidth(1), s.BorderColor(cAccentBtn),
 		s.Hover(s.Background(cAccentBtnHot), s.BorderColor(cAccentBtnHot)),
 		s.Pressed(s.Background(cAccentBtnPressed), s.BorderColor(cAccentBtnPressed)),
 		s.Disabled(s.Background(cDisabled), s.BorderColor(cDisabled)))
-	btnGhost = s.Of(s.FontSize(textBody), s.Height(28), s.Padding(0, 10), s.Radius(radiusControl), s.NoShrink(true),
+	btnGhost = s.Of(s.FontSize(textBody), s.Height(30), s.Padding(0, 10), s.Radius(radiusControl), s.NoShrink(true),
 		s.TextColor(cMuted), s.Cursor(s.CursorPointer),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.Background(cHover), s.TextColor(cText)),
@@ -200,7 +202,7 @@ var (
 	rowOn = s.Of(rowItem, s.Background(cSelection), s.TextColor(cText),
 		s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 	// 表格行 28 高，底部分隔线。
-	fileRow = s.Of(s.Direction(s.Horizontal), s.Height(28), s.Padding(0, space4), s.Gap(space4),
+	fileRow = s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, space4), s.Gap(space4),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
@@ -209,7 +211,7 @@ var (
 	fileRowAlt = s.Of(fileRow, s.Background(cZebra))
 
 	// 终端标签：激活白底描边，非激活透明灰字，关闭钮是文字。
-	tabChip = s.Of(s.Direction(s.Horizontal), s.Height(28), s.Padding(0, 2, 0, 10),
+	tabChip = s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 2, 0, 10),
 		s.Gap(space2), s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 		s.TextColor(cMuted), s.FontSize(textBody), s.Hover(s.Background(cHover), s.TextColor(cText)),
 		s.Pressed(s.Background(cPressed)),
@@ -258,7 +260,7 @@ var (
 		s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 
 	// 图标按钮：26 宽 28 高，悬停出底色，禁用变淡。
-	toolBtn = s.Of(s.Direction(s.Horizontal), s.Width(26), s.Height(28), s.NoShrink(true),
+	toolBtn = s.Of(s.Direction(s.Horizontal), s.Width(26), s.Height(30), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center), s.Radius(radiusControl), s.TextColor(cMuted),
 		s.Cursor(s.CursorPointer),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),

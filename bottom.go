@@ -150,7 +150,7 @@ func (a *app) filesPane() {
 
 // treePane 目录树：从 / 懒加载，点箭头展开、点名字跳转，当前目录高亮。
 func (a *app) treePane() {
-	ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Height(s.Fill),
+	ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Height(s.Fill),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
 		ui.Column().Style(s.Gap(0), s.Padding(space1, 2+scrollGutter, space1, 2)).Children(func() {
 			ui.Dynamic(a.treeRows)
@@ -320,7 +320,7 @@ func (a *app) transfersPane() {
 					a.refreshTransfers()
 				})
 		})
-		ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			ui.Column().Style(s.Gap(0), s.PaddingRight(scrollGutter)).Children(func() {
 				ui.Dynamic(a.transferRows)
 			})
@@ -405,7 +405,7 @@ func (a *app) commandsPane() {
 		// 左侧分类
 		ui.Column().Style(s.Width(168), s.Height(s.Fill), s.Padding(space4, space3), s.Gap(space1),
 			s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(space1), s.PaddingRight(scrollGutter)).Children(func() {
 					ui.Dynamic(a.cmdGroupList)
 				})
@@ -434,7 +434,7 @@ func (a *app) commandsPane() {
 					return fmt.Sprintf("共 %d 条", n)
 				}).Style(smallText)
 			})
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(space5), s.PaddingRight(scrollGutter)).Children(func() {
 					ui.Dynamic(a.commandGroups)
 				})
