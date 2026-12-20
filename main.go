@@ -316,25 +316,39 @@ type app struct {
 	focusZone     int        // F6 当前区：0 终端 1 命令框 2 底栏 3 文件工具栏 4 监控列 5 工具栏
 
 	// 终端查找条（Ctrl+F）
-	findOpen      *ui.Signal[bool]
-	findQuery     *ui.Signal[string]
-	findStatus    *ui.Signal[string]
-	findTabID     string // 查找作用的标签，切标签时迁移
-	confirmOpen   *ui.Signal[bool]
-	pendingCmd    string
-	monData       *ui.Signal[*monView]
-	monIfaceSel   *ui.Signal[string]
-	monIfaceOpen  *ui.Signal[bool]
-	monIfaces     *ui.Signal[[]string]
-	monDraws      []*ui.Element                                                    // 占用条与历史图，数据变时 Repaint
-	monWake       chan struct{}                                                    // 切标签唤醒监控立即采集，不等轮询
-	procSortCPU   *ui.Signal[bool]                                                 // 进程表按 CPU 排（默认按内存），不落盘
-	monHoverNet   *ui.Signal[int]                                                  // 网络图悬停采样点下标，-1 为无
-	monHoverLat   *ui.Signal[int]                                                  // 延迟图悬停采样点下标，-1 为无
-	tabScroll     *ui.ScrollState                                                  // 标签区横向滚动位置
-	tabRevealed   string                                                           // 上次滚入可见区的激活标签，避免每帧拉回
-	termVer       *ui.Signal[int]                                                  // 重连换终端后递增，终端视图重建
-	reconnectDial func(store.Connection) (*sshconn.Session, sshconn.Config, error) // 单测注入，空为真拨号
+	findOpen       *ui.Signal[bool]
+	findQuery      *ui.Signal[string]
+	findStatus     *ui.Signal[string]
+	findTabID      string // 查找作用的标签，切标签时迁移
+	confirmOpen    *ui.Signal[bool]
+	pendingCmd     string
+	monData        *ui.Signal[*monView]
+	monIfaceSel    *ui.Signal[string]
+	monIfaceOpen   *ui.Signal[bool]
+	monIfaces      *ui.Signal[[]string]
+	monDraws       []*ui.Element    // 占用条与历史图，数据变时 Repaint
+	monWake        chan struct{}    // 切标签唤醒监控立即采集，不等轮询
+	procSortCPU    *ui.Signal[bool] // 进程表按 CPU 排（默认按内存），不落盘
+	monHoverNet    *ui.Signal[int]  // 网络图悬停采样点下标，-1 为无
+	monHoverLat    *ui.Signal[int]  // 延迟图悬停采样点下标，-1 为无
+	tabScroll      *ui.ScrollState  // 标签区横向滚动位置
+	monScroll      *ui.ScrollState  // 以下各滚动区：判溢出给滚动条让位
+	diskScroll     *ui.ScrollState
+	sysInfoScroll  *ui.ScrollState
+	setScroll      *ui.ScrollState
+	treeScroll     *ui.ScrollState
+	fileScroll     *ui.ScrollState
+	transferScroll *ui.ScrollState
+	cmdCatScroll   *ui.ScrollState
+	cmdListScroll  *ui.ScrollState
+	keyScroll      *ui.ScrollState
+	connScroll     *ui.ScrollState
+	quickScroll    *ui.ScrollState
+	formScroll     *ui.ScrollState
+	updScroll      *ui.ScrollState
+	tabRevealed    string                                                           // 上次滚入可见区的激活标签，避免每帧拉回
+	termVer        *ui.Signal[int]                                                  // 重连换终端后递增，终端视图重建
+	reconnectDial  func(store.Connection) (*sshconn.Session, sshconn.Config, error) // 单测注入，空为真拨号
 
 	upd *updateState
 
@@ -441,24 +455,31 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		cmdFormOpen:   ui.NewSignal(false),
 		fCmdName:      ui.NewSignal(""), fCmdBody: ui.NewSignal(""),
 		fCmdGroup: ui.NewSignal(""), fCmdNewGroup: ui.NewSignal(""),
-		fCmdConfirm:      ui.NewSignal(false),
-		groupFormOpen:    ui.NewSignal(false),
-		fGroupName:       ui.NewSignal(""),
-		cmdDelOpen:       ui.NewSignal(false),
-		groupDelOpen:     ui.NewSignal(false),
-		cmdInput:         ui.NewSignal(""),
-		cmdSuggest:       ui.NewSignalFunc[[]string](nil, nil),
-		cmdHistOpen:      ui.NewSignal(false),
-		findOpen:         ui.NewSignal(false),
-		findQuery:        ui.NewSignal(""),
-		findStatus:       ui.NewSignal(""),
-		confirmOpen:      ui.NewSignal(false),
-		monData:          ui.NewSignal[*monView](nil),
-		monWake:          make(chan struct{}, 1),
-		procSortCPU:      ui.NewSignal(false),
-		monHoverNet:      ui.NewSignal(-1),
-		monHoverLat:      ui.NewSignal(-1),
-		tabScroll:        ui.NewScrollState(),
+		fCmdConfirm:   ui.NewSignal(false),
+		groupFormOpen: ui.NewSignal(false),
+		fGroupName:    ui.NewSignal(""),
+		cmdDelOpen:    ui.NewSignal(false),
+		groupDelOpen:  ui.NewSignal(false),
+		cmdInput:      ui.NewSignal(""),
+		cmdSuggest:    ui.NewSignalFunc[[]string](nil, nil),
+		cmdHistOpen:   ui.NewSignal(false),
+		findOpen:      ui.NewSignal(false),
+		findQuery:     ui.NewSignal(""),
+		findStatus:    ui.NewSignal(""),
+		confirmOpen:   ui.NewSignal(false),
+		monData:       ui.NewSignal[*monView](nil),
+		monWake:       make(chan struct{}, 1),
+		procSortCPU:   ui.NewSignal(false),
+		monHoverNet:   ui.NewSignal(-1),
+		monHoverLat:   ui.NewSignal(-1),
+		tabScroll:     ui.NewScrollState(),
+		monScroll:     ui.NewScrollState(), diskScroll: ui.NewScrollState(),
+		sysInfoScroll: ui.NewScrollState(), setScroll: ui.NewScrollState(),
+		treeScroll: ui.NewScrollState(), fileScroll: ui.NewScrollState(),
+		transferScroll: ui.NewScrollState(), cmdCatScroll: ui.NewScrollState(),
+		cmdListScroll: ui.NewScrollState(), keyScroll: ui.NewScrollState(),
+		connScroll: ui.NewScrollState(), quickScroll: ui.NewScrollState(),
+		formScroll: ui.NewScrollState(), updScroll: ui.NewScrollState(),
 		monIfaceSel:      ui.NewSignal(set.MonitorIface),
 		monIfaceOpen:     ui.NewSignal(false),
 		monIfaces:        ui.NewSignalFunc[[]string](nil, nil),
@@ -1646,6 +1667,7 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 		}
 	}
 	a.formJumpOptions.Set(jumpOpts)
+	a.formScroll.ScrollTo(0, 0)
 	a.formOpen.Set(true)
 }
 
@@ -1979,9 +2001,9 @@ func (a *app) formDialog() {
 				}
 			})
 			// 右页滚动，底部按钮在滚动区外固定。
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.formScroll).
 				Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Height(s.Fill)).Children(func() {
-				ui.Column().Style(s.Padding(0, scrollGutter, 0, 0), s.Justify(s.Start)).Children(func() {
+				ui.Column().Style(gutterRight(a.formScroll, 0), s.Justify(s.Start)).Children(func() {
 					ui.DynamicOn(a.formPage.Get, func(page int) {
 						switch page {
 						case 1:

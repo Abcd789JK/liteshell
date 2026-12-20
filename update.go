@@ -145,9 +145,9 @@ func (a *app) updateDialog() {
 						body = string([]rune(body)[:600]) + "…"
 					}
 					if body != "" {
-						ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
+						ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.updScroll).
 							Style(s.Width(s.Fill), s.MaxHeight(180)).Children(func() {
-							ui.Text(body).Style(s.FontSize(textBody), s.TextColor(cMuted))
+							ui.Text(body).Style(s.FontSize(textBody), s.TextColor(cMuted), gutterRight(a.updScroll, 0))
 						})
 					}
 					if d := u.detail.Get(); d != "" {

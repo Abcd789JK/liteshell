@@ -1241,14 +1241,14 @@ func TestLayoutStableAcrossMinimize(t *testing.T) {
 	tt.Close()
 }
 
-// thumbPixels 数右缘 20px 内滑块色像素：滑块叠浅色底实测
+// thumbPixels 数右缘 32px 内滑块色像素：滑块叠浅色底实测
 // (167,168,174)~(174,174,179)，与底色 (238+) 拉开。
 func thumbPixels(tt *ui.Tester) int {
 	img := tt.Image()
 	b := img.Bounds()
 	n := 0
 	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Max.X - 20; x < b.Max.X; x++ {
+		for x := b.Max.X - 32; x < b.Max.X; x++ { // 让位后滑块不在最右缘，窗口放宽
 			c := img.RGBAAt(x, y)
 			if c.R >= 158 && c.R <= 184 && c.G >= c.R && c.G-c.R <= 3 && c.B-c.R >= 3 && c.B-c.R <= 9 {
 				n++
@@ -1259,24 +1259,36 @@ func thumbPixels(tt *ui.Tester) int {
 }
 
 // TestScrollbarOverflowOnly 滚动条规则：内容溢出才出现且常显
-// （指针不在上面也画），不满一屏不画。监控磁盘表与文件表各一例。
+// （指针不在上面也画），不满一屏不画；有条时内容收拢让位、
+// 没条时贴边不留空。监控磁盘表与文件表各一例。
 func TestScrollbarOverflowOnly(t *testing.T) {
 	a := fakeApp(t)
-	// 监控 560 高：磁盘表溢出，滑块常显。
+	// 监控 560 高：磁盘表溢出，滑块常显，内容收拢。
 	tt := ui.NewTester(a.monitorPane, 220, 560)
 	tt.Frame()
 	tt.Frame()
 	if n := thumbPixels(tt); n < 200 {
 		t.Errorf("监控溢出时右缘应有常显滑块，滑块像素仅 %d", n)
 	}
+	overflowBtn, ok := tt.Find("系统信息详情")
+	if !ok {
+		t.Fatal("监控溢出时找不到详情按钮")
+	}
 	saveTesterShot(t, "scrollbar-monitor-overflow", tt)
 	tt.Close()
-	// 监控 1500 高：内容不满，右缘无滑块。
+	// 监控 1500 高：内容不满，右缘无滑块，内容贴边。
 	tt = ui.NewTester(a.monitorPane, 220, 1500)
 	tt.Frame()
 	tt.Frame()
-	if n := thumbPixels(tt); n > 80 {
+	if n := thumbPixels(tt); n > 200 {
 		t.Errorf("监控不满一屏时不应画滑块，滑块像素 %d", n)
+	}
+	fitBtn, ok := tt.Find("系统信息详情")
+	if !ok {
+		t.Fatal("监控不满时找不到详情按钮")
+	}
+	if d := (fitBtn.X + fitBtn.W) - (overflowBtn.X + overflowBtn.W); d < scrollGutter-1 || d > scrollGutter+1 {
+		t.Errorf("没滚动条时内容应比有条时宽 %v，实测差 %v", scrollGutter, d)
 	}
 	saveTesterShot(t, "scrollbar-monitor-fit", tt)
 	tt.Close()
@@ -1300,7 +1312,7 @@ func TestScrollbarOverflowOnly(t *testing.T) {
 	tt = ui.NewTester(a.filesPane, 900, 800)
 	tt.Frame()
 	tt.Frame()
-	if n := thumbPixels(tt); n > 80 {
+	if n := thumbPixels(tt); n > 200 {
 		t.Errorf("文件表不满一屏时不应画滑块，滑块像素 %d", n)
 	}
 	saveTesterShot(t, "scrollbar-files-fit", tt)

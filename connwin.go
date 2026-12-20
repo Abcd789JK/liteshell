@@ -166,7 +166,7 @@ func (a *app) connWindowView() {
 			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
 				ui.Row().Style(s.Height(28), s.Margin(space2, space2, 0, space2),
-					s.Padding(0, 8+scrollGutter, 0, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
+					s.Padding(0, 8, 0, 8), gutterRight(a.connScroll, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
 					s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(200), s.MaxWidth(520), s.Padding(0, 0, 0, 32))
@@ -176,8 +176,8 @@ func (a *app) connWindowView() {
 					ui.Text("备注").Style(head, s.Grow(1), s.MinWidth(120), s.MaxWidth(420))
 				})
 			})
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-				ui.Column().Style(s.Gap(0), s.Padding(4, scrollGutter, 4, 0)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.connScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Gap(0), s.Padding(4, 0, 4, 0), gutterRight(a.connScroll, 0)).Children(func() {
 					ui.Dynamic(a.connRows)
 				})
 			})
@@ -609,7 +609,7 @@ func (a *app) connPicker() {
 				}
 				// 内缩圆角表头，消除方角外露。
 				ui.Row().Style(s.Height(26), s.Margin(space2, space2, 0, space2),
-					s.Padding(0, space5+scrollGutter, 0, space5), s.Gap(space4),
+					s.Padding(0, space5, 0, space5), gutterRight(a.quickScroll, space5), s.Gap(space4),
 					s.Align(s.Center), s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Row().Style(s.Width(34), s.NoShrink(true))
@@ -618,8 +618,8 @@ func (a *app) connPicker() {
 					ui.Text("用户名").Style(head, s.Width(110), s.NoShrink(true))
 					ui.Row().Style(s.Width(64), s.NoShrink(true))
 				})
-				ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-					ui.Column().Style(s.Gap(0), s.Padding(space1, scrollGutter, space3, 0)).Children(func() {
+				ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.quickScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+					ui.Column().Style(s.Gap(0), s.Padding(space1, 0, space3, 0), gutterRight(a.quickScroll, 0)).Children(func() {
 						a.quickList(list)
 					})
 				})

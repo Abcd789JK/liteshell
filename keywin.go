@@ -85,7 +85,7 @@ func (a *app) keyWindowView() {
 			ui.Show(func() bool { a.keyVer.Get(); return len(a.cfg.Keys) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
 				ui.Row().Style(s.Height(28), s.Margin(space2, space2, 0, space2),
-					s.Padding(0, 8+scrollGutter, 0, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
+					s.Padding(0, 8, 0, 8), gutterRight(a.keyScroll, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
 					s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Text("名称").Style(head, s.Width(160), s.Padding(0, 0, 0, 24))
@@ -93,8 +93,8 @@ func (a *app) keyWindowView() {
 					ui.Text("路径").Style(head, s.Grow(1), s.MinWidth(160))
 				})
 			})
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-				ui.Column().Style(s.Gap(0), s.Padding(4, scrollGutter, 4, 0)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.keyScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Gap(0), s.Padding(4, 0, 4, 0), gutterRight(a.keyScroll, 0)).Children(func() {
 					ui.Dynamic(a.keyRows)
 				})
 			})

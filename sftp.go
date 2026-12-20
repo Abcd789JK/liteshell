@@ -264,7 +264,7 @@ func (a *app) fileTable() {
 	})
 }
 
-// fileTableInner 文件表本体（局部主题里表头 30、行高 30，字 14px，右松密度）。
+// fileTableInner 文件表本体（局部主题里表头 26、行高 26，字 12px）。
 func (a *app) fileTableInner(cols []ui.TableColumn) {
 	tb := ui.Table(a.fileEntries, func(e files.Entry) string { return e.Name }, cols,
 		func(e files.Entry, col int) {
@@ -305,9 +305,10 @@ func (a *app) fileTableInner(cols []ui.TableColumn) {
 		OnActivate(a.openEntry).
 		CellMenu(func(m *ui.Menu, e files.Entry, col int) { a.fileMenu(m, e) }).
 		ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
-		Style(s.Grow(1), s.Width(s.Fill), s.FontSize(textBody))
+		Style(s.Grow(1), s.Width(s.Fill), s.FontSize(textBody), gutterRight(a.fileScroll, 0))
 	// 选中淡蓝底（框架默认整块饱和蓝，与规范冲突）、行悬停与底分隔线。
 	// 空白区右键：行上的 CellMenu 是最内层优先，空白处落到表本身这个。
+	tb.Rows.TrackScroll(a.fileScroll) // 溢出判据，给滚动条让位
 	tb.ContextMenu(a.fileBlankMenu)
 	// F2/Delete/Ctrl+C/V 只在文件表聚焦时生效。
 	tb.OnKey(a.fileKey)

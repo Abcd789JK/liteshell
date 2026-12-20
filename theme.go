@@ -90,9 +90,20 @@ const (
 	radiusSmall   = 6
 )
 
-// scrollGutter 滚动内容右侧预留宽：滚动条细化后轨道 6，预留 6
-// 就不压内容；表头在滚动区外同步多留保对齐。
+// scrollGutter 滚动条让位宽：轨道 6。内容溢出有滚动条时才留，
+// 不满一屏没滚动条就不留（gutterRight）；表头在滚动区外同步保对齐。
 const scrollGutter = 6
+
+// gutterRight 右侧内边距：溢出时在 base 上多留 scrollGutter 给滚动条，
+// 没溢出只留 base，内容贴边。st 为空按没溢出算。
+func gutterRight(st *ui.ScrollState, base float32) s.Attr {
+	return s.Dynamic(func() s.Attr {
+		if st != nil && st.MaxY() > 0.5 {
+			return s.PaddingRight(base + scrollGutter)
+		}
+		return s.PaddingRight(base)
+	})
+}
 
 // 字号/间距/尺寸 token：新代码只用这些，不再散写数值。
 const (
