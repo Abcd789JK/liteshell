@@ -144,9 +144,10 @@ func shotDark(t *testing.T, name string, view func(), w, h float32, dark bool, w
 	if img == nil || img.Bounds().Dx() == 0 {
 		t.Fatalf("%s: 渲染结果为空", name)
 	}
+	// 步长 3 细采样：空状态这类少色画面，文字笔画不被采样漏掉。
 	colors := map[[4]uint8]bool{}
-	for y := 0; y < img.Bounds().Dy(); y += 7 {
-		for x := 0; x < img.Bounds().Dx(); x += 7 {
+	for y := 0; y < img.Bounds().Dy(); y += 3 {
+		for x := 0; x < img.Bounds().Dx(); x += 3 {
 			c := img.RGBAAt(x, y)
 			colors[[4]uint8{c.R, c.G, c.B, c.A}] = true
 		}
