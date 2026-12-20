@@ -115,6 +115,9 @@ func (a *app) termOptions() terminal.Options {
 		cursor = terminal.CursorUnderline
 	}
 	return terminal.Options{
+		// 左右内边距 8（框架默认 6）：右侧给细滚动条留 gutter，
+		// 拖动时滑块变宽也不压末列；列数框架按可用宽重算。
+		Padding:      terminal.Padding{X: 8, Y: 4},
 		Font:         a.termFont(),
 		Theme:        schemeTheme(a.effectiveScheme(cur)),
 		DarkTheme:    schemeTheme(a.effectiveScheme(cur)),

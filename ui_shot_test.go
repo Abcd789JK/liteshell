@@ -508,6 +508,21 @@ func TestUIShots(t *testing.T) {
 	withTab.activeTab.Set("t1")
 	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "发送", "历史", "文件", "传输", "命令")
 	shotDark(t, "main-tab-dark", withTab.view, 1440, 900, true, "hk", "发送", "历史")
+	// 终端滚动条不遮末列：喂满屏贴右缘长行，指针悬停终端显滚动条存图看。
+	{
+		tt := ui.NewTester(withTab.view, 1440, 900)
+		tt.Frame()
+		line := strings.Repeat("0123456789", 30) + "\r\n"
+		term.Feed([]byte(strings.Repeat(line, 80)))
+		time.Sleep(300 * time.Millisecond) // Feed 异步解析，等它落屏
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		tt.MoveTo(ui.Point{X: 900, Y: 300})
+		tt.Frame()
+		tt.Frame()
+		saveTesterShot(t, "terminal-scrollbar", tt)
+		tt.Close()
+	}
 	// 切换按钮三态：已连接可断开、已断开可重连、连接中禁用；
 	// 标签名带状态后缀，圆点颜色靠截图人工确认。
 	disc := withTab.tabs.Peek()[0]

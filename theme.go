@@ -118,6 +118,8 @@ const (
 // thinScrollbar 全应用细滚动条：轨道 6、滑块 4。规则：内容溢出
 // 才出现、出现就常显（各滚动区 KeepScrollbars(true)），无溢出不画、
 // 不占宽；常态淡、悬停/拖动才明显。标签条例外隐藏，靠溢出箭头。
+// 主题里也要带上：终端/编辑器自绘滚动条只认主题样式，不带时轨道
+// 默认滑块宽+6=12、滑块居中压进终端网格盖住末列文字。
 var thinScrollbar = ui.ScrollbarStyle{
 	TrackWidth: 6, ThumbWidth: 4,
 	Thumb:  s.RGBA(120, 120, 128, 0.35),
@@ -357,7 +359,8 @@ var (
 		Selection: s.Hex("#E3F0FF"), Focus: s.Transparent, // 不显示焦点框：框架环（含复选框/开关局部环）一并关
 		FocusRingWidth: 2, FocusRingOffset: 1,
 		Scrollbar: s.RGBA(120, 120, 128, 0.5), ScrollbarWidth: 6,
-		Radius: 8, FontSize: textBody, Spacing: 4,
+		ScrollbarStyle: thinScrollbar,
+		Radius:         8, FontSize: textBody, Spacing: 4,
 	}
 	appDarkTheme = &ui.Theme{
 		Dark:       true,
@@ -371,7 +374,8 @@ var (
 		Selection: s.Hex("#173A5E"), Focus: s.Transparent,
 		FocusRingWidth: 2, FocusRingOffset: 1,
 		Scrollbar: s.RGBA(160, 160, 168, 0.5), ScrollbarWidth: 6,
-		Radius: 8, FontSize: textBody, Spacing: 4,
+		ScrollbarStyle: thinScrollbar,
+		Radius:         8, FontSize: textBody, Spacing: 4,
 	}
 )
 
