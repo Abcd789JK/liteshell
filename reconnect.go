@@ -389,7 +389,7 @@ func connToggleText(t *tab) string {
 	}
 }
 
-// connToggleBtn 标签条右侧连接/断开描边按钮，作用于当前标签；无标签不显示。
+// connToggleBtn 命令框外历史按钮后的连接/断开描边按钮，作用于当前标签；无标签不显示。
 // 文字写明动作，图标颜色只作辅助；连接中转圈禁用。
 func (a *app) connToggleBtn() {
 	ui.Dynamic(func() {

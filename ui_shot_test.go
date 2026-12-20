@@ -591,8 +591,8 @@ func TestUIShots(t *testing.T) {
 	}
 	tt.Close()
 	a.syncSettingSignals()
-	shot(t, "settings", a.settingsWindowView, 760, 560, "外观", "终端", "连接", "监控", "文件", "命令", "关于", "主题", "默认布局", "恢复默认布局")
-	shotDark(t, "settings-dark", a.settingsWindowView, 760, 560, true, "外观", "主题", "深色")
+	shot(t, "settings", a.settingsWindowView, 760, 760, "外观", "终端", "连接", "监控", "文件", "命令", "关于", "主题", "默认布局", "恢复默认布局")
+	shotDark(t, "settings-dark", a.settingsWindowView, 760, 760, true, "外观", "主题", "深色")
 	shotDark(t, "main-dark", a.view, 1440, 900, true, "详情", "快速连接", "名称", "文件夹", "用户名")
 	shotDark(t, "connwin-dark", a.connWindowView, 980, 640, true, "新建连接", "名称")
 	shotDark(t, "keywin-dark", a.keyWindowView, 760, 480, true, "新建密钥", "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。")
@@ -612,7 +612,7 @@ func TestUIShots(t *testing.T) {
 		6: {"版本", "检查更新", "打开配置目录"},
 	} {
 		a.setPage.Set(page)
-		shot(t, "settings-"+setPages[page], a.settingsWindowView, 760, 560, want...)
+		shot(t, "settings-"+setPages[page], a.settingsWindowView, 760, 760, want...)
 	}
 	a.setPage.Set(6)
 	// 在线升级：假 Release 注入发现新版与下载中两态。
@@ -622,11 +622,11 @@ func TestUIShots(t *testing.T) {
 	}}
 	a.upd.status.Set("available")
 	a.upd.open.Set(true)
-	shot(t, "update-available", a.settingsWindowView, 760, 560, "发现新版 v0.3.0", "示例更新说明")
+	shot(t, "update-available", a.settingsWindowView, 760, 760, "发现新版 v0.3.0", "示例更新说明")
 	a.upd.status.Set("downloading")
 	a.upd.detail.Set("liteshell-0.3.0-windows-amd64.zip")
 	a.upd.progress.Set(0.42)
-	shot(t, "update-downloading", a.settingsWindowView, 760, 560, "正在下载", "42%", "取消下载")
+	shot(t, "update-downloading", a.settingsWindowView, 760, 760, "正在下载", "42%", "取消下载")
 	a.upd.open.Set(false)
 	a.upd.status.Set("idle")
 	a.setPage.Set(0)
@@ -1318,19 +1318,19 @@ func TestTransferColsForWidth(t *testing.T) {
 	}
 }
 
-// 占用条全按等级分色：<70 绿、70–90 橙、≥90 红。
+// 占用条每项固定一色，≥90 变红；磁盘条保持按等级分色。
 func TestBarColorGrades(t *testing.T) {
-	if barColor(41) != cBarCPU || barColor(69) != cBarCPU {
-		t.Error("70 以下应绿")
+	if barColor(cBarCPU, 41) != cBarCPU || barColor(cBarCPU, 89) != cBarCPU {
+		t.Error("CPU 90 以下应保持蓝")
 	}
-	if barColor(70) != cBarMem || barColor(89) != cBarMem {
-		t.Error("70–90 应橙")
+	if barColor(cBarMem, 75) != cBarMem || barColor(cBarSwap, 75) != cBarSwap {
+		t.Error("内存/交换 90 以下应保持固定色")
 	}
-	if barColor(90) != cBarAlert {
+	if barColor(cBarCPU, 90) != cBarAlert || barColor(cBarMem, 95) != cBarAlert {
 		t.Error("90 以上应红")
 	}
-	if diskBarColor(41) != cBarCPU || diskBarColor(85) != cBarMem || diskBarColor(95) != cBarAlert {
-		t.Error("磁盘条应同等级阈值")
+	if diskBarColor(41) != cBarMem || diskBarColor(85) != cBarSwap || diskBarColor(95) != cBarAlert {
+		t.Error("磁盘条应按等级绿/橙/红")
 	}
 }
 

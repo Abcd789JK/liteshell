@@ -58,9 +58,10 @@ var (
 	// 表头和文件表统一：次要灰字 + 浅灰底，不再满宽蓝条。
 	cTableHead = s.LightDark(s.Hex("#E6E8EC"), s.Hex("#2C2C2E"))
 	cFolder    = s.LightDark(s.Hex("#A96F18"), s.Hex("#D9A94E"))
-	// 占用条粉彩填充：全按等级分色，<70 绿、70–90 橙、≥90 红。
-	cBarCPU   = s.LightDark(s.Hex("#86EFAC"), s.Hex("#2F6B45"))
-	cBarMem   = s.LightDark(s.Hex("#FDBA74"), s.Hex("#8A5A2B"))
+	// 占用条粉彩填充：每项固定一色（CPU 蓝、内存绿、交换橙），≥90 红警告。
+	cBarCPU   = s.LightDark(s.Hex("#93C5FD"), s.Hex("#2B4C7E"))
+	cBarMem   = s.LightDark(s.Hex("#86EFAC"), s.Hex("#2F6B45"))
+	cBarSwap  = s.LightDark(s.Hex("#FDBA74"), s.Hex("#8A5A2B"))
 	cBarAlert = s.LightDark(s.Hex("#FCA5A5"), s.Hex("#8A3D3D"))
 	// 历史图曲线色：上行蓝、下行绿、延迟灰；图例圆点与面积填充同色，
 	// 填充取曲线色 14% 透明。数值文字另用深一档 token 保 4.5:1。
@@ -128,16 +129,12 @@ var thinScrollbar = ui.ScrollbarStyle{
 // 主题切换时再刷一遍，二级窗口标题栏/边框才跟着变深色不留白。
 const windowBG = "light-dark(#ECEEF1, #1C1C1E)"
 
-// barColor 占用条填充：全按等级，<70 绿、70–90 橙、≥90 红。
-func barColor(pct float64) s.Color {
-	switch {
-	case pct >= 90:
+// barColor 占用条填充：固定色打底，≥90 变红警告。
+func barColor(base s.Color, pct float64) s.Color {
+	if pct >= 90 {
 		return cBarAlert
-	case pct >= 70:
-		return cBarMem
-	default:
-		return cBarCPU
 	}
+	return base
 }
 
 // fileIconColor 文件图标按类别着色，未知类别用次要灰。

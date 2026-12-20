@@ -45,33 +45,40 @@ func (a *app) commandBar() {
 				}
 			})
 		})
-		ui.Row().Style(s.Padding(6, space4), s.Gap(space4), s.Align(s.Center),
-			s.Background(cPanel), s.BorderWidth(1), s.BorderColor(cBorder),
-			s.Radius(radiusControl)).Children(func() {
-			ui.Text(">_").Style(mono, s.FontSize(textBody),
-				s.TextColor(cAccent), s.NoShrink(true))
-			in := ui.TextInput(a.cmdInput).Placeholder("输入命令后回车发送至终端（如 ls -la 或 free -h）")
-			in.Tooltip("回车发送，上下键翻历史，Tab 补全")
-			in.OnSubmit(a.sendInput)
-			in.OnChange(a.cmdTyped)
-			in.OnTextKey(a.cmdKey)
-			// 输入框融进圆角条：去自带边框底色，靠整条边框和光标定位。
-			in.Style(inputStyle, s.Grow(1), s.MinWidth(0), mono,
-				s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0, space2))
-			in.Label("命令输入")
-			in.Ref(&a.cmdInputEl)
-			ui.Button("").Style(btnPrimary, s.Gap(space2), s.Padding(0, space5)).
-				Label("发送").Disabled(func() bool { return a.activeTab.Get() == "" }).
-				OnClick(a.sendInput).Children(func() {
-				ui.Icon(iconSized(iconEnter, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cWhite))
-				ui.Text("发送").Style(s.FontSize(textBody), s.TextColor(cWhite), s.MaxLines(1))
+		// 圆角条内只留输入框和发送；历史/断开/设置在条外右侧一行。
+		ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Padding(6, space4), s.Gap(space4), s.Align(s.Center),
+				s.Grow(1), s.MinWidth(0),
+				s.Background(cPanel), s.BorderWidth(1), s.BorderColor(cBorder),
+				s.Radius(radiusControl)).Children(func() {
+				ui.Text(">_").Style(mono, s.FontSize(textBody),
+					s.TextColor(cAccent), s.NoShrink(true))
+				in := ui.TextInput(a.cmdInput).Placeholder("输入命令后回车发送至终端（如 ls -la 或 free -h）")
+				in.Tooltip("回车发送，上下键翻历史，Tab 补全")
+				in.OnSubmit(a.sendInput)
+				in.OnChange(a.cmdTyped)
+				in.OnTextKey(a.cmdKey)
+				// 输入框融进圆角条：去自带边框底色，靠整条边框和光标定位。
+				in.Style(inputStyle, s.Grow(1), s.MinWidth(0), mono,
+					s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0, space2))
+				in.Label("命令输入")
+				in.Ref(&a.cmdInputEl)
+				ui.Button("").Style(btnPrimary, s.Gap(space2), s.Padding(0, space5)).
+					Label("发送").Disabled(func() bool { return a.activeTab.Get() == "" }).
+					OnClick(a.sendInput).Children(func() {
+					ui.Icon(iconSized(iconEnter, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cWhite))
+					ui.Text("发送").Style(s.FontSize(textBody), s.TextColor(cWhite), s.MaxLines(1))
+				})
 			})
 			a.historyButton()
+			// 断开/重连紧跟历史之后，作用于当前标签；设置齿轮最后。
+			a.connToggleBtn()
+			a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
 		})
 	})
 }
 
-// historyButton 「发送」后面的历史按钮：点开在命令框上方弹出最近命令，
+// historyButton 命令框外右侧的历史按钮：点开在命令框上方弹出最近命令，
 // 点一条只填入不发送；点列表外或 Esc 关闭（Popover 自带）。
 func (a *app) historyButton() {
 	btnEl := ui.Button("").Style(btn, s.Gap(space2)).Label("历史").OnClick(func() {

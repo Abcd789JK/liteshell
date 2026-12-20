@@ -142,7 +142,7 @@ func (a *app) openSettings() {
 	a.syncSettingSignals()
 	win := mygo.NewWindow(mygo.WindowOptions{
 		BackgroundColor: windowBG,
-		Title:           "设置", Width: 760, Height: 560,
+		Title:           "设置", Width: 760, Height: 760,
 		MinWidth: 640, MinHeight: 440,
 		Content: ui.View(a.settingsWindowView),
 	})
@@ -358,7 +358,7 @@ func (a *app) settingsWindowView() {
 		})
 		// 右内容页
 		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
-			ui.Column().Style(s.Padding(16, 16+scrollGutter, 16, 20), s.Gap(space5)).Children(func() {
+			ui.Column().Style(s.Padding(16, 16+scrollGutter, 16, 20), s.Gap(space4)).Children(func() {
 				if a.settingsBroken {
 					ui.Text("settings.json 是坏的，这里的改动只对这次运行生效，不会覆盖它。先修好或删掉它再改。").
 						Style(s.FontSize(textCaption), s.TextColor(cRed))
@@ -388,18 +388,16 @@ func (a *app) settingsWindowView() {
 	a.updateDialog()
 }
 
-// setRow 一行设置：左标签右控件，hint 是控件下的一句说明（可空）。
+// setRow 一行设置：标签在控件上方左对齐小字，和连接表单同规格；
+// hint 是控件下的一句说明（可空）。开关类控件本身开关+文字一行不拆。
 func setRow(label, hint string, build func()) {
 	ui.Column().Style(s.Gap(space2)).Children(func() {
-		ui.Row().Style(s.Gap(space5), s.Align(s.Center)).Children(func() {
-			ui.Text(label).Style(s.Width(132), s.FontSize(textBody), s.TextColor(cText),
-				s.MaxLines(1), s.NoShrink(true), s.Ellipsis("…")).TooltipTruncated()
-			if build != nil {
-				build()
-			}
-		})
+		ui.Text(label).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
+		if build != nil {
+			ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(build)
+		}
 		if hint != "" {
-			ui.Text(hint).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.Padding(0, 0, 0, 144))
+			ui.Text(hint).Style(s.FontSize(textCaption), s.TextColor(cMuted))
 		}
 	})
 }
@@ -499,7 +497,7 @@ func (a *app) setPageTerminal() {
 	// 配色预览：底色块 + 示例字 + 16 色点。
 	ui.DynamicOn(a.setScheme.Get, func(id string) {
 		sc := termscheme.Lookup(id)
-		ui.Row().Style(s.Margin(0, 0, 0, 144), s.Padding(12, 16), s.Gap(space5),
+		ui.Row().Style(s.Padding(12, 16), s.Gap(space5),
 			s.Align(s.Center), s.Radius(radiusControl+2), s.Background(s.Hex(sc.Background)),
 			s.BorderWidth(1), s.BorderColor(cBorder),
 			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.10)})).Children(func() {

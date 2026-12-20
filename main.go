@@ -1028,8 +1028,6 @@ func (a *app) termPane() {
 					}).Style(muted, s.FontSize(textCaption), s.MaxLines(1)).Role(ui.RoleStatus)
 				})
 			})
-			a.connToggleBtn()
-			a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
 		})
 		a.findBar()
 		// 右松：终端做成圆角卡片，外层窗口底留白 8，卡片内边距 8；

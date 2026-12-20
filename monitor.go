@@ -182,13 +182,13 @@ func (a *app) monitorBody() {
 		return "运行 — · 负载 —"
 	}).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
 	// CPU / 内存 / 交换条
-	a.usageBar("CPU", func(v *monView) (float64, bool, string) {
+	a.usageBar("CPU", cBarCPU, func(v *monView) (float64, bool, string) {
 		return v.cpuPct, v.cpuKnown, ""
 	})
-	a.usageBar("内存", func(v *monView) (float64, bool, string) {
+	a.usageBar("内存", cBarMem, func(v *monView) (float64, bool, string) {
 		return v.memPct, v.hasData, v.memText
 	})
-	a.usageBar("交换", func(v *monView) (float64, bool, string) {
+	a.usageBar("交换", cBarSwap, func(v *monView) (float64, bool, string) {
 		return v.swapPct, v.hasData, v.swapText
 	})
 	// 端口转发状态：有规则才占位，失败红字一行一条。
@@ -464,8 +464,8 @@ func (a *app) monRow(alt bool) s.Attr {
 }
 
 // usageBar 一条占用条：标签左、百分比和已用/总量右，条压成 6px 细条，
-// 粉彩填充全按等级分色，≥90 带「!」。
-func (a *app) usageBar(label string, get func(*monView) (pct float64, known bool, right string)) {
+// 粉彩填充每项固定一色，≥90 变红并带「!」。
+func (a *app) usageBar(label string, base s.Color, get func(*monView) (pct float64, known bool, right string)) {
 	ui.Column().Style(s.Gap(space2)).Children(func() {
 		// 百分比与已用/总量各定宽右对齐成列，三行数值右缘对齐；
 		// CPU 无已用/总量，该列留空占位不挪位。
@@ -505,7 +505,7 @@ func (a *app) usageBar(label string, get func(*monView) (pct float64, known bool
 				if w < 6 {
 					w = 6
 				}
-				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, barColor(pct), 3)
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, barColor(base, pct), 3)
 			}
 		})
 		a.monDraws = append(a.monDraws, &box)
@@ -527,8 +527,18 @@ func latencyColor(v *monView) s.Color {
 	}
 }
 
-// diskBarColor 磁盘用量细条色：与占用条同等级阈值。
-func diskBarColor(pct float64) s.Color { return barColor(pct) }
+// diskBarColor 磁盘用量细条色：多挂载没法每项一色，保持按等级
+// <70 绿、70–90 橙、≥90 红。
+func diskBarColor(pct float64) s.Color {
+	switch {
+	case pct >= 90:
+		return cBarAlert
+	case pct >= 70:
+		return cBarSwap
+	default:
+		return cBarMem
+	}
+}
 
 // ifaceSelect 网卡下拉：默认 eth0，可手动切换，每行带速率。
 // 自绘触发框避开框架 Select 最小宽 140 把弹出层撑偏右的问题。
