@@ -119,7 +119,7 @@ func TestDownloadRestartWhenRemoteChanged(t *testing.T) {
 // 取消中途：返回 context.Canceled，.part 保留可续传，目标文件不出现。
 func TestDownloadCancelKeepsPart(t *testing.T) {
 	c := memClient(t)
-	data := make([]byte, 32<<20)
+	data := make([]byte, 8<<20)
 	for i := range data {
 		data[i] = byte(i)
 	}

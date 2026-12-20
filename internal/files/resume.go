@@ -15,9 +15,13 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 	buf := make([]byte, 256<<10)
 	done := offset
 	last := time.Time{}
+	lastDone := offset
 	report := func(force bool) {
-		if progress != nil && (force || time.Since(last) >= 100*time.Millisecond) {
+		// 时间或字节任一到阈值就报：快传输也不能整段不报进度，
+		// 否则取消回调没机会在传完前触发。
+		if progress != nil && (force || time.Since(last) >= 100*time.Millisecond || done-lastDone >= 1<<20) {
 			last = time.Now()
+			lastDone = done
 			progress(done, total)
 		}
 	}
