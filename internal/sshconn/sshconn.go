@@ -31,6 +31,8 @@ type Config struct {
 	VerifyHostKey func(hostport, fingerprint string) error
 	// Jump 跳板机参数，设了就先连跳板再经它拨目标；跳板自身不能再带跳板。
 	Jump *Config
+	// Proxy 代理参数，设了就先经代理拨号；带跳板时代理拨跳板（最外层）。
+	Proxy *Proxy
 	// Forwards 端口转发规则，连接建立后自动启动，失败只记状态不拖垮连接。
 	Forwards []ForwardRule
 }
@@ -205,6 +207,9 @@ func Dial(cfg Config) (*Session, error) {
 		if jumpCfg.Timeout <= 0 {
 			jumpCfg.Timeout = cfg.Timeout
 		}
+		if cfg.Proxy != nil {
+			jumpCfg.Proxy = cfg.Proxy // 代理在最外层，先拨跳板
+		}
 		jc, _, err := dialClient(jumpCfg, nil)
 		if err != nil {
 			name := jumpCfg.Name
@@ -350,12 +355,18 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	var conn net.Conn
 	var err error
-	if via != nil {
+	switch {
+	case via != nil:
 		conn, err = dialVia(via, addr, cfg.timeout())
-	} else {
+	case cfg.Proxy != nil:
+		conn, err = dialProxy(cfg.Proxy, addr, cfg.timeout())
+	default:
 		conn, err = net.DialTimeout("tcp", addr, cfg.timeout())
 	}
 	if err != nil {
+		if cfg.Proxy != nil && via == nil {
+			return nil, "", err // 代理错误已是人话，不再套一层
+		}
 		return nil, "", fmt.Errorf("拨号: %w", err)
 	}
 	// ClientConfig.Timeout 只管 TCP 拨号，握手要自己计时；

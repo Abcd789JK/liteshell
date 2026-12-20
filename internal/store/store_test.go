@@ -115,18 +115,18 @@ func TestUpsertAndDelete(t *testing.T) {
 
 func TestDialConfigAssembly(t *testing.T) {
 	c := sample()
-	d, err := c.DialConfig("s3cret", "", "")
+	d, err := c.DialConfig("s3cret", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d.Host != "example.com" || d.Port != 22 || d.User != "root" || d.Password != "s3cret" || d.Key != "" {
 		t.Fatalf("%+v", d)
 	}
-	if _, err := c.DialConfig("", "", ""); err == nil {
+	if _, err := c.DialConfig("", "", "", ""); err == nil {
 		t.Fatal("密码认证没密码应报错")
 	}
 	c.Auth, c.KeyPath = AuthKey, "/tmp/id_ed25519"
-	d, err = c.DialConfig("", c.KeyPath, "口令")
+	d, err = c.DialConfig("", c.KeyPath, "口令", "")
 	if err != nil || d.Key != "/tmp/id_ed25519" || d.KeyPassphrase != "口令" || d.Password != "" {
 		t.Fatalf("%+v err=%v", d, err)
 	}
@@ -135,7 +135,7 @@ func TestDialConfigAssembly(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.DialConfig("", "", ""); err == nil {
+	if _, err := c.DialConfig("", "", "", ""); err == nil {
 		t.Fatal("密钥路径解析不到应报错")
 	}
 }

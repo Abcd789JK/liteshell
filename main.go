@@ -206,6 +206,11 @@ type app struct {
 	fKeyPath          *ui.Signal[string]
 	fJumpSel          *ui.Signal[string] // 跳板机连接 ID，空为直连
 	formJumpOptions   *ui.Signal[[]string]
+	fProxyType        *ui.Signal[int] // 0 不使用，1 SOCKS5，2 HTTP
+	fProxyHost        *ui.Signal[string]
+	fProxyPort        *ui.Signal[string]
+	fProxyUser        *ui.Signal[string]
+	fProxyPassword    *ui.Signal[string]
 	fwdRows           []fwdRow // 转发规则编辑行
 	fwdVer            *ui.Signal[int]
 	formErr           *ui.Signal[string]    // 表单校验错误，内联红字显示
@@ -407,6 +412,8 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		fNote: ui.NewSignal(""), fPassword: ui.NewSignal(""), fKeyPath: ui.NewSignal(""),
 		fKeySel: ui.NewSignal(""), formKeyOptions: ui.NewSignalFunc[[]string](nil, nil),
 		fJumpSel: ui.NewSignal(""), formJumpOptions: ui.NewSignalFunc[[]string](nil, nil),
+		fProxyType: ui.NewSignal(0), fProxyHost: ui.NewSignal(""), fProxyPort: ui.NewSignal(""),
+		fProxyUser: ui.NewSignal(""), fProxyPassword: ui.NewSignal(""),
 		fwdVer:        ui.NewSignal(0),
 		formErr:       ui.NewSignal(""),
 		formEls:       map[string]ui.Element{},
@@ -766,25 +773,42 @@ func (a *app) saveCfgOrRestore(snap *store.Config) bool {
 }
 
 // credTxn 写系统凭据库前记下旧值，配置保存失败时恢复，
-// 免得新密码配上旧主机被发出去。
+// 免得新密码配上旧主机被发出去。连接密码与代理密码共用。
 type credTxn struct {
-	id      string
+	get     func() (string, error)
+	set     func(string) error
+	del     func() error
 	old     string
 	existed bool
 }
 
+func newCredTxn(get func() (string, error), set func(string) error, del func() error) credTxn {
+	old, err := get()
+	return credTxn{get: get, set: set, del: del, old: old, existed: err == nil}
+}
+
 // beginCredTxn 记下连接当前保存的密码（没有就是新建）。
 func beginCredTxn(id string) credTxn {
-	old, err := credstore.Get(id)
-	return credTxn{id: id, old: old, existed: err == nil}
+	return newCredTxn(
+		func() (string, error) { return credstore.Get(id) },
+		func(pw string) error { return credstore.Set(id, pw) },
+		func() error { return credstore.Delete(id) })
+}
+
+// beginProxyCredTxn 记下连接当前保存的代理密码。
+func beginProxyCredTxn(id string) credTxn {
+	return newCredTxn(
+		func() (string, error) { return credstore.GetProxyPassword(id) },
+		func(pw string) error { return credstore.SetProxyPassword(id, pw) },
+		func() error { return credstore.DeleteProxyPassword(id) })
 }
 
 // rollback 恢复旧密码；原本没有就删掉刚写的条目。
 func (t credTxn) rollback() {
 	if t.existed {
-		_ = credstore.Set(t.id, t.old)
+		_ = t.set(t.old)
 	} else {
-		_ = credstore.Delete(t.id)
+		_ = t.del()
 	}
 }
 
@@ -1269,7 +1293,11 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 		}
 		passphrase = pw
 	}
-	return c.DialConfig(password, keyPath, passphrase)
+	proxyPassword := ""
+	if c.ProxyType != "" && c.ProxyUser != "" {
+		proxyPassword, _ = credstore.GetProxyPassword(c.ID)
+	}
+	return c.DialConfig(password, keyPath, passphrase, proxyPassword)
 }
 
 // dialAndOpen 拨号并开标签，连接列表和环境变量直连共用。
@@ -1332,6 +1360,10 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 func connectError(err error, detail string) (string, string) {
 	msg := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(msg, "代理认证失败"):
+		return "代理认证失败", "代理用户名或密码不对，编辑连接检查代理设置。"
+	case strings.Contains(msg, "代理"):
+		return "代理连不上", "检查代理地址、端口和代理是否在运行，或编辑连接改代理设置。"
 	case strings.Contains(msg, "unable to authenticate") || strings.Contains(msg, "permission denied") ||
 		strings.Contains(msg, "no supported methods"):
 		return "认证失败", "密码或密钥不对，编辑连接检查后重试。"
@@ -1463,6 +1495,11 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.fKeySel.Set("")
 	a.fKeyPath.Set("")
 	a.fJumpSel.Set("")
+	a.fProxyType.Set(0)
+	a.fProxyHost.Set("")
+	a.fProxyPort.Set("")
+	a.fProxyUser.Set("")
+	a.fProxyPassword.Set("")
 	a.fwdRows = nil
 	a.fwdVer.Set(a.fwdVer.Peek() + 1)
 	if c != nil {
@@ -1482,10 +1519,27 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 				a.formKeyOptions.Set(append(opts, c.KeyID))
 			}
 		}
+		if c.ProxyType == "" {
+			// 切到不使用代理就清掉旧代理密码条目，失败只提醒不挡保存。
+			if err := credstore.DeleteProxyPassword(c.ID); err != nil {
+				a.connErrorRaw("旧代理密码没删掉", errHuman, err.Error())
+			}
+		}
 		if c.Auth == store.AuthKey {
 			a.fAuth.Set(1)
 		}
 		a.fJumpSel.Set(c.JumpID)
+		switch c.ProxyType {
+		case store.ProxySocks5:
+			a.fProxyType.Set(1)
+		case store.ProxyHTTP:
+			a.fProxyType.Set(2)
+		}
+		a.fProxyHost.Set(c.ProxyHost)
+		if c.ProxyPort > 0 {
+			a.fProxyPort.Set(strconv.Itoa(c.ProxyPort))
+		}
+		a.fProxyUser.Set(c.ProxyUser)
 		for _, r := range c.Forwards {
 			a.fwdRows = append(a.fwdRows, newFwdRow(r))
 		}
@@ -1603,6 +1657,24 @@ func (a *app) formDialog() {
 				field("跳板机", func() {
 					a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
 						Style(inputStyle, s.Grow(1), s.MinWidth(0))
+				})
+				field("代理", func() {
+					segmented(a.fProxyType, "代理类型", "不使用", "SOCKS5", "HTTP")
+				})
+				ui.Show(func() bool { return a.fProxyType.Get() != 0 }, func() {
+					input("代理地址", a.fProxyHost, "比如 127.0.0.1")
+					input("代理端口", a.fProxyPort, "比如 7890")
+					input("代理用户", a.fProxyUser, "可空，无认证就不用填")
+					hint := "存系统凭据库，不写文件"
+					if a.formNeedsPassword {
+						hint = "副本不带代理密码，需要就填一下"
+					} else if a.editingID != "" {
+						hint = "留空不改已保存的代理密码"
+					}
+					field("代理密码", func() {
+						a.formEls["代理密码"] = ui.TextInput(a.fProxyPassword).Password(true).Placeholder(hint).Label("代理密码").
+							Style(inputStyle, s.Grow(1))
+					})
 				})
 				ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
 					ui.Text("端口转发").Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
@@ -1729,6 +1801,22 @@ func (a *app) saveForm() {
 		c.Deleted = old.Deleted
 	}
 	c.JumpID = a.fJumpSel.Peek()
+	switch a.fProxyType.Peek() {
+	case 1:
+		c.ProxyType = store.ProxySocks5
+	case 2:
+		c.ProxyType = store.ProxyHTTP
+	}
+	if c.ProxyType != "" {
+		c.ProxyHost = strings.TrimSpace(a.fProxyHost.Peek())
+		c.ProxyUser = strings.TrimSpace(a.fProxyUser.Peek())
+		pp, err := strconv.Atoi(strings.TrimSpace(a.fProxyPort.Peek()))
+		if err != nil {
+			a.formFail("代理端口", "代理端口要填数字。")
+			return
+		}
+		c.ProxyPort = pp
+	}
 	for i, row := range a.fwdRows {
 		lp, err1 := strconv.Atoi(strings.TrimSpace(row.listenPort.Peek()))
 		tp, err2 := strconv.Atoi(strings.TrimSpace(row.targetPort.Peek()))
@@ -1793,6 +1881,18 @@ func (a *app) saveForm() {
 			credWritten = true
 		}
 	}
+	proxyPassword := a.fProxyPassword.Peek()
+	var proxyTxn credTxn
+	proxyWritten := false
+	if c.ProxyType != "" && proxyPassword != "" {
+		proxyTxn = beginProxyCredTxn(c.ID)
+		if err := credstore.SetProxyPassword(c.ID, proxyPassword); err != nil {
+			_ = credstore.DeleteProxyPassword(c.ID)
+			credDegraded, credErr = true, err
+		} else {
+			proxyWritten = true
+		}
+	}
 	if group != "" {
 		_ = a.cfg.AddGroup(group) // 已存在就当登记过
 	}
@@ -1801,6 +1901,9 @@ func (a *app) saveForm() {
 		a.restoreCfg(snap)
 		if credWritten {
 			txn.rollback()
+		}
+		if proxyWritten {
+			proxyTxn.rollback()
 		}
 		errorDialogRaw("保存配置失败", errHuman, err.Error())
 		return
@@ -1815,6 +1918,7 @@ func (a *app) saveForm() {
 	a.connSelGroup.Set("")
 	a.formNeedsPassword = false
 	a.fPassword.Set("")
+	a.fProxyPassword.Set("")
 	a.formOpen.Set(false)
 	if credDegraded {
 		a.connErrorRaw("密码没存进系统凭据库",
@@ -1828,6 +1932,12 @@ func formFieldFor(msg string) string {
 	switch {
 	case strings.Contains(msg, "名称"):
 		return "名称"
+	case strings.Contains(msg, "代理地址"):
+		return "代理地址"
+	case strings.Contains(msg, "代理端口"):
+		return "代理端口"
+	case strings.Contains(msg, "代理"):
+		return "代理地址"
 	case strings.Contains(msg, "主机"):
 		return "主机"
 	case strings.Contains(msg, "端口"):
@@ -1866,6 +1976,9 @@ func (a *app) doPurge() {
 	if err := credstore.Delete(id); err != nil {
 		a.connErrorRaw("凭据库条目没删掉", errHuman, err.Error())
 	}
+	if err := credstore.DeleteProxyPassword(id); err != nil {
+		a.connErrorRaw("代理密码条目没删掉", errHuman, err.Error())
+	}
 	for _, t := range a.tabs.Peek() {
 		if t.connID == id {
 			a.closeTab(t)
@@ -1886,7 +1999,8 @@ func (a *app) restoreConn(c store.Connection) {
 	}
 }
 
-// duplicateConn 复制一份连接：不带密码（凭据库条目不共享），
+// duplicateConn 复制一份连接：不带连接密码与代理密码（凭据库条目
+// 按 ID 存，新 ID 天然不共享，代理设置照抄、密码自己填）；
 // 密钥引用照抄；密码登录的副本打开编辑表单补填密码。
 func (a *app) duplicateConn(c store.Connection) {
 	id, err := store.NewID()

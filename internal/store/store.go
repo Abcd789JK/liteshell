@@ -24,6 +24,12 @@ const (
 	AuthKey      = "key"
 )
 
+// 代理类型，空为不使用。
+const (
+	ProxySocks5 = "socks5"
+	ProxyHTTP   = "http"
+)
+
 // 转发类型。
 const (
 	ForwardLocal   = "local"   // 本地转发 -L
@@ -42,20 +48,25 @@ type ForwardRule struct {
 
 // Connection 是一条保存的连接，密码在系统凭据库里按 ID 存。
 type Connection struct {
-	ID       string           `json:"id"`
-	Name     string           `json:"name"`
-	Group    string           `json:"group,omitempty"` // 文件夹名，空为未分组
-	Host     string           `json:"host"`
-	Port     int              `json:"port"`
-	User     string           `json:"user"`
-	Auth     string           `json:"auth"`
-	KeyPath  string           `json:"keyPath,omitempty"` // 手动填的私钥路径（旧方式）
-	KeyID    string           `json:"keyId,omitempty"`   // 密钥管理里登记的私钥，优先于 KeyPath
-	Note     string           `json:"note,omitempty"`
-	JumpID   string           `json:"jumpId,omitempty"`   // 跳板机连接 ID，空为直连
-	Forwards []ForwardRule    `json:"forwards,omitempty"` // 端口转发规则
-	Deleted  bool             `json:"deleted,omitempty"`  // 软删除：默认隐藏，可恢复，密码保留
-	extra    configfile.Extra // 未知字段原文，写回时带上
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Group   string `json:"group,omitempty"` // 文件夹名，空为未分组
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	User    string `json:"user"`
+	Auth    string `json:"auth"`
+	KeyPath string `json:"keyPath,omitempty"` // 手动填的私钥路径（旧方式）
+	KeyID   string `json:"keyId,omitempty"`   // 密钥管理里登记的私钥，优先于 KeyPath
+	Note    string `json:"note,omitempty"`
+	JumpID  string `json:"jumpId,omitempty"` // 跳板机连接 ID，空为直连
+	// 代理：先经代理拨号再连 SSH；密码进系统凭据库，不进文件。
+	ProxyType string           `json:"proxyType,omitempty"` // 空不使用，socks5 或 http
+	ProxyHost string           `json:"proxyHost,omitempty"`
+	ProxyPort int              `json:"proxyPort,omitempty"`
+	ProxyUser string           `json:"proxyUser,omitempty"`
+	Forwards  []ForwardRule    `json:"forwards,omitempty"` // 端口转发规则
+	Deleted   bool             `json:"deleted,omitempty"`  // 软删除：默认隐藏，可恢复，密码保留
+	extra     configfile.Extra // 未知字段原文，写回时带上
 }
 
 // KeyEntry 是密钥管理里登记的一把私钥：只登记路径，口令进系统凭据库，
@@ -76,7 +87,7 @@ type Config struct {
 }
 
 // sensitiveKeys 是未知字段里也不回写的凭据类字段名。
-var sensitiveKeys = []string{"password", "passphrase", "secret", "token"}
+var sensitiveKeys = []string{"password", "passphrase", "secret", "token", "proxyPassword"}
 
 func (c *Connection) UnmarshalJSON(data []byte) error {
 	type alias Connection
@@ -281,6 +292,18 @@ func (c Connection) Validate() error {
 	default:
 		return errors.New("认证方式不对")
 	}
+	switch c.ProxyType {
+	case "":
+	case ProxySocks5, ProxyHTTP:
+		if strings.TrimSpace(c.ProxyHost) == "" {
+			return errors.New("代理地址不能为空")
+		}
+		if c.ProxyPort < 1 || c.ProxyPort > 65535 {
+			return errors.New("代理端口要在 1-65535 之间")
+		}
+	default:
+		return errors.New("代理类型不对")
+	}
 	seen := map[string]bool{}
 	for i, r := range c.Forwards {
 		if err := r.Validate(); err != nil {
@@ -380,11 +403,15 @@ func (c *Config) Delete(id string) bool {
 
 // DialConfig 把连接和凭据组装成拨号参数；密码认证没密码就报错。
 // keyPath 是解析好的私钥路径（登记密钥查表或手动路径），keyPassphrase 是私钥口令。
-func (c Connection) DialConfig(password, keyPath, keyPassphrase string) (sshconn.Config, error) {
+func (c Connection) DialConfig(password, keyPath, keyPassphrase, proxyPassword string) (sshconn.Config, error) {
 	if err := c.Validate(); err != nil {
 		return sshconn.Config{}, err
 	}
 	d := sshconn.Config{Name: c.Name, Host: c.Host, Port: c.Port, User: c.User}
+	if c.ProxyType != "" {
+		d.Proxy = &sshconn.Proxy{Type: c.ProxyType, Host: c.ProxyHost, Port: c.ProxyPort,
+			User: c.ProxyUser, Password: proxyPassword}
+	}
 	for _, r := range c.Forwards {
 		d.Forwards = append(d.Forwards, sshconn.ForwardRule{
 			Type: r.Type, ListenAddr: r.ListenAddr, ListenPort: r.ListenPort,

@@ -37,3 +37,58 @@ func TestCredTxnRollbackDeletesNew(t *testing.T) {
 		t.Fatal("回滚后不应残留密码条目")
 	}
 }
+
+// 代理密码回滚：保存失败恢复旧代理密码，不动连接密码。
+func TestProxyCredTxnRollback(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockRestore()
+	if err := keyring.Set("LiteShell", "c1", "login-pw"); err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.Set("LiteShell", "c1:proxy", "old-proxy"); err != nil {
+		t.Fatal(err)
+	}
+	txn := beginProxyCredTxn("c1")
+	if err := keyring.Set("LiteShell", "c1:proxy", "new-proxy"); err != nil {
+		t.Fatal(err)
+	}
+	txn.rollback()
+	if got, err := keyring.Get("LiteShell", "c1:proxy"); err != nil || got != "old-proxy" {
+		t.Fatalf("回滚后代理密码应是旧的，得到 %q err=%v", got, err)
+	}
+	if got, err := keyring.Get("LiteShell", "c1"); err != nil || got != "login-pw" {
+		t.Fatalf("连接密码不应被动：%q err=%v", got, err)
+	}
+}
+
+// 复制连接照抄代理设置，但代理密码不复制（按新 ID 存，自己填）。
+func TestDuplicateKeepsProxySettingsNotPassword(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockRestore()
+	a := fakeApp(t)
+	c := a.cfg.Connections[2] // 密钥登录，复制不开表单
+	c.ProxyType, c.ProxyHost, c.ProxyPort, c.ProxyUser = "socks5", "127.0.0.1", 7890, "pu"
+	a.cfg.Connections[2] = c
+	if err := keyring.Set("LiteShell", c.ID+":proxy", "pp"); err != nil {
+		t.Fatal(err)
+	}
+	a.duplicateConn(c)
+	var dupID string
+	for _, conn := range a.cfg.Connections {
+		if conn.ID != c.ID && conn.ProxyType == "socks5" {
+			dupID = conn.ID
+			if conn.ProxyHost != "127.0.0.1" || conn.ProxyPort != 7890 || conn.ProxyUser != "pu" {
+				t.Fatalf("副本代理设置没照抄：%+v", conn)
+			}
+		}
+	}
+	if dupID == "" {
+		t.Fatal("没找到副本")
+	}
+	if _, err := keyring.Get("LiteShell", dupID+":proxy"); err == nil {
+		t.Fatal("副本不应带代理密码")
+	}
+	if got, err := keyring.Get("LiteShell", c.ID+":proxy"); err != nil || got != "pp" {
+		t.Fatalf("原连接代理密码不应被动：%q err=%v", got, err)
+	}
+}

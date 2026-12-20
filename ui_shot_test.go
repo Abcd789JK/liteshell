@@ -232,16 +232,17 @@ func TestUIShots(t *testing.T) {
 		t.Errorf("900 窗口监控+目录树应钳到 %v 内，实测 %v+%v", 900-504, a.leftW.Peek(), a.treeW.Peek())
 	}
 	shot(t, "connwin", a.connWindowView, 980, 640, "新建连接", "密钥管理", "名称", "主机")
-	// 连接表单跳板+转发区：编辑带跳板与两条转发规则的连接。
+	// 连接表单跳板+代理+转发区：编辑带跳板、代理与两条转发规则的连接。
 	{
 		c := a.cfg.Connections[1]
 		c.JumpID = "c1"
+		c.ProxyType, c.ProxyHost, c.ProxyPort, c.ProxyUser = store.ProxySocks5, "127.0.0.1", 7890, "pu"
 		c.Forwards = []store.ForwardRule{
 			{Type: store.ForwardLocal, ListenAddr: "127.0.0.1", ListenPort: 8080, TargetAddr: "127.0.0.1", TargetPort: 80},
 			{Type: store.ForwardDynamic, ListenAddr: "127.0.0.1", ListenPort: 1080},
 		}
 		a.openForm(&c, "")
-		shot(t, "conn-form-jump", a.connWindowView, 980, 760, "跳板机", "端口转发", "添加转发", "本地", "动态")
+		shot(t, "conn-form-jump", a.connWindowView, 980, 900, "跳板机", "代理", "SOCKS5", "代理地址", "代理端口", "代理用户", "代理密码", "端口转发", "添加转发", "本地", "动态", "保存")
 		a.formOpen.Set(false)
 	}
 	// 监控列转发状态：一运行中一失败。
