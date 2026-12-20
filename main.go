@@ -1668,8 +1668,8 @@ func (a *app) formKeyLabel(v string) string {
 func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
-		panel.Style(dlgPanel, s.Width(780), s.MaxWidth(s.Percent(94)),
-			s.Height(680), s.MaxHeight(s.Percent(94)))
+		panel.Style(dlgPanel, s.Width(700), s.MaxWidth(s.Percent(94)),
+			s.Height(720), s.MaxHeight(s.Percent(96)))
 		ui.Text(func() string {
 			if a.editingID == "" {
 				return "新建连接"
