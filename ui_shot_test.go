@@ -280,9 +280,9 @@ func TestUIShots(t *testing.T) {
 		a.fwdVer.Set(a.fwdVer.Peek() + 1)
 		shot(t, "conn-form-tunnel-empty", a.connWindowView, 980, 900, "隧道", "还没有隧道。添加一个来转发端口。", "添加...", "编辑...", "移除")
 		a.formPage.Set(0)
-		a.fAuth.Set("key")
+		a.fAuth.Set(1)
 		shot(t, "conn-form-key", a.connWindowView, 980, 900, "常规", "名称", "文件夹", "主机", "端口", "备注", "认证", "用户名", "私钥", "密钥管理", "高级", "跳板机", "保存")
-		a.fAuth.Set("password")
+		a.fAuth.Set(0)
 		a.formOpen.Set(false)
 	}
 	// 监控列转发状态：一运行中一失败。
