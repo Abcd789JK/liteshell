@@ -1791,10 +1791,12 @@ func (a *app) formDialog() {
 							})
 						})
 						ui.Show(func() bool { return a.fKeySel.Get() == "" }, func() {
-							field("路径", func() {
-								a.formEls["路径"] = ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
-									Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
-								ui.Button("选择…").Style(btn).OnClick(a.pickKey)
+							fieldCol("路径", s.Width(s.Fill), func() {
+								ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+									a.formEls["路径"] = ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
+										Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
+									ui.Button("选择…").Style(btn).OnClick(a.pickKey)
+								})
 							})
 						})
 					})
