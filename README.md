@@ -80,6 +80,12 @@ Actions 自动建 Tag 和 Release，三平台资产带 SHA-256 校验文件。
 和它们没有关系。终端核心用 Ghostty 的 libghostty-vt，
 界面框架用 MyGo。
 
+## 代码签名
+
+Windows 发布包使用 SignPath Foundation 提供的免费代码签名：
+Free code signing provided by SignPath.io, certificate by SignPath Foundation。
+只签本仓库公开源码经 GitHub Actions 构建的发布产物，本地构建不签名。
+
 ## 许可
 
 MIT。界面图标来自 Lucide（ISC），不打包字体，全用系统字体。
