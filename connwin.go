@@ -57,7 +57,7 @@ func (a *app) openConnWindow() {
 	a.connCloseAfter.Set(a.getSettings().CloseConnAfterConnect())
 	win := mygo.NewWindow(mygo.WindowOptions{
 		BackgroundColor: windowBG,
-		Title:           "连接管理", Width: 980, Height: 780,
+		Title:           "连接管理", Width: 980, Height: 860,
 		MinWidth: 860, MinHeight: 460,
 		Content: ui.View(a.connWindowView),
 	})

@@ -1704,7 +1704,7 @@ func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
 		panel.Style(dlgPanel, s.Width(700), s.MaxWidth(s.Percent(94)),
-			s.Height(720), s.MaxHeight(s.Percent(96)))
+			s.Height(800), s.MaxHeight(s.Percent(96)))
 		ui.Text(func() string {
 			if a.editingID == "" {
 				return "新建连接"
@@ -1761,9 +1761,9 @@ func (a *app) formDialog() {
 				section("常规", func() {
 					pair(func() {
 						colInput("名称", "名称", a.fName, "可选，比如 HK")
-						fieldCol("文件夹", s.Grow(1), func() {
+						fieldCol("文件夹", s.Of(s.Width(180), s.NoShrink(true)), func() {
 							a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
-								Style(inputStyle, s.Width(180), s.MinWidth(0))
+								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 						})
 					})
 					ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
@@ -1774,10 +1774,10 @@ func (a *app) formDialog() {
 					})
 					pair(func() {
 						colInput("主机", "主机", a.fHost, "IP 或域名")
-						// 端口占右半列，左边缘和上面文件夹对齐。
-						fieldCol("端口", s.Grow(1), func() {
+						// 端口定宽靠右，左边缘和上面文件夹对齐。
+						fieldCol("端口", s.Of(s.Width(180), s.NoShrink(true)), func() {
 							a.formEls["端口"] = ui.TextInput(a.fPort).Placeholder("22").Label("端口").
-								Style(inputStyle, s.Width(180), s.MinWidth(0), mono)
+								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 						})
 					})
 					fieldCol("备注", s.Width(s.Fill), func() {
@@ -1806,7 +1806,7 @@ func (a *app) formDialog() {
 						}
 						pair(func() {
 							colInput("用户名", "用户名", a.fUser, "root")
-							fieldCol("密码", s.Grow(1), func() {
+							fieldCol("密码", s.Of(s.Width(232), s.NoShrink(true)), func() {
 								a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(ph).Label("密码").
 									Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 							})
@@ -1815,7 +1815,7 @@ func (a *app) formDialog() {
 					}, func() {
 						pair(func() {
 							colInput("用户名", "用户名", a.fUser, "root")
-							fieldCol("私钥", s.Grow(1), func() {
+							fieldCol("私钥", s.Of(s.Width(232), s.NoShrink(true)), func() {
 								ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 									a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
 										Style(inputStyle, s.Width(124), s.MinWidth(0), s.NoShrink(true))
