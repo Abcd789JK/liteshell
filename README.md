@@ -75,9 +75,6 @@ dmg 要在 macOS 上打。
 Actions 自动建 Tag 和 Release，三平台资产带 SHA-256 校验文件。
 版本没变不发，资产不齐不发。
 
-界面规范在 [docs/ui-design.md](docs/ui-design.md)，
-性能数据在 [docs/perf.md](docs/perf.md)。
-
 ## 参考
 
 界面布局参考 FinalShell 和 Finallyshell，代码是自己写的，
