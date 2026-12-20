@@ -3,6 +3,7 @@ package files
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -505,106 +506,12 @@ type Progress func(done, total int64)
 
 // Upload 本地文件传到远程，同名直接覆盖（确认由调用方做）。
 func (c *Client) Upload(local, remote string, progress Progress) error {
-	src, err := os.Open(local)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	info, err := src.Stat()
-	if err != nil {
-		return err
-	}
-	dst, err := c.c.Create(remote)
-	if err != nil {
-		return err
-	}
-	defer dst.Close()
-	pr := &progressReader{r: src, total: info.Size(), progress: progress}
-	_, err = dst.ReadFrom(pr) // 并发写，见 New
-	pr.finish()
-	c.Invalidate(Parent(remote))
-	return err
+	return c.UploadCtx(context.Background(), local, remote, progress, nil)
 }
 
 // Download 远程文件下到本地，同名直接覆盖（确认由调用方做）。
 func (c *Client) Download(remote, local string, progress Progress) error {
-	src, err := c.c.Open(remote)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	info, err := src.Stat()
-	if err != nil {
-		return err
-	}
-	dst, err := os.Create(local)
-	if err != nil {
-		return err
-	}
-	defer dst.Close()
-	pw := &progressWriter{w: dst, total: info.Size(), progress: progress}
-	_, err = src.WriteTo(pw) // 库内并发读，高延迟下吞吐差数倍
-	pw.finish()
-	return err
-}
-
-// 进度回调节流：最多每 100ms 报一次（旧实现每 64KB 一次，
-// 大文件会把 UI 信号刷爆），结束时补报最终值。
-type progressReader struct {
-	r        io.Reader
-	done     int64
-	total    int64
-	progress Progress
-	last     time.Time
-}
-
-func (p *progressReader) Read(buf []byte) (int, error) {
-	n, err := p.r.Read(buf)
-	if n > 0 {
-		p.done += int64(n)
-		p.report(false)
-	}
-	return n, err
-}
-
-func (p *progressReader) report(force bool) {
-	if p.progress == nil {
-		return
-	}
-	now := time.Now()
-	if force || now.Sub(p.last) >= 100*time.Millisecond {
-		p.last = now
-		p.progress(p.done, p.total)
-	}
-}
-
-func (p *progressReader) finish() { p.report(true) }
-
-type progressWriter struct {
-	w        io.Writer
-	done     int64
-	total    int64
-	progress Progress
-	last     time.Time
-}
-
-func (p *progressWriter) Write(buf []byte) (int, error) {
-	n, err := p.w.Write(buf)
-	if n > 0 {
-		p.done += int64(n)
-		now := time.Now()
-		if p.progress != nil && now.Sub(p.last) >= 100*time.Millisecond {
-			p.last = now
-			p.progress(p.done, p.total)
-		}
-	}
-	return n, err
-}
-
-func (p *progressWriter) finish() {
-	if p.progress != nil {
-		p.progress(p.done, p.total)
-	}
+	return c.DownloadCtx(context.Background(), remote, local, progress, nil)
 }
 
 // FullPath 选中项的完整远程路径（复制路径用）。
@@ -648,6 +555,10 @@ type dirItem struct {
 
 // DownloadDir 把远程目录整个下到本地目录下（保留结构），同名覆盖由调用方先确认。
 func (c *Client) DownloadDir(remote, localBase string, progress DirProgress) error {
+	return c.downloadDir(context.Background(), remote, localBase, progress, nil)
+}
+
+func (c *Client) downloadDir(ctx context.Context, remote, localBase string, progress DirProgress, note NoteFunc) error {
 	var items []dirItem
 	var total int64
 	walker := c.c.Walk(remote)
@@ -671,11 +582,11 @@ func (c *Client) DownloadDir(remote, localBase string, progress DirProgress) err
 			continue
 		}
 		base := done
-		err := c.Download(it.remote, local, func(d, _ int64) {
+		err := c.DownloadCtx(ctx, it.remote, local, func(d, _ int64) {
 			if progress != nil {
 				progress(path.Base(it.remote), base+d, total)
 			}
-		})
+		}, note)
 		if err != nil {
 			return fmt.Errorf("%s: %w", it.remote, err)
 		}
@@ -689,6 +600,10 @@ func (c *Client) DownloadDir(remote, localBase string, progress DirProgress) err
 
 // UploadDir 把本地目录整个传到远程目录下（保留结构），同名覆盖由调用方先确认。
 func (c *Client) UploadDir(local, remoteBase string, progress DirProgress) error {
+	return c.uploadDir(context.Background(), local, remoteBase, progress, nil)
+}
+
+func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progress DirProgress, note NoteFunc) error {
 	type item struct {
 		local string
 		size  int64
@@ -725,11 +640,11 @@ func (c *Client) UploadDir(local, remoteBase string, progress DirProgress) error
 			continue
 		}
 		base := done
-		err := c.Upload(it.local, remote, func(d, _ int64) {
+		err := c.UploadCtx(ctx, it.local, remote, func(d, _ int64) {
 			if progress != nil {
 				progress(filepath.Base(it.local), base+d, total)
 			}
-		})
+		}, note)
 		if err != nil {
 			return fmt.Errorf("%s: %w", it.local, err)
 		}

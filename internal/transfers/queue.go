@@ -1,6 +1,7 @@
 package transfers
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -18,6 +19,7 @@ type Queue struct {
 	next     int64 // 下一个排队号
 	admitted int64 // 已放行数，排队号等于它的是队首
 	polling  bool  // 复查广播 goroutine 是否在跑
+	cancelled map[int64]bool // 排队中取消的票号，放行时跳过
 }
 
 // NewQueue 建队列；limit 每次取槽/复查时调用（设置可动态改），<=0 或 nil 按 1。
@@ -40,6 +42,11 @@ func (q *Queue) effectiveLimit() int {
 
 // Run 阻塞等槽，运行 fn 后释放槽，返回 fn 的错误；失败/panic 都不堵后续（panic 继续向上传）。
 func (q *Queue) Run(fn func() error) error {
+	return q.RunContext(context.Background(), fn)
+}
+
+// RunContext 同 Run，排队等待时 ctx 取消直接退出不运行 fn。
+func (q *Queue) RunContext(ctx context.Context, fn func() error) error {
 	if fn == nil {
 		return nil
 	}
@@ -47,7 +54,24 @@ func (q *Queue) Run(fn func() error) error {
 	ticket := q.next
 	q.next++
 	q.waiting++
-	for ticket != q.admitted || q.running >= q.effectiveLimit() {
+	for {
+		for q.cancelled[q.admitted] {
+			delete(q.cancelled, q.admitted)
+			q.admitted++
+		}
+		if ticket == q.admitted && q.running < q.effectiveLimit() {
+			break
+		}
+		if ctx.Err() != nil {
+			q.waiting--
+			if q.cancelled == nil {
+				q.cancelled = map[int64]bool{}
+			}
+			q.cancelled[ticket] = true
+			q.cond.Broadcast()
+			q.mu.Unlock()
+			return ctx.Err()
+		}
 		q.startPollerLocked()
 		q.cond.Wait()
 	}

@@ -182,6 +182,8 @@ type app struct {
 	transferList      *ui.Signal[[]transfers.Record]
 	finishedTransfers *ui.Signal[int]
 	transferUndo      *ui.Signal[[]transfers.Record] // 刚清空的已完成传输，可撤销
+	transferJobsMu    sync.Mutex
+	transferJobs      map[int64]*transferJob // 取消/重试入口，按记录 id
 	treeLoading       map[string]bool                // 目录树在飞的层，主线程访问
 
 	// 连接表单
@@ -384,6 +386,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		transferList:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
 		finishedTransfers: ui.NewSignal(0),
 		transferUndo:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
+		transferJobs:      map[int64]*transferJob{},
 		treeLoading:       map[string]bool{},
 		formOpen:          ui.NewSignal(false),
 		fName:             ui.NewSignal(""), fHost: ui.NewSignal(""),

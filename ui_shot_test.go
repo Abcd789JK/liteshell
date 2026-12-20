@@ -569,8 +569,9 @@ func TestUIShots(t *testing.T) {
 		{ID: 3, Dir: transfers.Download, Name: "backup.tar.gz", Local: "/tmp/backup.tar.gz", Remote: "/root/backup.tar.gz", Size: 107374182400, Done: 53687091200, Status: transfers.Running, Speed: 5242880, Started: time.Now()},
 		{ID: 4, Dir: transfers.Upload, Name: "app.zip", Local: "/tmp/app.zip", Remote: "/srv/app.zip", Size: 104857600, Done: 104857600, Status: transfers.Done, Speed: 10485760, Started: time.Now()},
 		{ID: 5, Dir: transfers.Download, Name: "big.iso", Local: "/tmp/big.iso", Remote: "/root/big.iso", Size: 1073741824, Status: transfers.Queued, Started: time.Now()},
+		{ID: 6, Dir: transfers.Download, Name: "movie.mkv", Local: "/tmp/movie.mkv", Remote: "/root/movie.mkv", Size: 2147483648, Done: 536870912, Status: transfers.Cancelled, Started: time.Now()},
 	})
-	shot(t, "transfers-table", a.transfersPane, 1100, 420, "文件名", "方向", "远程路径", "进度", "大小", "速度", "状态", "时间", "50.0G / 100.0G", "5.0M/s", "已完成", "10.0M/s", "排队中")
+	shot(t, "transfers-table", a.transfersPane, 1100, 420, "文件名", "方向", "远程路径", "进度", "大小", "速度", "状态", "时间", "50.0G / 100.0G", "5.0M/s", "已完成", "10.0M/s", "排队中", "已取消", "操作")
 	{
 		// 大小列定宽不截断：最宽文本量测 136，列宽须盖住；窄窗缩路径不缩大小。
 		tt := ui.NewTester(a.transfersPane, 700, 420)
@@ -584,7 +585,7 @@ func TestUIShots(t *testing.T) {
 	}
 	// 页签角标：有记录显示总数。
 	a.bottomTab.Set(bottomTransfers)
-	shot(t, "transfers-badge", a.bottomPane, 1100, 420, "传输", "3", "传输记录")
+	shot(t, "transfers-badge", a.bottomPane, 1100, 420, "传输", "4", "传输记录")
 	a.bottomTab.Set(bottomFiles)
 	a.transferList.Set(nil)
 	// 命令页两态：「全部」右侧保留分组标题，选单个分类不重复标题；

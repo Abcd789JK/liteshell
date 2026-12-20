@@ -2,6 +2,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -344,6 +346,7 @@ const (
 	transferSpeedW    = 84
 	transferStatusW   = 88
 	transferTimeW     = 72
+	transferActionW   = 36
 )
 
 // transferHead 表头：次要灰字浅底，数值列右对齐与表体一致。
@@ -370,6 +373,7 @@ func transferHead() {
 		head("速度", transferSpeedW, true)
 		head("状态", transferStatusW, true)
 		head("时间", transferTimeW, true)
+		head("操作", transferActionW, true)
 	})
 }
 
@@ -408,6 +412,8 @@ func (a *app) transferRows() {
 			status, statusColor = "已完成", cGreen
 		case transfers.Failed:
 			status, statusColor = "失败", cRed
+		case transfers.Cancelled:
+			status = "已取消"
 		}
 		size := compact(rec.Done)
 		if rec.Size > 0 {
@@ -444,10 +450,29 @@ func (a *app) transferRows() {
 			ui.Text(size).Style(muted, mono, s.FontSize(textCaption), s.Width(transferSizeW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
 			ui.Text(speed).Style(muted, mono, s.FontSize(textCaption), s.Width(transferSpeedW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
 			st := ui.Text(status).Style(s.FontSize(textCaption), s.Width(transferStatusW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1), s.TextColor(statusColor)).Role(ui.RoleStatus)
+			if rec.Note != "" && rec.Err == "" {
+				st.Tooltip(rec.Note)
+			}
 			if rec.Err != "" {
 				st.Tooltip(rec.Err).Focusable().Role(ui.RoleButton).Label(status+"，查看原因").OnClick(func() { errorDialogRaw("传输失败 "+rec.Name, "这次传输没有完成。", rec.Err) })
 			}
 			ui.Text(rec.Started.Format("15:04:05")).Style(muted, mono, s.FontSize(textCaption), s.Width(transferTimeW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
+			ui.Row().Style(s.Width(transferActionW), s.NoShrink(true), s.Justify(s.End)).Children(func() {
+				switch rec.Status {
+				case transfers.Running, transfers.Queued:
+					a.iconBtn(iconClose, "取消传输", func() bool { return true }, func() { a.cancelTransfer(rec.ID) })
+				case transfers.Failed, transfers.Cancelled:
+					a.iconBtn(iconRefresh, "重试（断点续传）", func() bool { return true }, func() { a.retryTransfer(rec.ID) })
+				}
+			})
+		}).ContextMenu(func(m *ui.Menu) {
+			menuStyle(m)
+			switch rec.Status {
+			case transfers.Running, transfers.Queued:
+				m.Item("取消传输").Icon(miTrash).OnClick(func() { a.cancelTransfer(rec.ID) })
+			case transfers.Failed, transfers.Cancelled:
+				m.Item("重试（断点续传）").Icon(miRefresh).OnClick(func() { a.retryTransfer(rec.ID) })
+			}
 		})
 	}
 }
@@ -582,19 +607,31 @@ func (a *app) startTransfer(dir transfers.Direction, name, local, remote string,
 	return id
 }
 
+// transferJob 一条传输的取消与重试入口。
+type transferJob struct {
+	cancel context.CancelFunc
+	retry  func()
+}
+
 // queueTransfer 登记排队并在后台等槽运行，done 在收尾后调用（可空）。
-// 并行上限读设置，失败不堵队列。
+// 并行上限读设置，失败不堵队列；可取消，失败/取消后可重试续传。
 func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string, size int64,
-	run func(id int64) error, done func(err error)) {
+	run func(ctx context.Context, id int64) error, done func(err error)) {
 	a.transferUndo.Set(nil)
 	id := a.transfers.StartQueued(dir, name, local, remote, size)
+	ctx, cancel := context.WithCancel(context.Background())
+	a.transferJobsMu.Lock()
+	a.transferJobs[id] = &transferJob{cancel: cancel, retry: func() {
+		a.queueTransfer(dir, name, local, remote, size, run, nil)
+	}}
+	a.transferJobsMu.Unlock()
 	a.refreshTransfers()
 	go func() {
 		defer recoverPanic("传输")
-		err := a.transferQueue.Run(func() error {
+		err := a.transferQueue.RunContext(ctx, func() error {
 			a.transfers.MarkRunning(id)
 			a.refreshTransfers()
-			return run(id)
+			return run(ctx, id)
 		})
 		a.finishTransfer(id, err)
 		if done != nil {
@@ -602,6 +639,37 @@ func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string,
 		}
 	}()
 }
+
+// cancelTransfer 取消一条排队/进行中的传输，已传部分留 .part。
+func (a *app) cancelTransfer(id int64) {
+	a.transferJobsMu.Lock()
+	job := a.transferJobs[id]
+	a.transferJobsMu.Unlock()
+	if job != nil {
+		job.cancel()
+	}
+}
+
+// retryTransfer 失败/已取消的传输重新入队，.part 断点续传。
+func (a *app) retryTransfer(id int64) {
+	a.transferJobsMu.Lock()
+	job := a.transferJobs[id]
+	a.transferJobsMu.Unlock()
+	if job != nil && job.retry != nil {
+		job.retry()
+	}
+}
+
+// transferNote 续传提示写进记录，状态列悬停可见。
+func (a *app) transferNote(id int64) files.NoteFunc {
+	return func(note string) {
+		a.transfers.SetNote(id, note)
+		a.refreshTransfers()
+	}
+}
+
+// isCancelErr 是否用户取消（不弹失败框）。
+func isCancelErr(err error) bool { return errors.Is(err, context.Canceled) }
 
 // finishTransfer 收尾一条传输并刷新列表（后台可调用）。
 func (a *app) finishTransfer(id int64, err error) {

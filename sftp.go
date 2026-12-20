@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -711,14 +712,14 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 	for _, j := range jobs {
 		j := j
 		a.queueTransfer(transfers.Upload, j.name, j.local, j.remote, j.size,
-			func(id int64) error {
+			func(ctx context.Context, id int64) error {
 				if j.isDir {
-					return t.files.UploadDir(j.local, dir, a.dirProgress(t, "上传", id))
+					return t.files.UploadDirCtx(ctx, j.local, dir, a.dirProgress(t, "上传", id), a.transferNote(id))
 				}
-				return t.files.Upload(j.local, j.remote, a.progress(t, "上传 "+j.name, id))
+				return t.files.UploadCtx(ctx, j.local, j.remote, a.progress(t, "上传 "+j.name, id), a.transferNote(id))
 			},
 			func(err error) {
-				if err != nil {
+				if err != nil && !isCancelErr(err) {
 					errorDialogRaw("上传失败 "+j.name, errHuman, err.Error())
 				}
 				if left.Add(-1) == 0 {
@@ -743,7 +744,7 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 	go func() {
 		defer recoverPanic("下载")
 		done := func(err error) {
-			if err != nil {
+			if err != nil && !isCancelErr(err) {
 				errorDialogRaw("下载失败 "+e.Name, errHuman, err.Error())
 			}
 		}
@@ -766,8 +767,8 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 			}
 			base := bases[0]
 			a.queueTransfer(transfers.Download, e.Name, target, remote, 0,
-				func(id int64) error {
-					return t.files.DownloadDir(remote, base, a.dirProgress(t, "下载", id))
+				func(ctx context.Context, id int64) error {
+					return t.files.DownloadDirCtx(ctx, remote, base, a.dirProgress(t, "下载", id), a.transferNote(id))
 				}, done)
 		} else {
 			local := ""
@@ -788,8 +789,8 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 				return
 			}
 			a.queueTransfer(transfers.Download, e.Name, local, remote, e.Size,
-				func(id int64) error {
-					return t.files.Download(remote, local, a.progress(t, "下载 "+e.Name, id))
+				func(ctx context.Context, id int64) error {
+					return t.files.DownloadCtx(ctx, remote, local, a.progress(t, "下载 "+e.Name, id), a.transferNote(id))
 				}, done)
 		}
 	}()

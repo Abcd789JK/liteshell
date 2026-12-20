@@ -1,0 +1,156 @@
+package files
+
+import (
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
+)
+
+func memClient(t *testing.T) *Client {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	server := sftp.NewRequestServer(serverConn, sftp.InMemHandler())
+	go server.Serve()
+	t.Cleanup(func() { server.Close() })
+	raw, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Wrap(raw)
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+// 下载续传：本地已有 .part 前半段，只补后半段，完成后改名且 .part 消失。
+func TestDownloadResumePart(t *testing.T) {
+	c := memClient(t)
+	data := []byte(strings.Repeat("abcdefgh", 1000))
+	src := filepath.Join(t.TempDir(), "src.bin")
+	os.WriteFile(src, data, 0o600)
+	if err := c.Upload(src, "/f.bin", nil); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), "f.bin")
+	os.WriteFile(local+".part", data[:3000], 0o600)
+	var first int64 = -1
+	err := c.DownloadCtx(context.Background(), "/f.bin", local, func(done, total int64) {
+		if first < 0 {
+			first = done
+		}
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first < 3000 {
+		t.Errorf("进度应从续传偏移起，首报 %d", first)
+	}
+	got, _ := os.ReadFile(local)
+	if string(got) != string(data) {
+		t.Error("续传结果内容不对")
+	}
+	if _, err := os.Stat(local + ".part"); !os.IsNotExist(err) {
+		t.Error("完成后 .part 应改名消失")
+	}
+}
+
+// 上传续传：远程已有 .part，补齐后改名。
+func TestUploadResumePart(t *testing.T) {
+	c := memClient(t)
+	data := []byte(strings.Repeat("12345678", 1000))
+	local := filepath.Join(t.TempDir(), "f.bin")
+	os.WriteFile(local, data, 0o600)
+	// 先传前半段当 .part（本地 mtime 设旧，避免误判文件已变化）
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(local, old, old)
+	part := filepath.Join(t.TempDir(), "part.bin")
+	os.WriteFile(part, data[:4000], 0o600)
+	if err := c.Upload(part, "/f.bin.part", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UploadCtx(context.Background(), local, "/f.bin", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	back := filepath.Join(t.TempDir(), "back.bin")
+	if err := c.Download("/f.bin", back, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(back)
+	if string(got) != string(data) {
+		t.Error("上传续传内容不对")
+	}
+	if c.Exists("/f.bin.part") {
+		t.Error("远程 .part 应改名消失")
+	}
+}
+
+// 远程文件在 .part 之后变过：从头传并提示。
+func TestDownloadRestartWhenRemoteChanged(t *testing.T) {
+	c := memClient(t)
+	local := filepath.Join(t.TempDir(), "f.bin")
+	os.WriteFile(local+".part", []byte("旧的旧的旧的"), 0o600)
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(local+".part", old, old)
+	data := []byte(strings.Repeat("new!", 500))
+	src := filepath.Join(t.TempDir(), "src.bin")
+	os.WriteFile(src, data, 0o600)
+	if err := c.Upload(src, "/f.bin", nil); err != nil {
+		t.Fatal(err)
+	}
+	var note string
+	err := c.DownloadCtx(context.Background(), "/f.bin", local, nil, func(s string) { note = s })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(local)
+	if string(got) != string(data) {
+		t.Error("变化后应从头传，结果内容不对")
+	}
+	if !strings.Contains(note, "从头") {
+		t.Errorf("应提示从头传，note=%q", note)
+	}
+}
+
+// 取消中途：返回 context.Canceled，.part 保留可续传，目标文件不出现。
+func TestDownloadCancelKeepsPart(t *testing.T) {
+	c := memClient(t)
+	data := make([]byte, 32<<20)
+	for i := range data {
+		data[i] = byte(i)
+	}
+	src := filepath.Join(t.TempDir(), "src.bin")
+	os.WriteFile(src, data, 0o600)
+	if err := c.Upload(src, "/big.bin", nil); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), "big.bin")
+	ctx, cancel := context.WithCancel(context.Background())
+	err := c.DownloadCtx(ctx, "/big.bin", local, func(done, total int64) {
+		if done > 0 {
+			cancel()
+		}
+	}, nil)
+	if err == nil {
+		t.Fatal("取消应报错")
+	}
+	info, statErr := os.Stat(local + ".part")
+	if statErr != nil || info.Size() == 0 || info.Size() >= int64(len(data)) {
+		t.Errorf(".part 应保留部分内容: %v %v", info, statErr)
+	}
+	if _, err := os.Stat(local); !os.IsNotExist(err) {
+		t.Error("取消后目标文件不应出现")
+	}
+	// 续传补齐
+	if err := c.DownloadCtx(context.Background(), "/big.bin", local, nil, nil); err != nil {
+		t.Fatal("续传:", err)
+	}
+	got, _ := os.ReadFile(local)
+	if len(got) != len(data) {
+		t.Error("续传后大小不对")
+	}
+}

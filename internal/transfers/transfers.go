@@ -2,6 +2,8 @@
 package transfers
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -22,6 +24,7 @@ const (
 	Done
 	Failed
 	Queued // 排队中，还没轮到；放最后不改已有状态的数值
+	Cancelled // 已取消，已传部分保留 .part 可续传
 )
 
 // Record 一条传输记录，文件夹递归传输算一条。
@@ -35,6 +38,7 @@ type Record struct {
 	Done     int64
 	Status   Status
 	Err      string
+	Note     string // 续传提示等附带说明
 	Started  time.Time
 	Finished time.Time
 	Speed    float64 // 字节/秒：进行中是采样差平滑值，完成是平均速度
@@ -150,6 +154,10 @@ func (r *Registry) Finish(id int64, err error) {
 	}
 	rec.Finished = r.now()
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			rec.Status = Cancelled
+			return
+		}
 		rec.Status = Failed
 		rec.Err = err.Error()
 		return
@@ -175,20 +183,20 @@ func (r *Registry) List() []Record {
 	return out
 }
 
-// FinishedCount 已完成/失败的条数（清空按钮可用态）；排队和进行中的不算。
+// FinishedCount 已完成/失败/已取消的条数（清空按钮可用态）；排队和进行中的不算。
 func (r *Registry) FinishedCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0
 	for _, rec := range r.records {
-		if rec.Status == Done || rec.Status == Failed {
+		if rec.Status == Done || rec.Status == Failed || rec.Status == Cancelled {
 			n++
 		}
 	}
 	return n
 }
 
-// ClearFinished 只清已完成和失败的，排队与进行中的保留；返回清掉的记录供撤销。
+// ClearFinished 只清已完成、失败和已取消的，排队与进行中的保留；返回清掉的记录供撤销。
 func (r *Registry) ClearFinished() []Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -218,5 +226,14 @@ func (r *Registry) Restore(records []Record) {
 			rec := records[i]
 			r.records = append(r.records, &rec)
 		}
+	}
+}
+
+// SetNote 给记录加附带说明（从头传等提示），界面悬停显示。
+func (r *Registry) SetNote(id int64, note string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rec := r.find(id); rec != nil {
+		rec.Note = note
 	}
 }

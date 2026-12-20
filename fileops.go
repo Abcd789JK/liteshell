@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"archive/tar"
 	"compress/gzip"
 	"crypto/rand"
@@ -339,7 +340,7 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 		}
 		tmp := remoteTmp()
 		a.queueTransfer(transfers.Download, name, local, ft.path(), 0,
-			func(id int64) error {
+			func(ctx context.Context, id int64) error {
 				out, err := t.sess.RunTimeout(
 					files.TarPackCmd(ft.dir, ft.e.Name, tmp), 30*time.Minute)
 				if err != nil {
@@ -347,10 +348,10 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 					return packError("打包下载", out, err)
 				}
 				defer t.files.RemoveAll(tmp)
-				return t.files.Download(tmp, local, a.progress(t, "打包下载 "+name, id))
+				return t.files.DownloadCtx(ctx, tmp, local, a.progress(t, "打包下载 "+name, id), a.transferNote(id))
 			},
 			func(err error) {
-				if err != nil {
+				if err != nil && !isCancelErr(err) {
 					errorDialogRaw("打包下载失败 "+ft.e.Name, errHuman, err.Error())
 				}
 			})
@@ -378,16 +379,16 @@ func (a *app) packUploadDir(t *tab, dir string) {
 			return
 		}
 		a.queueTransfer(transfers.Upload, name+".tar.gz", local, dir, 0,
-			func(id int64) error {
+			func(ctx context.Context, id int64) error {
 				archive, err := tarLocalDir(local)
 				if err != nil {
 					return err
 				}
 				defer os.Remove(archive)
-				return a.uploadAndExtract(t, archive, dir, id)
+				return a.uploadAndExtract(ctx, t, archive, dir, id)
 			},
 			func(err error) {
-				if err != nil {
+				if err != nil && !isCancelErr(err) {
 					errorDialogRaw("打包上传失败 "+name, errHuman, err.Error())
 				}
 				a.loadDir(t, t.fileDir)
@@ -426,9 +427,9 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 			size = info.Size()
 		}
 		a.queueTransfer(transfers.Upload, name, local, dir, size,
-			func(id int64) error { return a.uploadAndExtract(t, local, dir, id) },
+			func(ctx context.Context, id int64) error { return a.uploadAndExtract(ctx, t, local, dir, id) },
 			func(err error) {
-				if err != nil {
+				if err != nil && !isCancelErr(err) {
 					errorDialogRaw("打包上传失败 "+name, errHuman, err.Error())
 				}
 				a.loadDir(t, t.fileDir)
@@ -437,9 +438,9 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 }
 
 // uploadAndExtract 上传压缩包到服务器临时路径并解压，临时包必清理。
-func (a *app) uploadAndExtract(t *tab, archive, dir string, id int64) error {
+func (a *app) uploadAndExtract(ctx context.Context, t *tab, archive, dir string, id int64) error {
 	tmp := remoteTmp()
-	if err := t.files.Upload(archive, tmp, a.progress(t, "打包上传", id)); err != nil {
+	if err := t.files.UploadCtx(ctx, archive, tmp, a.progress(t, "打包上传", id), a.transferNote(id)); err != nil {
 		_ = t.files.RemoveAll(tmp)
 		return err
 	}
