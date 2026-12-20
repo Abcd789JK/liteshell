@@ -205,7 +205,8 @@ type app struct {
 	fKeyPath          *ui.Signal[string]
 	fJumpSel          *ui.Signal[string] // 跳板机连接 ID，空为直连
 	formJumpOptions   *ui.Signal[[]string]
-	fProxyType        *ui.Signal[int] // 0 不使用，1 SOCKS5，2 HTTP
+	fProxyType        *ui.Signal[string] // 空不使用，socks5 / http
+	formProxyOptions  *ui.Signal[[]string]
 	fProxyHost        *ui.Signal[string]
 	fProxyPort        *ui.Signal[string]
 	fProxyUser        *ui.Signal[string]
@@ -420,8 +421,9 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		fNote: ui.NewSignal(""), fPassword: ui.NewSignal(""), fKeyPath: ui.NewSignal(""),
 		fKeySel: ui.NewSignal(""), formKeyOptions: ui.NewSignalFunc[[]string](nil, nil),
 		fJumpSel: ui.NewSignal(""), formJumpOptions: ui.NewSignalFunc[[]string](nil, nil),
-		fProxyType: ui.NewSignal(0), fProxyHost: ui.NewSignal(""), fProxyPort: ui.NewSignal(""),
-		fProxyUser: ui.NewSignal(""), fProxyPassword: ui.NewSignal(""),
+		fProxyType: ui.NewSignal(""), fProxyHost: ui.NewSignal(""), fProxyPort: ui.NewSignal(""),
+		formProxyOptions: ui.NewSignalFunc([]string{"", store.ProxySocks5, store.ProxyHTTP}, nil),
+		fProxyUser:       ui.NewSignal(""), fProxyPassword: ui.NewSignal(""),
 		fwdVer: ui.NewSignal(0), fwdSel: ui.NewSignal(-1),
 		fwdEditOpen: ui.NewSignal(false), fwdEditIdx: -1, fwdEditErr: ui.NewSignal(""),
 		eFwdType: ui.NewSignal(store.ForwardLocal), eFwdListenAddr: ui.NewSignal("127.0.0.1"),
@@ -1601,7 +1603,7 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.fKeySel.Set("")
 	a.fKeyPath.Set("")
 	a.fJumpSel.Set("")
-	a.fProxyType.Set(0)
+	a.fProxyType.Set("")
 	a.fProxyHost.Set("")
 	a.fProxyPort.Set("")
 	a.fProxyUser.Set("")
@@ -1637,12 +1639,7 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 			a.fAuth.Set(1)
 		}
 		a.fJumpSel.Set(c.JumpID)
-		switch c.ProxyType {
-		case store.ProxySocks5:
-			a.fProxyType.Set(1)
-		case store.ProxyHTTP:
-			a.fProxyType.Set(2)
-		}
+		a.fProxyType.Set(c.ProxyType)
 		a.fProxyHost.Set(c.ProxyHost)
 		if c.ProxyPort > 0 {
 			a.fProxyPort.Set(strconv.Itoa(c.ProxyPort))
@@ -1695,12 +1692,24 @@ func (a *app) formKeyLabel(v string) string {
 	return "（已删除的密钥）"
 }
 
+// proxyTypeLabel 代理类型下拉显示名。
+func proxyTypeLabel(v string) string {
+	switch v {
+	case store.ProxySocks5:
+		return "SOCKS5"
+	case store.ProxyHTTP:
+		return "HTTP"
+	default:
+		return "不使用"
+	}
+}
+
 // formDialog 新建/编辑连接：左导航三页（连接/代理/隧道），底部按钮固定。
 func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
 		panel.Style(dlgPanel, s.Width(700), s.MaxWidth(s.Percent(94)),
-			s.Height(800), s.MaxHeight(s.Percent(96)))
+			s.Height(730), s.MaxHeight(s.Percent(96)))
 		ui.Text(func() string {
 			if a.editingID == "" {
 				return "新建连接"
@@ -1845,11 +1854,15 @@ func (a *app) formDialog() {
 		pageProxy := func() {
 			ui.Column().Style(s.Gap(space6)).Children(func() {
 				section("代理", func() {
-					field("类型", func() {
-						segmented(a.fProxyType, "代理类型", "不使用", "SOCKS5", "HTTP")
+					pair(func() {
+						fieldCol("类型", s.Grow(1), func() {
+							a.formEls["代理类型"] = ui.SelectNamed(a.fProxyType, a.formProxyOptions, proxyTypeLabel).Label("代理类型").
+								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+						})
+						ui.Box().Style(s.Grow(1), s.MinWidth(0))
 					})
-					hint("经 SOCKS5 或 HTTP 代理连接这台服务器；和跳板机同时用时，代理在最外层。")
-					ui.Show(func() bool { return a.fProxyType.Get() != 0 }, func() {
+					ui.Text("经 SOCKS5 或 HTTP 代理连接这台服务器；和跳板机同时用时，代理在最外层。").Style(smallText)
+					ui.Show(func() bool { return a.fProxyType.Get() != "" }, func() {
 						input("地址", "代理地址", a.fProxyHost, "比如 127.0.0.1")
 						field("端口", func() {
 							a.formEls["代理端口"] = ui.TextInput(a.fProxyPort).Placeholder("比如 7890").Label("代理端口").
@@ -1985,7 +1998,7 @@ func (a *app) formDialog() {
 							ui.Text(pg.name).Style(s.MaxLines(1), s.NoShrink(true))
 							ui.Spacer()
 							// 已配置提示：代理用圆点，隧道用条数。
-							ui.Show(func() bool { return i == 1 && a.fProxyType.Get() != 0 }, func() {
+							ui.Show(func() bool { return i == 1 && a.fProxyType.Get() != "" }, func() {
 								ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
 									s.Background(cAccent))
 							})
@@ -2247,12 +2260,7 @@ func (a *app) saveForm() {
 		c.Deleted = old.Deleted
 	}
 	c.JumpID = a.fJumpSel.Peek()
-	switch a.fProxyType.Peek() {
-	case 1:
-		c.ProxyType = store.ProxySocks5
-	case 2:
-		c.ProxyType = store.ProxyHTTP
-	}
+	c.ProxyType = a.fProxyType.Peek()
 	if c.ProxyType != "" {
 		c.ProxyHost = strings.TrimSpace(a.fProxyHost.Peek())
 		c.ProxyUser = strings.TrimSpace(a.fProxyUser.Peek())
