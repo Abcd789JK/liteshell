@@ -161,7 +161,7 @@ func (a *app) cmdDialogs() {
 		})
 		field("命令", func() {
 			ui.TextArea(a.fCmdBody).Placeholder("发送到终端的命令，可多行").
-				Lines(3, 8).Label("命令内容").Style(inputStyle, s.Grow(1), s.Height(84), mono)
+				Lines(3, 8).Label("命令内容").Style(inputStyle, s.Grow(1), s.Height(88), s.Padding(8, 10), mono)
 		})
 		field("分类", func() {
 			ui.Select(a.fCmdGroup, a.cmdGroupNames).Label("分类").Style(inputStyle, s.Grow(1), s.MinWidth(0))

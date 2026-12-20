@@ -83,8 +83,10 @@ func (a *app) keyWindowView() {
 			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.04)})).Children(func() {
 			// 整表空时藏表头，和连接管理一致；有数据才出列名。
 			ui.Show(func() bool { a.keyVer.Get(); return len(a.cfg.Keys) > 0 }, func() {
-				ui.Row().Style(s.Height(32), s.Padding(0, 12+scrollGutter, 0, 12), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
-					s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
+				ui.Row().Style(s.Height(32), s.Margin(space2, space2, 0, space2),
+					s.Padding(0, 8+scrollGutter, 0, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
+					s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Text("名称").Style(head, s.Width(160), s.Padding(0, 0, 0, 24))
 					ui.Text("类型 / 指纹").Style(head, s.Grow(1), s.MinWidth(200))

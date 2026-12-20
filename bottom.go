@@ -430,11 +430,11 @@ func (a *app) transferRows(paneEl ui.Element) {
 		}
 		return t
 	}
-	for i, rec := range records {
-		rec, alt := rec, i%2 == 1
-		verb, dirIcon, dirColor := "上传", iconUpload, cAccent
+	for _, rec := range records {
+		rec := rec
+		verb, dirIcon, dirColor := "上传", iconUpload, cChartTx
 		if rec.Dir == transfers.Download {
-			verb, dirIcon, dirColor = "下载", iconDownload, cGreen
+			verb, dirIcon, dirColor = "下载", iconDownload, cChartRx
 		}
 		status, statusColor := "", cMuted
 		switch rec.Status {
@@ -468,12 +468,7 @@ func (a *app) transferRows(paneEl ui.Element) {
 		} else if rec.Percent() < 0 {
 			frac = -1 // 总量未知，活动条
 		}
-		ui.Row().Style(s.Dynamic(func() s.Attr {
-			if alt {
-				return s.Of(fileRowAlt, s.Height(36))
-			}
-			return s.Of(fileRow, s.Height(36))
-		})).Children(func() {
+		ui.Row().Style(fileRow, s.Height(36)).Children(func() {
 			ui.Text(rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(140), s.MaxLines(1), s.Ellipsis("…")).
 				TooltipTruncated().Description(rec.Name)
 			ui.Row().Style(s.Width(transferDirW), s.NoShrink(true), s.Gap(space2), s.Align(s.Center)).Children(func() {

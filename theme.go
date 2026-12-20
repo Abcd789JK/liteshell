@@ -92,7 +92,6 @@ const (
 	textBody     = 14
 	textEmphasis = 15
 	textTitle    = 16
-	iconEmpty    = 32 // 空状态图标
 	space1       = 2
 	space2       = 4
 	space3       = 6
@@ -210,7 +209,6 @@ var (
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
-	fileRowAlt = s.Of(fileRow, s.Background(cZebra))
 
 	// 终端标签：激活白底描边，非激活透明灰字，关闭钮是文字。
 	tabChip = s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 2, 0, 10),
@@ -409,19 +407,24 @@ func progressBar(frac float64, label string) {
 	ui.ProgressBar(frac).Label(label).Style(s.Width(s.Fill))
 }
 
-// emptyState 空状态统一结构：居中图标+标题+一句说明+一个入口（action 可空）。
+// emptyState 空状态统一结构：柔和圆角图标槽 + 标题 + 说明 + 可选入口。
 func emptyState(icon *ui.SVG, title, desc string, action func()) {
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
-		s.Gap(space4), s.Padding(space6)).Children(func() {
+		s.Gap(space3), s.Padding(space6)).Children(func() {
 		if icon != nil {
-			ui.Icon(iconSized(icon, 32)).Style(s.FontSize(iconEmpty), s.TextColor(cMuted))
+			ui.Row().Style(s.Width(48), s.Height(48), s.Align(s.Center), s.Justify(s.Center),
+				s.Margin(0, 0, space2, 0), s.Background(cPanel),
+				s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
+				s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(15, 23, 42, 0.05)})).Children(func() {
+				ui.Icon(iconSized(icon, 22)).Style(s.FontSize(22), s.TextColor(cMuted))
+			})
 		}
-		ui.Text(title).Style(s.FontSize(textTitle), s.TextColor(cText))
+		ui.Text(title).Style(s.FontSize(textEmphasis), s.TextColor(cText))
 		if desc != "" {
-			ui.Text(desc).Style(s.FontSize(textBody), s.TextColor(cMuted), s.TextAlign(s.Center))
+			ui.Text(desc).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.TextAlign(s.Center), s.MaxWidth(360))
 		}
 		if action != nil {
-			action()
+			ui.Row().Style(s.Margin(space3, 0, 0, 0)).Children(action)
 		}
 	})
 }

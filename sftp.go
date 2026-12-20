@@ -125,9 +125,9 @@ func (a *app) sftpPane() {
 			// 目录打开失败提示条：浅底一行人话，点开看原始错误，
 			// 可关闭；当前目录列表不清空、不跳走。
 			ui.Show(func() bool { return a.fileNotice.Get() != "" }, func() {
-				ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Padding(4, 6, 4, 10),
-					s.Background(cNoticeBg), s.Radius(radiusSmall)).Children(func() {
-					ui.Icon(iconSized(iconInfo, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cMuted), s.NoShrink(true))
+				ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Padding(6, 8, 6, 12),
+					s.Background(cNoticeBg), s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
+					ui.Icon(iconSized(iconInfo, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cOrange), s.NoShrink(true))
 					ui.Text(func() string { return a.fileNotice.Get() }).
 						Tooltip(a.fileNoticeDetail.Get()).Focusable().Role(ui.RoleButton).Label("查看原始错误").
 						OnClick(func() { errorDialogRaw("目录打开失败", a.fileNotice.Peek(), a.fileNoticeDetail.Peek()) }).

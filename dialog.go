@@ -189,7 +189,8 @@ func (c *alertCenter) mount() {
 						copyBtn(req.detail)
 					})
 					ui.Text(req.detail).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted),
-						s.Background(cMaterial), s.Radius(radiusControl), s.Padding(10, 12))
+						s.Background(cWindow), s.BorderWidth(1), s.BorderColor(cBorder),
+						s.Radius(radiusControl), s.Padding(10, 12))
 				})
 			} else {
 				ui.Text(req.detail).Style(smallText, s.FontSize(textBody))
@@ -224,7 +225,8 @@ func fpBox(label, fp string) {
 			copyBtn(fp)
 		})
 		ui.Text(fp).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
-			s.Background(cMaterial), s.Radius(radiusControl), s.Padding(10, 12))
+			s.Background(cWindow), s.BorderWidth(1), s.BorderColor(cBorder),
+			s.Radius(radiusControl), s.Padding(10, 12))
 	})
 }
 

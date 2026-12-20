@@ -366,13 +366,17 @@ func TestUIShots(t *testing.T) {
 	_, bottomH, _ := a.defaultLayout()
 	a.sftpH.Set(bottomH)
 	shot(t, "main-bottom-shown", a.view, 1440, 900, "文件", "传输", "命令", "收起底栏")
-	// 监控数据过期标注：保留上次数据 + 次要色小字，不闪断开态。
+	// 监控数据过期标注：保留上次数据 + 圆角提示条，不闪断开态。
 	stale := *a.monData.Peek()
 	stale.status, stale.stale = "数据更新失败，显示上次数据", true
 	a.monData.Set(&stale)
 	shot(t, "monitor-stale", a.monitorPane, 220, 820, "数据更新失败，显示上次数据", "运行 4 天")
 	fresh := stale
 	fresh.status, fresh.stale = "", false
+	a.monData.Set(&fresh)
+	// 监控未连接：居中空状态，不出满屏占位数据。
+	a.monData.Set(nil)
+	shot(t, "monitor-unconnected", a.monitorPane, 220, 820, "实时监控待命", "连接任意主机后，这里会显示 CPU、内存、网络与磁盘。")
 	a.monData.Set(&fresh)
 	// 搜索展开态：行内中等宽搜索框，窄窗先缩搜索框仍一排。
 	a.fileSearch.Set(true)
@@ -520,6 +524,12 @@ func TestUIShots(t *testing.T) {
 	shotDark(t, "connwin-dark", a.connWindowView, 980, 640, true, "新建连接", "名称")
 	shotDark(t, "keywin-dark", a.keyWindowView, 760, 480, true, "新建密钥", "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。")
 	shot(t, "keywin-empty", a.keyWindowView, 760, 480, "新建密钥", "还没有登记的密钥")
+	// 密钥管理有数据：内缩圆角表头与行列对齐（截图人工核对）。
+	a.cfg.Keys = []store.KeyEntry{{ID: "k1", Name: "主密钥", Path: "/home/user/.ssh/id_ed25519"}}
+	a.keyVer.Set(a.keyVer.Peek() + 1)
+	shot(t, "keywin", a.keyWindowView, 760, 480, "名称", "类型 / 指纹", "路径", "主密钥")
+	a.cfg.Keys = nil
+	a.keyVer.Set(a.keyVer.Peek() + 1)
 	for page, want := range map[int][]string{
 		1: {"字号", "字体", "光标样式", "滚动回溯", "选中自动复制", "右键粘贴", "配色方案", "默认深灰", "配色跟随外观"},
 		2: {"连接超时", "保活间隔", "断线自动重连", "连接后关闭连接管理", "自动选中新标签"},

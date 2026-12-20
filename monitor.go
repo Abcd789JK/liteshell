@@ -89,23 +89,36 @@ func (a *app) monitorPane() {
 	a.setVer.Get()              // 密度变了重画行高
 	a.monDraws = a.monDraws[:0] // 重建面板时清旧绘图引用，不只增不减
 	ui.Column().Style(pane, s.Padding(space3), s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
-		// 不设「监控」标题，IP 行直接顶上；状态说明有才占一行。
+		// 不设「监控」标题，IP 行直接顶上；状态说明有才出柔和圆角提示条。
 		ui.Dynamic(func() {
 			if st := a.mon().status; st != "" {
-				color := cRed
+				iconColor, textColor := cRed, cRed
 				if a.mon().stale {
-					color = cMuted // 数据过期是提醒不是断开，次要色小字
+					iconColor, textColor = cOrange, cText // 数据过期是提醒不是断开
 				}
-				ui.Text(st).Style(s.FontSize(textCaption), s.TextColor(color), s.MaxLines(1),
-					s.Padding(0, 0, space2, space3)).Role(ui.RoleStatus)
+				ui.Row().Style(s.Gap(space2), s.Align(s.Center), s.Margin(0, 0, space2, 0),
+					s.Padding(5, space3), s.Background(cNoticeBg),
+					s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
+					ui.Icon(iconSized(iconInfo, 13)).Style(s.FontSize(textCaption), s.TextColor(iconColor), s.NoShrink(true))
+					ui.Text(st).Style(s.FontSize(textCaption), s.TextColor(textColor), s.MaxLines(1),
+						s.Grow(1), s.MinWidth(0)).Role(ui.RoleStatus)
+				})
 			}
 		})
-		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			// Height Fill 让内容至少撑满视口，磁盘区 Grow 吃掉剩余高度；
-			// 矮窗口内容超高时列自然变高、外层滚动，磁盘区保最小高。
-			ui.Column().Style(s.Gap(space2), s.Padding(space2, scrollGutter+space3, space2, 0),
-				s.Height(s.Fill)).Children(func() {
-				a.monitorBody()
+		// 未连接时呈现安静居中的空状态，避免满屏「— / 暂无数据 / 空图框」。
+		ui.DynamicOn(func() bool { return a.mon().host != "" }, func(connected bool) {
+			a.monDraws = a.monDraws[:0] // 切换连接态重建时清旧绘图引用
+			if !connected {
+				emptyState(iconActivity, "实时监控待命", "连接任意主机后，这里会显示 CPU、内存、网络与磁盘。", nil)
+				return
+			}
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				// Height Fill 让内容至少撑满视口，磁盘区 Grow 吃掉剩余高度；
+				// 矮窗口内容超高时列自然变高、外层滚动，磁盘区保最小高。
+				ui.Column().Style(s.Gap(space2), s.Padding(space2, scrollGutter+space3, space2, 0),
+					s.Height(s.Fill)).Children(func() {
+					a.monitorBody()
+				})
 			})
 		})
 	})

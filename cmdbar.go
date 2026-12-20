@@ -22,10 +22,11 @@ func (a *app) commandBar() {
 				return
 			}
 			ui.Column().Style(s.Padding(space2), s.Gap(0), s.Background(cPanel),
-				s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
+				s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl),
+				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.12)})).Children(func() {
 				for i, sug := range list {
 					sug := sug
-					style := s.Of(s.Direction(s.Horizontal), s.Height(26),
+					style := s.Of(s.Direction(s.Horizontal), s.Height(28),
 						s.Padding(0, 10), s.Gap(space4), s.Align(s.Center), s.Radius(radiusSmall),
 						s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
 					if i == 0 {
@@ -95,7 +96,7 @@ func (a *app) historyButton() {
 		}
 		for _, cmd := range list {
 			cmd := cmd
-			ui.Row().Style(s.Direction(s.Horizontal), s.Height(26),
+			ui.Row().Style(s.Direction(s.Horizontal), s.Height(28),
 				s.Padding(0, 10), s.Align(s.Center), s.Radius(radiusSmall),
 				s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).
 				Focusable().Role(ui.RoleButton).Label(cmd).

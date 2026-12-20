@@ -322,8 +322,8 @@ func (a *app) settingsWindowView() {
 
 	ui.Row().Style(fill, s.Background(cPanel)).Children(func() {
 		// 左导航
-		ui.Column().Style(s.Width(148), s.Height(s.Fill), s.Padding(space5, space4), s.Gap(space1),
-			s.Background(cMaterial)).Children(func() {
+		ui.Column().Style(s.Width(156), s.Height(s.Fill), s.Padding(space5, space4), s.Gap(space1),
+			s.Background(cMaterial), s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
 			for i, name := range setPages {
 				i, name := i, name
 				ui.Row().Style(s.Dynamic(func() s.Attr {
@@ -499,14 +499,15 @@ func (a *app) setPageTerminal() {
 	// 配色预览：底色块 + 示例字 + 16 色点。
 	ui.DynamicOn(a.setScheme.Get, func(id string) {
 		sc := termscheme.Lookup(id)
-		ui.Row().Style(s.Margin(0, 0, 0, 144), s.Padding(10, 12), s.Gap(space5),
-			s.Align(s.Center), s.Radius(radiusControl), s.Background(s.Hex(sc.Background)),
-			s.BorderWidth(1), s.BorderColor(cBorder)).Children(func() {
+		ui.Row().Style(s.Margin(0, 0, 0, 144), s.Padding(12, 16), s.Gap(space5),
+			s.Align(s.Center), s.Radius(radiusControl+2), s.Background(s.Hex(sc.Background)),
+			s.BorderWidth(1), s.BorderColor(cBorder),
+			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.10)})).Children(func() {
 			ui.Text("root@server-1:~# ls").Style(mono, s.FontSize(textBody),
 				s.TextColor(s.Hex(sc.Foreground)), s.NoShrink(true))
-			ui.Row().Style(s.Gap(3), s.Wrap(true)).Children(func() {
+			ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
 				for _, hex := range sc.Palette {
-					ui.Row().Style(s.Width(14), s.Height(14), s.Radius(3),
+					ui.Row().Style(s.Width(14), s.Height(14), s.Radius(4),
 						s.Background(s.Hex(hex)))
 				}
 			})

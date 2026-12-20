@@ -152,8 +152,10 @@ func (a *app) connWindowView() {
 			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.04)})).Children(func() {
 			// 一条连接都没有时藏表头，和密钥管理一致；只是过滤无结果时留着。
 			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
-				ui.Row().Style(s.Height(32), s.Padding(0, 12+scrollGutter, 0, 12), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
-					s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
+				ui.Row().Style(s.Height(32), s.Margin(space2, space2, 0, space2),
+					s.Padding(0, 8+scrollGutter, 0, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
+					s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(200), s.MaxWidth(520), s.Padding(0, 0, 0, 32))
 					ui.Text("主机").Style(head, s.Width(190))
@@ -548,60 +550,75 @@ func (a *app) undoClearRecent() {
 // connPicker 没开标签时的「快速连接」列表：最近连接优先，双击直连；
 // 从未连过列全部，清空后保持空，已删除的不出现。
 func (a *app) connPicker() {
-	ui.Column().Style(fill, s.Background(cPanel)).Children(func() {
-		ui.Row().Style(s.Height(36), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
-			s.Background(cToolbar), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder)).Children(func() {
-			ui.Text("快速连接").Style(s.FontSize(textBody),
-				s.TextColor(cText), s.Grow(1))
-			// 清空直接清、不弹窗：只是最近记录，连接本身不动；
-			// 清完原地出「已清空+撤销」，保留到下一次操作，点错能恢复。
-			// 没最近记录（空状态）就不出按钮，不留禁用噪声。
-			ui.Show(func() bool { return len(a.recentUndo.Get()) > 0 }, func() {
-				ui.Text("已清空").Style(muted, s.FontSize(textCaption))
-				ui.Button("撤销").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.undoClearRecent)
-			})
-			ui.Show(func() bool {
-				return len(a.recent.Get()) > 0 && len(a.recentUndo.Get()) == 0
-			}, func() {
-				ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
-			})
-		})
-		ui.Dynamic(func() {
-			// 一条连接都没有：中间放大按钮引导首次新建；有连接只列列表。
-			has := false
-			for _, c := range a.conns.Get() {
-				if !c.Deleted {
-					has = true
-					break
-				}
-			}
-			if !has {
-				emptyState(iconServer, "还没有连接", "添加一台服务器开始使用，密码存系统凭据库，不写文件。", func() {
-					ui.PrimaryButton("＋ 新建连接").Style(btnPrimary, s.Height(36), s.Padding(0, 20), s.FontSize(textEmphasis)).OnClick(func() { a.openConnWindow(); a.openForm(nil, "") })
+	ui.Column().Style(fill, s.Background(cWindow), s.Padding(space6)).Children(func() {
+		ui.Column().Style(fill, s.Background(cPanel),
+			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
+			s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(15, 23, 42, 0.05)})).Children(func() {
+			ui.Row().Style(s.Height(40), s.Padding(0, space6), s.Gap(space4), s.Align(s.Center),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+				ui.Text("快速连接").Style(s.FontSize(textEmphasis),
+					s.TextColor(cText), s.Grow(1))
+				// 清空直接清、不弹窗：只是最近记录，连接本身不动；
+				// 清完原地出「已清空+撤销」，保留到下一次操作，点错能恢复。
+				// 没最近记录（空状态）就不出按钮，不留禁用噪声。
+				ui.Show(func() bool { return len(a.recentUndo.Get()) > 0 }, func() {
+					ui.Text("已清空").Style(muted, s.FontSize(textCaption))
+					ui.Button("撤销").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.undoClearRecent)
 				})
-				return
-			}
-			// 表头和行同宽：名称上限 420、文件夹定宽 260、用户名定宽。
-			ui.Row().Style(s.Height(28), s.Padding(0, 16+scrollGutter, 0, 16), s.Gap(10),
-				s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
-				head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
-				ui.Row().Style(s.Width(15), s.NoShrink(true))
-				ui.Text("名称").Style(head, s.Width(220), s.MaxWidth(420), s.NoShrink(true))
-				ui.Text("文件夹").Style(head, s.Width(260), s.NoShrink(true))
-				ui.Text("用户名").Style(head, s.Width(160), s.NoShrink(true))
+				ui.Show(func() bool {
+					return len(a.recent.Get()) > 0 && len(a.recentUndo.Get()) == 0
+				}, func() {
+					ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
+				})
 			})
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-				ui.Column().Style(s.Gap(0), s.Padding(4, scrollGutter, 4, 0)).Children(func() {
-					ui.Dynamic(a.quickList)
+			ui.Dynamic(func() {
+				// 一条连接都没有：中间放大按钮引导首次新建；有连接只列列表。
+				has := false
+				for _, c := range a.conns.Get() {
+					if !c.Deleted {
+						has = true
+						break
+					}
+				}
+				if !has {
+					emptyState(iconServer, "还没有连接", "添加一台服务器开始使用，密码存系统凭据库，不写文件。", func() {
+						ui.PrimaryButton("＋ 新建连接").Style(btnPrimary, s.Height(36), s.Padding(0, 20), s.FontSize(textEmphasis)).OnClick(func() { a.openConnWindow(); a.openForm(nil, "") })
+					})
+					return
+				}
+				// 列表为空（如清空最近记录）时一并隐藏表头，直接居中展示空状态。
+				list := a.quickConns()
+				if len(list) == 0 {
+					hint := "还没有连接，点左上「连接管理」在里面新建。"
+					if a.recentOff.Get() {
+						hint = "最近连接已清空，连一次后会重新出现在这里；也可以点左上「连接管理」选连接。"
+					}
+					emptyState(iconServer, "快速连接为空", hint, nil)
+					return
+				}
+				// 内缩圆角表头，消除方角外露。
+				ui.Row().Style(s.Height(30), s.Margin(space2, space2, 0, space2),
+					s.Padding(0, space5+scrollGutter, 0, space5), s.Gap(space4),
+					s.Align(s.Center), s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
+					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
+					ui.Row().Style(s.Width(34), s.NoShrink(true))
+					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(200), s.MaxWidth(420))
+					ui.Text("文件夹").Style(head, s.Width(200), s.NoShrink(true))
+					ui.Text("用户名").Style(head, s.Width(110), s.NoShrink(true))
+					ui.Row().Style(s.Width(64), s.NoShrink(true))
+				})
+				ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+					ui.Column().Style(s.Gap(0), s.Padding(space1, scrollGutter, space3, 0)).Children(func() {
+						a.quickList(list)
+					})
 				})
 			})
 		})
 	})
 }
 
-// quickList 快速连接的行：最近记录优先（过滤已删/软删除连接）；
-// 从未连过列全部方便首连，点过清空就真的空。
-func (a *app) quickList() {
+// quickConns 返回快速连接页当前要展示的连接列表（最近记录优先，过滤已删）。
+func (a *app) quickConns() []store.Connection {
 	byID := map[string]store.Connection{}
 	valid := map[string]bool{}
 	var all []store.Connection
@@ -627,24 +644,26 @@ func (a *app) quickList() {
 	for _, id := range settings.QuickIDs(a.recent.Get(), a.recentOff.Get(), valid, allIDs) {
 		list = append(list, byID[id])
 	}
-	if len(list) == 0 {
-		hint := "还没有连接，点左上「连接管理」在里面新建。"
-		if a.recentOff.Get() {
-			hint = "最近连接已清空，连一次后会重新出现在这里；也可以点左上「连接管理」选连接。"
-		}
-		emptyState(iconServer, "快速连接为空", hint, nil)
-		return
-	}
+	return list
+}
+
+// quickList 快速连接的行：最近记录优先（过滤已删/软删除连接）；
+// 从未连过列全部方便首连，点过清空就真的空。
+func (a *app) quickList(list []store.Connection) {
 	for _, c := range list {
 		c := c
 		path := "/"
 		if c.Group != "" {
 			path = "/" + c.Group
 		}
+		addr := c.Host
+		if c.Port > 0 && c.Port != 22 {
+			addr = fmt.Sprintf("%s:%d", c.Host, c.Port)
+		}
 		ui.Row().Style(s.Dynamic(func() s.Attr {
-			base := s.Of(s.Direction(s.Horizontal), s.Height(a.rowH()+8), s.Padding(0, space6),
-				s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer),
-				s.BorderWidth(1), s.BorderColor(s.Transparent),
+			base := s.Of(s.Direction(s.Horizontal), s.Height(56), s.Padding(0, space6),
+				s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
 			if a.selected.Get() == c.ID {
 				return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
@@ -668,17 +687,33 @@ func (a *app) quickList() {
 				})
 			}).
 			Children(func() {
-				ui.Icon(iconSized(iconServer, 15)).Style(s.FontSize(textTitle), s.NoShrink(true),
+				ui.Row().Style(s.Width(34), s.Height(34), s.Align(s.Center), s.Justify(s.Center),
+					s.Radius(radiusControl), s.NoShrink(true),
+					s.BorderWidth(1), s.BorderColor(cBorder),
 					s.Dynamic(func() s.Attr {
 						if a.selected.Get() == c.ID {
-							return s.TextColor(cAccent)
+							return s.Background(cSelection)
 						}
-						return s.TextColor(cMuted)
-					}))
-				ui.Text(c.Name).Style(s.FontSize(textBody),
-					s.TextColor(cText), s.Width(220), s.MaxWidth(420), s.MaxLines(1)).TooltipTruncated().Description(c.Name)
-				ui.Text(path).Style(muted, s.FontSize(textBody), s.Width(260), s.MaxLines(1)).TooltipTruncated().Description(path)
-				ui.Text(c.User).Style(muted, s.FontSize(textBody), s.Width(160), s.MaxLines(1)).TooltipTruncated().Description(c.User)
+						return s.Background(cNoticeBg)
+					})).Children(func() {
+					ui.Icon(iconSized(iconServer, 16)).Style(s.FontSize(16),
+						s.Dynamic(func() s.Attr {
+							if a.selected.Get() == c.ID {
+								return s.TextColor(cAccent)
+							}
+							return s.TextColor(cMuted)
+						}))
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(200), s.MaxWidth(420), s.Gap(1)).Children(func() {
+					ui.Text(c.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1)).TooltipTruncated().Description(c.Name)
+					ui.Text(addr).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
+				})
+				ui.Text(path).Style(muted, s.FontSize(textBody), s.Width(200), s.NoShrink(true), s.MaxLines(1)).TooltipTruncated().Description(path)
+				ui.Text(c.User).Style(muted, mono, s.FontSize(textCaption), s.Width(110), s.NoShrink(true), s.MaxLines(1)).TooltipTruncated().Description(c.User)
+				ui.Row().Style(s.Width(64), s.Justify(s.End), s.NoShrink(true)).Children(func() {
+					ui.Button("连接").Style(btn, s.Height(26), s.Padding(0, space4), s.FontSize(textCaption)).
+						OnClick(func() { a.connect(c) })
+				})
 			})
 	}
 }
