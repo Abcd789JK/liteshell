@@ -92,14 +92,14 @@ func (a *app) monitorPane() {
 		// 不设「监控」标题，IP 行直接顶上；状态说明有才出柔和圆角提示条。
 		ui.Dynamic(func() {
 			if st := a.mon().status; st != "" {
-				iconColor, textColor := cRed, cRed
+				bg, bdr, iconColor, textColor := cErrBg, cErrBorder, cRed, cRed
 				if a.mon().stale {
-					iconColor, textColor = cOrange, cText // 数据过期是提醒不是断开
+					bg, bdr, iconColor, textColor = cWarnBg, cWarnBorder, cOrange, cOrange
 				}
-				ui.Row().Style(s.Gap(space2), s.Align(s.Center), s.Margin(0, 0, space2, 0),
-					s.Padding(5, space3), s.Background(cNoticeBg),
-					s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
-					ui.Icon(iconSized(iconInfo, 13)).Style(s.FontSize(textCaption), s.TextColor(iconColor), s.NoShrink(true))
+				ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Margin(0, 0, space2, 0),
+					s.Padding(6, space4), s.Background(bg),
+					s.BorderWidth(1), s.BorderColor(bdr), s.Radius(radiusControl)).Children(func() {
+					ui.Icon(iconSized(iconInfo, 14)).Style(s.FontSize(textCaption), s.TextColor(iconColor), s.NoShrink(true))
 					ui.Text(st).Style(s.FontSize(textCaption), s.TextColor(textColor), s.MaxLines(1),
 						s.Grow(1), s.MinWidth(0)).Role(ui.RoleStatus)
 				})

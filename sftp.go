@@ -126,7 +126,7 @@ func (a *app) sftpPane() {
 			// 可关闭；当前目录列表不清空、不跳走。
 			ui.Show(func() bool { return a.fileNotice.Get() != "" }, func() {
 				ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Padding(6, 8, 6, 12),
-					s.Background(cNoticeBg), s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
+					s.Background(cWarnBg), s.BorderWidth(1), s.BorderColor(cWarnBorder), s.Radius(radiusControl)).Children(func() {
 					ui.Icon(iconSized(iconInfo, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cOrange), s.NoShrink(true))
 					ui.Text(func() string { return a.fileNotice.Get() }).
 						Tooltip(a.fileNoticeDetail.Get()).Focusable().Role(ui.RoleButton).Label("查看原始错误").

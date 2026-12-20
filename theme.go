@@ -40,6 +40,13 @@ var (
 	cSelectionHover   = s.LightDark(s.Hex("#D6E8FF"), s.Hex("#1A4066")) // 选中行悬停/按下，不被悬停色盖掉
 	cBarTrack         = s.LightDark(s.Hex("#DDE1E7"), s.Hex("#3A3A3E")) // 占用条轨道，深一档看得清总长
 	cNoticeBg         = s.LightDark(s.Hex("#E2E6EC"), s.Hex("#343438")) // 提示条底
+	// 语义提示条：过期警告、断线失败、重连中，底与边框成对。
+	cWarnBg     = s.LightDark(s.Hex("#FFFBEB"), s.Hex("#2B2112"))
+	cWarnBorder = s.LightDark(s.Hex("#FDE68A"), s.Hex("#5C4318"))
+	cErrBg      = s.LightDark(s.Hex("#FFF1F2"), s.Hex("#2D161B"))
+	cErrBorder  = s.LightDark(s.Hex("#FECDD3"), s.Hex("#5E242E"))
+	cInfoBg     = s.LightDark(s.Hex("#EFF6FF"), s.Hex("#15253D"))
+	cInfoBorder = s.LightDark(s.Hex("#BFDBFE"), s.Hex("#274673"))
 	// 状态色小字也要达 4.5:1：浅色压深、深色提亮。
 	cGreen  = s.LightDark(s.Hex("#1F7A44"), s.Hex("#45B977"))
 	cOrange = s.LightDark(s.Hex("#9A5200"), s.Hex("#F0A13C"))

@@ -196,8 +196,7 @@ func (c *alertCenter) mount() {
 				ui.Text(req.detail).Style(smallText, s.FontSize(textBody))
 			}
 		}
-		ui.Row().Style(s.Gap(space4), s.Padding(space2, 0, 0, 0)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			for i, b := range req.buttons {
 				i, b := i, b
 				style := dlgBtn
@@ -256,6 +255,29 @@ func copyBtn(text string) {
 		})
 }
 
+// dlgHeader 弹窗标题栏：标题（可带副标题）+ 右侧关闭钮 + 底部分割线。
+func (a *app) dlgHeader(title, subtitle string, close func()) {
+	ui.Row().Style(s.Align(s.Center), s.Padding(0, 0, space4, 0),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Text(title).Style(dlgTitle)
+			if subtitle != "" {
+				ui.Text(subtitle).Style(smallText)
+			}
+		})
+		a.iconBtn(iconClose, "关闭", func() bool { return true }, close)
+	})
+}
+
+// dlgFooter 弹窗底部按钮区：顶部分割线，按钮右对齐。
+func dlgFooter(build func()) {
+	ui.Row().Style(s.Gap(space4), s.Align(s.Center), s.Padding(space4, 0, 0, 0),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(cDivider)).Children(func() {
+		ui.Spacer()
+		build()
+	})
+}
+
 // alertDialog 自定义确认框（替代 ui.AlertDialog），信号驱动、按钮回调。
 func alertDialog(open *ui.Signal[bool], title string, msg func() string, buttons ...ui.AlertButton) {
 	ui.Dialog(open, func(panel ui.Element) {
@@ -264,8 +286,7 @@ func alertDialog(open *ui.Signal[bool], title string, msg func() string, buttons
 		if m := msg(); m != "" {
 			ui.Text(m).Style(bodyText)
 		}
-		ui.Row().Style(s.Gap(space4), s.Padding(space2, 0, 0, 0)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			for i, b := range buttons {
 				b := b
 				style := dlgBtn

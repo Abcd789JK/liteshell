@@ -183,12 +183,11 @@ func (a *app) cmdDialogs() {
 	}
 	ui.Dialog(a.cmdFormOpen, func(panel ui.Element) {
 		panel.Style(dlgPanel, s.Width(dlgL))
-		ui.Text(func() string {
-			if a.cmdEditName == "" {
-				return "新建命令"
-			}
-			return "编辑命令"
-		}).Style(dlgTitle)
+		title := "新建命令"
+		if a.cmdEditName != "" {
+			title = "编辑命令"
+		}
+		a.dlgHeader(title, "", func() { a.cmdFormOpen.Set(false) })
 		field("名称", func() {
 			ui.TextInput(a.fCmdName).Placeholder("比如 磁盘占用").Label("命令名称").Style(inputStyle, s.Grow(1))
 		})
@@ -207,26 +206,23 @@ func (a *app) cmdDialogs() {
 		field("确认", func() {
 			ui.Switch(a.fCmdConfirm, "危险命令，发送前先确认")
 		})
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.cmdFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveCmdForm)
 		})
 	})
 	ui.Dialog(a.groupFormOpen, func(panel ui.Element) {
 		panel.Style(dlgPanel, s.Width(dlgS))
-		ui.Text(func() string {
-			if a.groupEditOld == "" {
-				return "新建分类"
-			}
-			return "重命名分类"
-		}).Style(dlgTitle)
+		title := "新建分类"
+		if a.groupEditOld != "" {
+			title = "重命名分类"
+		}
+		a.dlgHeader(title, "", func() { a.groupFormOpen.Set(false) })
 		field("分类名", func() {
 			ui.TextInput(a.fGroupName).Placeholder("比如 Docker").
 				OnSubmit(a.saveGroupForm).Label("分类名").Style(inputStyle, s.Grow(1))
 		})
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.groupFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveGroupForm)
 		})

@@ -147,9 +147,10 @@ func (a *app) connWindowView() {
 			})
 		})
 		// 五列表格：白面板细边框，表头次要灰小字
+		// 表格面板空白点击取消选中，行/文件夹点击是内层优先不冒泡。
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
 			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
-			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.04)})).Children(func() {
+			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.04)})).OnClick(a.deselectConn).Children(func() {
 			// 一条连接都没有时藏表头，和密钥管理一致；只是过滤无结果时留着。
 			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
@@ -522,52 +523,51 @@ func (a *app) syncRecent() {
 	a.recentOff.Set(st.RecentCleared)
 }
 
-// clearRecent 清空最近记录，旧记录保留到下一次操作供撤销。
+// clearRecent 清空最近记录，清完保持空，不提供撤销。
 func (a *app) clearRecent() {
-	old := append([]string(nil), a.recent.Peek()...)
-	if len(old) == 0 {
+	if len(a.recent.Peek()) == 0 {
 		return
 	}
 	a.updateSettings(func(st *settings.Settings) { st.ClearRecent() })
 	a.syncRecent()
-	a.recentUndo.Set(old)
 }
 
-// undoClearRecent 恢复刚清空的最近记录。
-func (a *app) undoClearRecent() {
-	old := a.recentUndo.Peek()
-	if len(old) == 0 {
-		return
-	}
-	a.recentUndo.Set(nil)
-	a.updateSettings(func(st *settings.Settings) {
-		st.RecentConnections = old
-		st.RecentCleared = false
+// deselectConn 点列表空白取消连接/文件夹选中。
+func (a *app) deselectConn() {
+	a.selected.Set("")
+	a.connSelGroup.Set("")
+}
+
+// quickEmptyButtons 快速连接空状态双按钮：新建连接在上、连接管理在下。
+func (a *app) quickEmptyButtons() {
+	ui.Column().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+		ui.PrimaryButton("＋ 新建连接").Style(btnPrimary, s.Width(160), s.Height(36), s.FontSize(textEmphasis)).
+			OnClick(func() { a.openConnWindow(); a.openForm(nil, "") })
+		ui.Button("连接管理").Style(btn, s.Width(160), s.Height(36), s.FontSize(textEmphasis)).
+			OnClick(a.openConnWindow)
 	})
-	a.syncRecent()
 }
 
 // connPicker 没开标签时的「快速连接」列表：最近连接优先，双击直连；
 // 从未连过列全部，清空后保持空，已删除的不出现。
 func (a *app) connPicker() {
 	ui.Column().Style(fill, s.Background(cWindow), s.Padding(space6)).Children(func() {
+		// 卡片空白点击取消选中，行/连接/清空按钮是内层优先不冒泡。
 		ui.Column().Style(fill, s.Background(cPanel),
 			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
-			s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(15, 23, 42, 0.05)})).Children(func() {
+			s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(15, 23, 42, 0.05)})).OnClick(a.deselectConn).Children(func() {
 			ui.Row().Style(s.Height(40), s.Padding(0, space6), s.Gap(space4), s.Align(s.Center),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 				ui.Text("快速连接").Style(s.FontSize(textEmphasis),
 					s.TextColor(cText), s.Grow(1))
-				// 清空直接清、不弹窗：只是最近记录，连接本身不动；
-				// 清完原地出「已清空+撤销」，保留到下一次操作，点错能恢复。
-				// 没最近记录（空状态）就不出按钮，不留禁用噪声。
-				ui.Show(func() bool { return len(a.recentUndo.Get()) > 0 }, func() {
-					ui.Text("已清空").Style(muted, s.FontSize(textCaption))
-					ui.Button("撤销").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.undoClearRecent)
+				// 列表非空时标题行右侧留低调入口：没连接左上按钮藏了，
+				// 空状态有大按钮，这里只补列表态，保证随时能进管理器。
+				ui.Show(func() bool { return len(a.quickConns()) > 0 }, func() {
+					ui.Button("连接管理").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.openConnWindow)
 				})
-				ui.Show(func() bool {
-					return len(a.recent.Get()) > 0 && len(a.recentUndo.Get()) == 0
-				}, func() {
+				// 清空直接清、不弹窗不撤销：只是最近记录，连接本身不动；
+				// 没最近记录（空状态）就不出按钮，不留禁用噪声。
+				ui.Show(func() bool { return len(a.recent.Get()) > 0 }, func() {
 					ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
 				})
 			})
@@ -581,19 +581,17 @@ func (a *app) connPicker() {
 					}
 				}
 				if !has {
-					emptyState(iconServer, "还没有连接", "添加一台服务器开始使用，密码存系统凭据库，不写文件。", func() {
-						ui.PrimaryButton("＋ 新建连接").Style(btnPrimary, s.Height(36), s.Padding(0, 20), s.FontSize(textEmphasis)).OnClick(func() { a.openConnWindow(); a.openForm(nil, "") })
-					})
+					emptyState(iconServer, "还没有连接", "添加一台服务器开始使用，密码存系统凭据库，不写文件。", a.quickEmptyButtons)
 					return
 				}
 				// 列表为空（如清空最近记录）时一并隐藏表头，直接居中展示空状态。
 				list := a.quickConns()
 				if len(list) == 0 {
-					hint := "还没有连接，点左上「连接管理」在里面新建。"
+					hint := "还没有连接。"
 					if a.recentOff.Get() {
-						hint = "最近连接已清空，连一次后会重新出现在这里；也可以点左上「连接管理」选连接。"
+						hint = "最近连接已清空，连一次后会重新出现在这里。"
 					}
-					emptyState(iconServer, "快速连接为空", hint, nil)
+					emptyState(iconServer, "快速连接为空", hint, a.quickEmptyButtons)
 					return
 				}
 				// 内缩圆角表头，消除方角外露。

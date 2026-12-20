@@ -136,7 +136,6 @@ type app struct {
 	connSearch *ui.Signal[string]
 	recent     *ui.Signal[[]string] // 最近连接 ID，最新在前（快速连接列表）
 	recentOff  *ui.Signal[bool]     // 点过清空：快速连接保持空，不列全部
-	recentUndo *ui.Signal[[]string] // 刚清空的最近记录，保留到下一次操作可撤销；空为无
 	connecting *ui.Signal[[]string] // 正在拨号的连接名，工具栏转圈提示用
 
 	// 连接管理
@@ -363,7 +362,6 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		connSearch:        ui.NewSignal(""),
 		recent:            ui.NewSignalFunc(set.RecentConnections, nil),
 		recentOff:         ui.NewSignal(set.RecentCleared),
-		recentUndo:        ui.NewSignalFunc[[]string](nil, nil),
 		connecting:        ui.NewSignalFunc[[]string](nil, nil),
 		connShowDeleted:   ui.NewSignal(false),
 		connGroupFilter:   ui.NewSignal("all"),
@@ -592,7 +590,23 @@ func (a *app) clampLayoutFor(w int) {
 // cycleFocus F6 在终端→命令框→底栏→文件工具栏→监控列→工具栏间
 // 轮换焦点，不动 shell 的 Tab。
 func (a *app) cycleFocus(dir int) {
-	a.focusZone = (a.focusZone + dir + 6) % 6
+	// 底栏整藏（没连接）或文件区无会话时，跳过对应焦点区。
+	for {
+		a.focusZone = (a.focusZone + dir + 6) % 6
+		if a.focusZone == 1 && a.activeTab.Peek() == "" {
+			continue
+		}
+		if (a.focusZone == 2 || a.focusZone == 3) && !a.bottomVisible() {
+			continue
+		}
+		if a.focusZone == 3 && !a.fileReady.Peek() {
+			continue
+		}
+		if a.focusZone == 5 && !a.bottomVisible() {
+			continue // 没连接时左上连接管理按钮不显示
+		}
+		break
+	}
 	switch a.focusZone {
 	case 1:
 		a.cmdInputEl.Focus()
@@ -823,32 +837,60 @@ func (a *app) selectedConn() *store.Connection {
 	return nil
 }
 
+// bottomVisible 当前标签已连接（或连接/重连中）才显示整个底栏；
+// 没标签、已断开都整藏，终端/快速连接占满。传输进行中不例外。
+func (a *app) bottomVisible() bool {
+	if len(a.connecting.Get()) > 0 {
+		return true
+	}
+	a.tabs.Get()
+	t := a.tabByID(a.activeTab.Get())
+	if t == nil {
+		return false
+	}
+	if t.reconnecting != nil && t.reconnecting.Get() {
+		return true
+	}
+	return t.exited == nil || !t.exited.Get()
+}
+
 // rightPane 右边：标签栏 + 终端 + 命令框，下方底部面板（文件/传输/命令）。
+// 没连接时底栏整藏；展开/收起与所选页签状态不动，连上原样恢复。
 func (a *app) rightPane() {
 	// 底栏高度变化（拖分隔条/收起展开）后补一帧，文件行按新高度填满。
 	ui.Effect(func() {
 		a.sftpH.Get()
 		a.invalidateMain()
 	})
-	_, bottom, _ := a.defaultLayout()
-	a.bottomSplit = ui.SplitVertical(a.sftpH, a.termPane, a.bottomPane).Second().
-		// 限值动态读收起状态：收起时下限同步降到页签条高 39 且锁死
-		// （拖不动），不然分隔条把高度钳回 120、页签条下留空白带。
-		LimitsFunc(func(room float32) ui.SplitLimits {
-			if a.bottomHidden.Peek() {
-				return ui.SplitLimits{FirstMin: 220, SecondMin: bottomBarH, SecondMax: bottomBarH}
-			}
-			return ui.SplitLimits{FirstMin: 220, SecondMin: 120, SecondMax: 900}
-		}).
-		Reset(bottom)
-	a.bottomSplit.Style(fill)
+	ui.DynamicOn(a.bottomVisible, func(visible bool) {
+		if !visible {
+			ui.Column().Style(fill).Children(a.termPane)
+			return
+		}
+		_, bottom, _ := a.defaultLayout()
+		a.bottomSplit = ui.SplitVertical(a.sftpH, a.termPane, a.bottomPane).Second().
+			// 限值动态读收起状态：收起时下限同步降到页签条高 39 且锁死
+			// （拖不动），不然分隔条把高度钳回 120、页签条下留空白带。
+			LimitsFunc(func(room float32) ui.SplitLimits {
+				if a.bottomHidden.Peek() {
+					return ui.SplitLimits{FirstMin: 220, SecondMin: bottomBarH, SecondMax: bottomBarH}
+				}
+				return ui.SplitLimits{FirstMin: 220, SecondMin: 120, SecondMax: 900}
+			}).
+			Reset(bottom)
+		a.bottomSplit.Style(fill)
+	})
 }
 
 func (a *app) termPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(bar).Children(func() {
-			// 有标签时连接管理缩成图标，给标签让地方；没标签保持文字按钮。
+			// 没连接时左上不显示（与底栏同一口径），入口在快速连接卡片
+			// 标题行/空状态/断线横幅；连上后有标签缩成图标给标签让地方。
 			ui.Dynamic(func() {
+				if !a.bottomVisible() {
+					return
+				}
 				if len(a.tabs.Get()) > 0 {
 					a.iconBtnRef(iconFolder, "连接管理", func() bool { return true }, a.openConnWindow, &a.toolbarEl)
 				} else {
@@ -997,8 +1039,40 @@ func (a *app) termPane() {
 					return
 				}
 				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(space3)).Children(func() {
+					// 断线/重连语义提示条：重连中蓝底转圈，断开红底加立即重连。
+					ui.Dynamic(func() {
+						reconn := t.reconnecting != nil && t.reconnecting.Get()
+						exited := t.exited != nil && t.exited.Get()
+						if !reconn && !exited {
+							return
+						}
+						bg, bdr, fg := cErrBg, cErrBorder, cRed
+						if reconn {
+							bg, bdr, fg = cInfoBg, cInfoBorder, cAccent
+						}
+						msg := reconnectStatusText(reconn, t.autoAttemptNow(), t.reconnectErrNow(), t.manualDiscNow())
+						ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Padding(6, space4),
+							s.Background(bg), s.BorderWidth(1), s.BorderColor(bdr), s.Radius(radiusControl)).Children(func() {
+							if reconn {
+								spinner("正在重连")
+							} else {
+								ui.Icon(iconSized(iconUnplug, 14)).Style(s.FontSize(textCaption), s.TextColor(fg), s.NoShrink(true))
+							}
+							ui.Text(msg).Style(s.FontSize(textCaption), s.TextColor(fg), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).Role(ui.RoleStatus)
+							if !reconn {
+								// 断开时左上按钮藏了，横幅留连接管理入口。
+								ui.Button("连接管理").Style(btn, s.Height(26), s.Padding(0, space4), s.FontSize(textCaption)).
+									OnClick(a.openConnWindow)
+							}
+							if !reconn && a.canReconnect(t) {
+								ui.Button("立即重连").Style(btn, s.Height(26), s.Padding(0, space4), s.FontSize(textCaption)).
+									OnClick(func() { a.reconnectTab(t) })
+							}
+						})
+					})
 					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4),
 						s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
+						s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(15, 23, 42, 0.14)}),
 						s.Dynamic(func() s.Attr {
 							a.setVer.Get() // 配色变了卡片底色跟着变
 							return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
@@ -1338,7 +1412,6 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 			t.term = term
 			a.addTab(t)
 			if connID != "" { // 连接成功登记到快速连接（环境变量直连不记）
-				a.recentUndo.Set(nil) // 新记录已生成，旧撤销窗口作废
 				a.updateSettings(func(s *settings.Settings) { s.TouchRecent(connID) })
 				a.syncRecent()
 			}
@@ -1596,7 +1669,7 @@ func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
 		panel.Style(dlgPanel, s.Width(780), s.MaxWidth(s.Percent(94)),
-			s.Height(620), s.MaxHeight(s.Percent(90)))
+			s.Height(680), s.MaxHeight(s.Percent(94)))
 		ui.Text(func() string {
 			if a.editingID == "" {
 				return "新建连接"
@@ -1631,30 +1704,55 @@ func (a *app) formDialog() {
 					Style(inputStyle, s.Grow(1), s.MinWidth(0))
 			})
 		}
+		// 两列字段：标签在字段上方小字，列宽由调用方给（Grow 或定宽）。
+		fieldCol := func(label string, col s.Attr, build func()) {
+			ui.Column().Style(s.Gap(space2), s.MinWidth(0), col).Children(func() {
+				ui.Text(label).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
+				build()
+			})
+		}
+		colInput := func(label, key string, sig *ui.Signal[string], ph string) {
+			fieldCol(label, s.Grow(1), func() {
+				a.formEls[key] = ui.TextInput(sig).Placeholder(ph).Label(key).
+					Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+			})
+		}
+		pair := func(build func()) {
+			ui.Row().Style(s.Gap(space4), s.Align(s.Start)).Children(build)
+		}
 
 		pageConn := func() {
-			ui.Column().Style(s.Gap(space6)).Children(func() {
+			ui.Column().Style(s.Gap(space5)).Children(func() {
 				section("常规", func() {
-					input("名称", "名称", a.fName, "可选，比如 HK")
-					field("文件夹", func() {
-						a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
-							Style(inputStyle, s.Grow(1), s.MinWidth(0))
+					pair(func() {
+						colInput("名称", "名称", a.fName, "可选，比如 HK")
+						fieldCol("文件夹", s.Grow(1), func() {
+							a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
+								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+						})
 					})
 					ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
-						input("新文件夹", "新文件夹", a.fGroupNew, "文件夹名")
+						pair(func() {
+							colInput("新文件夹", "新文件夹", a.fGroupNew, "文件夹名")
+							ui.Box().Style(s.Grow(1), s.MinWidth(0))
+						})
 					})
-					input("主机", "主机", a.fHost, "IP 或域名")
-					field("端口", func() {
-						a.formEls["端口"] = ui.TextInput(a.fPort).Placeholder("22").Label("端口").
-							Style(inputStyle, s.Width(120), s.NoShrink(true), mono)
+					pair(func() {
+						colInput("主机", "主机", a.fHost, "IP 或域名")
+						fieldCol("端口", s.Of(s.Width(120), s.NoShrink(true)), func() {
+							a.formEls["端口"] = ui.TextInput(a.fPort).Placeholder("22").Label("端口").
+								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
+						})
 					})
-					input("备注", "备注", a.fNote, "可空，比如示例备注")
+					fieldCol("备注", s.Width(s.Fill), func() {
+						a.formEls["备注"] = ui.TextArea(a.fNote).Placeholder("可空，比如示例备注").
+							Lines(2, 2).Label("备注").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), s.Height(58), s.Padding(8, 10))
+					})
 				})
 				section("认证", func() {
 					field("认证方法", func() {
 						segmented(a.fAuth, "认证方式", "密码", "密钥")
 					})
-					input("用户名", "用户名", a.fUser, "root")
 					ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
 						ph := "登录密码"
 						if a.formNeedsPassword {
@@ -1662,16 +1760,24 @@ func (a *app) formDialog() {
 						} else if a.editingID != "" {
 							ph = "留空不改已保存的密码"
 						}
-						field("密码", func() {
-							a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(ph).Label("密码").
-								Style(inputStyle, s.Grow(1), s.MinWidth(0))
+						pair(func() {
+							colInput("用户名", "用户名", a.fUser, "root")
+							fieldCol("密码", s.Grow(1), func() {
+								a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(ph).Label("密码").
+									Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+							})
 						})
-						hint("保存在系统凭据库，不写入配置文件。")
+						ui.Text("保存在系统凭据库，不写入配置文件。").Style(smallText)
 					}, func() {
-						field("私钥", func() {
-							a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
-								Style(inputStyle, s.Grow(1), s.MinWidth(0))
-							ui.Button("密钥管理").Style(btn).OnClick(a.openKeyWindow)
+						pair(func() {
+							colInput("用户名", "用户名", a.fUser, "root")
+							fieldCol("私钥", s.Grow(1), func() {
+								ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+									a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
+										Style(inputStyle, s.Grow(1), s.MinWidth(0))
+									ui.Button("密钥管理").Style(btn).OnClick(a.openKeyWindow)
+								})
+							})
 						})
 						ui.Show(func() bool { return a.fKeySel.Get() == "" }, func() {
 							field("路径", func() {
@@ -1683,11 +1789,15 @@ func (a *app) formDialog() {
 					})
 				})
 				section("高级", func() {
-					field("跳板机", func() {
-						a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
-							Style(inputStyle, s.Grow(1), s.MinWidth(0))
+					// 跳板机占左半列，与名称/主机列同宽同左缘，右半留空。
+					pair(func() {
+						fieldCol("跳板机", s.Grow(1), func() {
+							a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
+								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+						})
+						ui.Box().Style(s.Grow(1), s.MinWidth(0))
 					})
-					hint("先连跳板机，再经它连这台；不用跳板就直连。")
+					ui.Text("先连跳板机，再经它连这台；不用跳板就直连。").Style(smallText)
 				})
 			})
 		}
@@ -1934,7 +2044,7 @@ func (a *app) saveForm() {
 		ID: a.editingID, Name: strings.TrimSpace(a.fName.Peek()),
 		Group: group, Host: strings.TrimSpace(a.fHost.Peek()),
 		Port: port, User: strings.TrimSpace(a.fUser.Peek()),
-		Note: strings.TrimSpace(a.fNote.Peek()), Auth: store.AuthPassword,
+		Note: normalizeNote(a.fNote.Peek()), Auth: store.AuthPassword,
 	}
 	if old := a.cfg.Find(a.editingID); old != nil {
 		c.Deleted = old.Deleted
@@ -2065,6 +2175,9 @@ func (a *app) saveForm() {
 			credErr.Error())
 	}
 }
+
+// normalizeNote 备注两行输入存回单行：换行等空白压成一个空格，列表显示不乱。
+func normalizeNote(v string) string { return strings.Join(strings.Fields(v), " ") }
 
 // formFieldFor 按校验错误文案猜出错字段，给聚焦用。
 func formFieldFor(msg string) string {

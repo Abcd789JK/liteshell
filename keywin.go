@@ -176,7 +176,7 @@ func (a *app) keyRows() {
 func (a *app) keyFormDialog() {
 	ui.Dialog(a.keyFormOpen, func(panel ui.Element) {
 		panel.Style(dlgPanel, s.Width(dlgL))
-		ui.Text("新建密钥").Style(dlgTitle)
+		a.dlgHeader("新建密钥", "仅登记本地私钥路径，口令存入系统凭据库", func() { a.keyFormOpen.Set(false) })
 		field := func(label string, build func()) {
 			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 				ui.Text(label).Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
@@ -210,8 +210,7 @@ func (a *app) keyFormDialog() {
 				Placeholder("私钥没口令就留空；有口令存系统凭据库").Label("私钥口令").
 				Style(inputStyle, s.Grow(1))
 		})
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.keyFormOpen.Set(false) })
 			ui.PrimaryButton("登记").Style(dlgBtnPrimary).OnClick(a.saveKeyForm)
 		})

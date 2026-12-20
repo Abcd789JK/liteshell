@@ -92,3 +92,13 @@ func TestDuplicateKeepsProxySettingsNotPassword(t *testing.T) {
 		t.Fatalf("原连接代理密码不应被动：%q err=%v", got, err)
 	}
 }
+
+// 备注两行输入存回单行：换行压成空格，列表显示不乱。
+func TestNormalizeNote(t *testing.T) {
+	if got := normalizeNote("  第一行\n第二行  "); got != "第一行 第二行" {
+		t.Fatalf("normalizeNote = %q", got)
+	}
+	if got := normalizeNote(""); got != "" {
+		t.Fatalf("空备注应保持空，得到 %q", got)
+	}
+}

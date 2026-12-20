@@ -145,16 +145,24 @@ func (a *app) filesPane() {
 		}()
 	})
 	pane.Children(func() {
-		ui.Show(func() bool { return a.dropOver.Get() && a.fileReady.Get() }, func() {
-			ui.Text(func() string { return "松开上传到 " + a.filePath.Get() }).
-				Style(s.Padding(space4, space5, 0), s.FontSize(textBody),
-					s.TextColor(cAccent), s.TextAlign(s.Center))
+		// 无可用 SFTP 会话（连接中/已断开）只出居中空状态，不摆空架子；
+		// 地址框等状态都在信号里，空状态期间不动，连上原样恢复。
+		ui.DynamicOn(a.fileReady.Get, func(ready bool) {
+			if !ready {
+				emptyState(iconFolderOpen, "远程文件待命", "连接主机后，这里显示远程文件。", nil)
+				return
+			}
+			ui.Show(func() bool { return a.dropOver.Get() && a.fileReady.Get() }, func() {
+				ui.Text(func() string { return "松开上传到 " + a.filePath.Get() }).
+					Style(s.Padding(space4, space5, 0), s.FontSize(textBody),
+						s.TextColor(cAccent), s.TextAlign(s.Center))
+			})
+			a.fileToolbar()
+			_, _, tree := a.defaultLayout()
+			a.treeSplit = ui.Split(a.treeW, a.treePane, a.sftpPane).Reset(tree).
+				LimitsFunc(func(room float32) ui.SplitLimits { return ui.SplitLimits{FirstMin: 110, FirstMax: 420, SecondMin: 504} })
+			a.treeSplit.Style(s.Grow(1), s.Width(s.Fill))
 		})
-		a.fileToolbar()
-		_, _, tree := a.defaultLayout()
-		a.treeSplit = ui.Split(a.treeW, a.treePane, a.sftpPane).Reset(tree).
-			LimitsFunc(func(room float32) ui.SplitLimits { return ui.SplitLimits{FirstMin: 110, FirstMax: 420, SecondMin: 504} })
-		a.treeSplit.Style(s.Grow(1), s.Width(s.Fill))
 	})
 }
 

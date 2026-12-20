@@ -216,18 +216,43 @@ func TestUIShots(t *testing.T) {
 		a.sftpH.Set(bottom)
 		a.treeW.Set(tree)
 		shot(t, "main-"+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), a.view,
-			float32(sz[0]), float32(sz[1]), "详情", "快速连接", "连接管理", "文件", "传输", "命令")
+			float32(sz[0]), float32(sz[1]), "详情", "快速连接", "连接管理")
 	}
 	d := settings.Default().Window
 	a.leftW.Set(d.LeftW)
 	a.sftpH.Set(d.BottomH)
 	a.treeW.Set(d.TreeW)
-	shot(t, "main", a.view, 1280, 820, "详情", "快速连接", "文件", "传输", "命令")
+	shot(t, "main", a.view, 1280, 820, "详情", "快速连接")
+	// 未连接整窗：底栏页签条与内容区全部不存在，快速连接占满。
+	{
+		tt := ui.NewTester(a.view, 1280, 820)
+		tt.Frame()
+		tt.Frame()
+		mgr := 0
+		for _, txt := range tt.Texts() {
+			if txt == "文件" || txt == "传输" || txt == "命令" || txt == "远程文件待命" {
+				t.Errorf("未连接整窗不应显示底栏文案 %q", txt)
+			}
+			if txt == "连接管理" {
+				mgr++
+			}
+		}
+		// 左上按钮藏了，只剩快速连接标题行右侧一个入口（靠右不在左上）。
+		if mgr != 1 {
+			t.Errorf("未连接时连接管理入口应只有标题行一个，实际 %d 个", mgr)
+		}
+		if r, ok := tt.Find("连接管理"); !ok || r.X < 800 {
+			t.Errorf("未连接时连接管理应在标题行右侧，rect=%v ok=%v", r, ok)
+		}
+		tt.Close()
+	}
 	// 保存布局 244+200 在 900 窗口：组合约束钳回，文件表全列可见。
 	a.leftW.Set(244)
 	a.treeW.Set(200)
 	a.clampLayoutFor(900)
+	a.connecting.Set([]string{"server-1"}) // 连接中底栏显示，免布局跳两次
 	shot(t, "main-narrow", a.view, 900, 600, "详情", "文件名", "大小", "类型", "修改时间", "权限", "用户组", "config.yaml")
+	a.connecting.Set(nil)
 	if a.leftW.Peek()+a.treeW.Peek() > 900-504 {
 		t.Errorf("900 窗口监控+目录树应钳到 %v 内，实测 %v+%v", 900-504, a.leftW.Peek(), a.treeW.Peek())
 	}
@@ -247,6 +272,10 @@ func TestUIShots(t *testing.T) {
 		shot(t, "conn-form-proxy", a.connWindowView, 980, 900, "代理", "类型", "SOCKS5", "地址", "端口", "用户名", "密码", "保存")
 		a.formPage.Set(2)
 		shot(t, "conn-form-tunnel", a.connWindowView, 980, 900, "隧道", "添加转发", "监听地址", "目标地址", "本地", "动态", "保存")
+		a.formPage.Set(0)
+		a.fAuth.Set(1)
+		shot(t, "conn-form-key", a.connWindowView, 980, 900, "常规", "名称", "文件夹", "主机", "端口", "备注", "认证", "用户名", "私钥", "密钥管理", "高级", "跳板机", "保存")
+		a.fAuth.Set(0)
 		a.formOpen.Set(false)
 	}
 	// 监控列转发状态：一运行中一失败。
@@ -302,6 +331,20 @@ func TestUIShots(t *testing.T) {
 		}
 		tt.Close()
 	}
+	// 文件区无会话：只出居中空状态，工具栏/目录树/表头都不显示。
+	a.fileReady.Set(false)
+	shot(t, "files-unconnected", a.filesPane, 900, 420, "远程文件待命", "连接主机后，这里显示远程文件。")
+	{
+		tt := ui.NewTester(a.filesPane, 900, 420)
+		tt.Frame()
+		for _, gone := range []string{"远程路径", "文件名", "未连接", "跟随终端目录"} {
+			if tt.HasText(gone) {
+				t.Errorf("文件区无会话不应显示 %q", gone)
+			}
+		}
+		tt.Close()
+	}
+	a.fileReady.Set(true)
 	shot(t, "files-medium", a.filesPane, 1100, 420, "跟随终端目录", "搜索文件")
 	// 目录打开失败提示条：浅底一行人话+关闭钮，列表不清空。
 	a.fileNotice.Set("没有权限打开 lost+found")
@@ -363,6 +406,7 @@ func TestUIShots(t *testing.T) {
 	a.activeTab.Set("")
 	a.treeSel = ""
 	// 底栏收起/展开两态：收起只留页签条，展开恢复高度。
+	a.connecting.Set([]string{"server-1"})
 	a.bottomHidden.Set(true)
 	a.sftpH.Set(bottomBarH)
 	shot(t, "main-bottom-hidden", a.view, 1440, 900, "文件", "传输", "命令", "展开底栏")
@@ -370,6 +414,7 @@ func TestUIShots(t *testing.T) {
 	_, bottomH, _ := a.defaultLayout()
 	a.sftpH.Set(bottomH)
 	shot(t, "main-bottom-shown", a.view, 1440, 900, "文件", "传输", "命令", "收起底栏")
+	a.connecting.Set(nil)
 	// 监控数据过期标注：保留上次数据 + 圆角提示条，不闪断开态。
 	stale := *a.monData.Peek()
 	stale.status, stale.stale = "数据更新失败，显示上次数据", true
@@ -454,7 +499,7 @@ func TestUIShots(t *testing.T) {
 	}
 	withTab.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: term, exited: ui.NewSignal(false)}})
 	withTab.activeTab.Set("t1")
-	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "发送", "历史")
+	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "发送", "历史", "文件", "传输", "命令")
 	shotDark(t, "main-tab-dark", withTab.view, 1440, 900, true, "hk", "发送", "历史")
 	// 切换按钮三态：已连接可断开、已断开可重连、连接中禁用；
 	// 标签名带状态后缀，圆点颜色靠截图人工确认。
@@ -464,21 +509,38 @@ func TestUIShots(t *testing.T) {
 	shot(t, "main-connected-toggle", withTab.view, 1440, 900, "断开连接")
 	disc.exited.Set(true)
 	disc.manualDisc.Set(true)
-	shot(t, "main-disconnected", withTab.view, 1440, 900, "hk（已断开）", "重新连接")
+	shot(t, "main-disconnected", withTab.view, 1440, 900, "hk（已断开）", "已断开连接", "立即重连", "重新连接", "连接管理")
+	{
+		tt := ui.NewTester(withTab.view, 1440, 900)
+		tt.Frame()
+		mgr := 0
+		for _, txt := range tt.Texts() {
+			if txt == "文件" || txt == "传输" || txt == "命令" {
+				t.Error("已断开时整个底栏应隐藏")
+			}
+			if txt == "连接管理" {
+				mgr++
+			}
+		}
+		if mgr != 1 {
+			t.Errorf("已断开时连接管理入口应只有断线横幅一个，实际 %d 个", mgr)
+		}
+		tt.Close()
+	}
 	disc.manualDisc.Set(false)
 	disc.autoAttempt.Set(2)
-	shot(t, "main-disconnected-auto", withTab.view, 1440, 900, "hk（已断开）", "重新连接")
+	shot(t, "main-disconnected-auto", withTab.view, 1440, 900, "hk（已断开）", "连接已断开，正在自动重连（第 2 次）", "立即重连", "重新连接")
 	disc.autoAttempt.Set(0)
 	disc.reconnecting.Set(true)
-	shot(t, "main-disconnected-connecting", withTab.view, 1440, 900, "hk（连接中…）", "连接中…")
+	shot(t, "main-disconnected-connecting", withTab.view, 1440, 900, "hk（连接中…）", "正在重新连接…", "连接中…", "文件", "传输", "命令")
 	disc.reconnecting.Set(false)
 	disc.exited.Set(false)
 	ttTab := ui.NewTester(withTab.view, 1440, 900)
 	ttTab.Frame()
 	// 图标按钮的无障碍 Label 是「连接管理」，HasText 能查到它；
 	// 画面上是文件夹图标不是文字按钮，靠 main-tab 截图人工确认。
-	if !ttTab.HasText("连接管理") {
-		t.Error("有标签时连接管理图标按钮的 Label 不在场")
+	if r, ok := ttTab.Find("连接管理"); !ok || r.Y > 60 {
+		t.Errorf("已连接时左上连接管理图标应在顶栏，rect=%v ok=%v", r, ok)
 	}
 	ttTab.Close()
 	// 多标签溢出：14 个标签在 900×560 窄窗横向滚动，左右按钮固定，
@@ -563,14 +625,22 @@ func TestUIShots(t *testing.T) {
 	a.setPage.Set(0)
 	// 连接中：工具栏转圈 + 名字，拨号期间不像没反应。
 	a.connecting.Set([]string{"hk"})
-	shot(t, "main-connecting", a.view, 1280, 820, "正在连接 hk…", "快速连接")
+	shot(t, "main-connecting", a.view, 1280, 820, "正在连接 hk…", "快速连接", "文件", "传输", "命令")
 	a.connecting.Set(nil)
-	// 清空撤销：清完原地出已清空 + 撤销。
+	// 清空最近连接：直接清、无撤销，原地空状态且保持空。
 	a.recent.Set(nil)
 	a.recentOff.Set(true)
-	a.recentUndo.Set([]string{"c1", "c3"})
-	shot(t, "quick-undo", a.view, 1280, 820, "快速连接", "已清空", "撤销")
-	a.recentUndo.Set(nil)
+	shot(t, "quick-cleared", a.view, 1280, 820, "快速连接", "快速连接为空", "＋ 新建连接", "最近连接已清空，连一次后会重新出现在这里。", "连接管理")
+	{
+		tt := ui.NewTester(a.view, 1280, 820)
+		tt.Frame()
+		for _, txt := range tt.Texts() {
+			if txt == "撤销" || txt == "已清空" {
+				t.Error("清空最近连接不应再出撤销入口")
+			}
+		}
+		tt.Close()
+	}
 	a.recent.Set([]string{"c1", "c3"})
 	a.recentOff.Set(false)
 	// 传输页签三态：空、进行中、失败。
@@ -653,6 +723,20 @@ func TestUIShots(t *testing.T) {
 	a.connShowDeleted.Set(false)
 	a.cfg.Connections = a.cfg.Connections[:len(a.cfg.Connections)-1]
 	a.refreshConns()
+	// 命令/分类/密钥弹窗：标题栏关闭钮、底部分割线右对齐按钮。
+	a.cmdGroupsSig.Set([]commands.Group{{Name: "常用"}})
+	a.cmdEditName = ""
+	a.cmdFormOpen.Set(true)
+	shot(t, "cmd-dialog", a.view, 900, 700, "新建命令", "关闭", "名称", "命令", "分类", "取消", "保存")
+	a.cmdFormOpen.Set(false)
+	a.groupEditOld = ""
+	a.groupFormOpen.Set(true)
+	shot(t, "group-dialog", a.view, 900, 700, "新建分类", "关闭", "分类名", "取消", "保存")
+	a.groupFormOpen.Set(false)
+	a.cmdGroupsSig.Set(nil)
+	a.keyFormOpen.Set(true)
+	shot(t, "key-dialog", a.keyWindowView, 760, 480, "新建密钥", "仅登记本地私钥路径，口令存入系统凭据库", "关闭", "名称", "私钥文件", "口令", "取消", "登记")
+	a.keyFormOpen.Set(false)
 	// 系统信息弹窗：硬盘只剩物理盘一行（dm-* 已在解析层过滤）。
 	info, err := monitor.ParseSysInfo("===HOST===\nalpine-host\n" +
 		"===OS===\nPRETTY_NAME=\"Alpine Linux v3.25\"\n===KERNEL===\n6.6.0-generic\n" +
@@ -830,6 +914,7 @@ func TestFileTableCompact(t *testing.T) {
 // TestBottomTabBarAboveContent 页签条在内容区上方；收起只剩页签条贴底无空白。
 func TestBottomTabBarAboveContent(t *testing.T) {
 	a := fakeApp(t)
+	a.connecting.Set([]string{"server-1"}) // 连接中底栏显示
 	a.bottomHidden.Set(false)
 	_, h, _ := a.defaultLayout()
 	a.sftpH.Set(h)
@@ -974,6 +1059,7 @@ func TestFileTableFillsHeight(t *testing.T) {
 	ft.tree.SetChildren("/", dirs)
 	ft.tree.EnsureAncestors("/dir-1")
 
+	a.connecting.Set([]string{"server-1"}) // 连接中底栏显示，整窗量文件行填满
 	check := func(tt *ui.Tester, label string, winH float32, withTree bool) {
 		t.Helper()
 		head, ok := tt.Find("文件名")
@@ -1268,4 +1354,40 @@ func TestParseStepper(t *testing.T) {
 	if _, ok := parseStepper("abc", 30, 240); ok {
 		t.Error("非数字不应接受")
 	}
+}
+
+// TestConnBlankClickDeselect 快速连接与连接管理器点列表空白取消选中，
+// 行点击选中不被空白区吞掉。
+func TestConnBlankClickDeselect(t *testing.T) {
+	a := fakeApp(t)
+	tt := ui.NewTester(a.connPicker, 900, 600)
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("server-3"); err != nil {
+		t.Fatalf("点快速连接行失败: %v", err)
+	}
+	tt.Frame()
+	if a.selected.Peek() != "c3" {
+		t.Fatalf("点行应选中 c3，实得 %q", a.selected.Peek())
+	}
+	tt.ClickAt(ui.Point{X: 450, Y: 540})
+	tt.Frame()
+	if a.selected.Peek() != "" {
+		t.Fatalf("点快速连接空白应取消选中，实得 %q", a.selected.Peek())
+	}
+	saveTesterShot(t, "quick-deselected", tt)
+	tt.Close()
+
+	a.selected.Set("c1")
+	a.connSelGroup.Set("servers")
+	tw := ui.NewTester(a.connWindowView, 980, 640)
+	defer tw.Close()
+	tw.Frame()
+	tw.Frame()
+	tw.ClickAt(ui.Point{X: 500, Y: 560})
+	tw.Frame()
+	if a.selected.Peek() != "" || a.connSelGroup.Peek() != "" {
+		t.Fatalf("点连接管理空白应取消选中，实得 selected=%q group=%q", a.selected.Peek(), a.connSelGroup.Peek())
+	}
+	saveTesterShot(t, "connwin-deselected", tw)
 }
