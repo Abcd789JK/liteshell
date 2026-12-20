@@ -173,3 +173,60 @@ func TestWritable(t *testing.T) {
 		t.Error("不存在的目录不该可写")
 	}
 }
+
+func TestConfigDirFor(t *testing.T) {
+	user := filepath.Join("home", "user", "Library", "Application Support")
+	bundleExe := filepath.Join("Applications", "LiteShell.app", "Contents", "MacOS", "LiteShell")
+	dir, from := configDirFor("darwin", bundleExe, user, true)
+	if dir != filepath.Join(user, "LiteShell") {
+		t.Errorf("macOS .app 内应改用用户配置目录，得到 %s", dir)
+	}
+	if from != filepath.Dir(bundleExe) {
+		t.Errorf("应从 .app 包内迁移旧配置，得到 %s", from)
+	}
+	// Windows 便携版行为不变：exe 目录可写就用 exe 目录。
+	winExe := filepath.Join("D:", "LiteShell", "LiteShell.exe")
+	dir, from = configDirFor("windows", winExe, user, true)
+	if dir != filepath.Dir(winExe) || from != filepath.Join(user, "LiteShell") {
+		t.Errorf("Windows 便携目录不对: dir=%s from=%s", dir, from)
+	}
+	// exe 目录不可写退回用户配置目录。
+	dir, _ = configDirFor("windows", winExe, user, false)
+	if dir != filepath.Join(user, "LiteShell") {
+		t.Errorf("不可写应退回用户配置目录，得到 %s", dir)
+	}
+	// macOS 非 .app（命令行直接跑）仍走便携目录。
+	plainExe := filepath.Join("home", "user", "bin", "liteshell")
+	dir, _ = configDirFor("darwin", plainExe, user, true)
+	if dir != filepath.Dir(plainExe) {
+		t.Errorf("macOS 非 .app 应走 exe 目录，得到 %s", dir)
+	}
+}
+
+func TestMigrateIncludesHistory(t *testing.T) {
+	oldDir, newDir := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(oldDir, "history.json"), []byte("hist"), 0o600)
+	migrate(oldDir, newDir)
+	if data, _ := os.ReadFile(filepath.Join(newDir, "history.json")); string(data) != "hist" {
+		t.Errorf("history.json 没迁过来: %s", data)
+	}
+}
+
+func TestConfigCloneIsDeep(t *testing.T) {
+	cfg := &Config{
+		Connections: []Connection{{ID: "a", Name: "HK",
+			Forwards: []ForwardRule{{Type: ForwardLocal, ListenPort: 8080}}}},
+		Groups: []string{"VPS"},
+		Keys:   []KeyEntry{{ID: "k1", Name: "主密钥", Path: "/tmp/id"}},
+	}
+	snap := cfg.Clone()
+	cfg.Connections[0].Name = "改了"
+	cfg.Connections[0].Forwards[0].ListenPort = 9090
+	cfg.Groups[0] = "改了"
+	cfg.Keys[0].Name = "改了"
+	cfg.Connections = append(cfg.Connections, Connection{ID: "b"})
+	if snap.Connections[0].Name != "HK" || snap.Connections[0].Forwards[0].ListenPort != 8080 ||
+		snap.Groups[0] != "VPS" || snap.Keys[0].Name != "主密钥" || len(snap.Connections) != 1 {
+		t.Fatalf("快照被原配置改动影响: %+v", snap)
+	}
+}

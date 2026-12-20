@@ -1,4 +1,4 @@
-// Package credstore 把连接密码存系统钥匙串，绝不回退明文落盘。
+// Package credstore 把连接密码存系统凭据库，绝不回退明文落盘。
 package credstore
 
 import (
@@ -9,8 +9,8 @@ import (
 
 const service = "LiteShell"
 
-// ErrNotFound 是钥匙串里没有这条连接的密码。
-var ErrNotFound = errors.New("钥匙串里没有保存的密码")
+// ErrNotFound 是系统凭据库里没有这条连接的密码。
+var ErrNotFound = errors.New("系统凭据库里没有保存的密码")
 
 // Set 按连接 ID 保存密码。
 func Set(connID, password string) error {

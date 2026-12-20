@@ -109,10 +109,10 @@ func (a *app) bottomTabBtn(tab int, icon *ui.SVG, label string, first bool) {
 					return s.TextColor(cMuted)
 				}))
 			ui.Text(label).Style(s.MaxLines(1), s.NoShrink(true))
-			// 传输页签数量角标：有记录显示总数，无记录不显示。
+			// 传输页签角标：只计传输中+排队+失败，结束的消失。
 			if tab == bottomTransfers {
-				ui.Show(func() bool { return len(a.transferList.Get()) > 0 }, func() {
-					ui.Text(func() string { return fmt.Sprint(len(a.transferList.Get())) }).
+				ui.Show(func() bool { return transferBadgeCount(a.transferList.Get()) > 0 }, func() {
+					ui.Text(func() string { return fmt.Sprint(transferBadgeCount(a.transferList.Get())) }).
 						Style(s.FontSize(textCaption), s.TextColor(cWhite), s.Background(cAccentBtn),
 							s.Padding(0, 6), s.Radius(9), s.NoShrink(true), s.MaxLines(1))
 				})
@@ -312,7 +312,8 @@ func (a *app) treeLoadFailed(t *tab, dir string, err error) {
 
 // transfersPane 传输页签：表格记录列表，最新在前。
 func (a *app) transfersPane() {
-	ui.Column().Style(s.Padding(space5), s.Gap(space4), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	var paneEl ui.Element
+	ui.Column().Ref(&paneEl).Style(s.Padding(space5), s.Gap(space4), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 			ui.Text("传输记录").Style(paneHead, s.Grow(1))
 			ui.Show(func() bool { return len(a.transferUndo.Get()) > 0 }, func() {
@@ -332,7 +333,7 @@ func (a *app) transfersPane() {
 		})
 		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			ui.Column().Style(s.Gap(0), s.PaddingRight(scrollGutter)).Children(func() {
-				ui.Dynamic(a.transferRows)
+				ui.Dynamic(func() { a.transferRows(paneEl) })
 			})
 		})
 	})
@@ -341,7 +342,7 @@ func (a *app) transfersPane() {
 // 传输表列宽：大小列按最宽「1023.9G / 1023.9G」17 字符量测 136 再留边。
 const (
 	transferDirW      = 68
-	transferProgressW = 110
+	transferProgressW = 120
 	transferSizeW     = 144
 	transferSpeedW    = 84
 	transferStatusW   = 88
@@ -349,12 +350,43 @@ const (
 	transferActionW   = 36
 )
 
+// transferBadgeCount 角标只计需要关注的传输。
+func transferBadgeCount(records []transfers.Record) int {
+	n := 0
+	for _, r := range records {
+		switch r.Status {
+		case transfers.Running, transfers.Queued, transfers.Failed:
+			n++
+		}
+	}
+	return n
+}
+
+// transferCols 传输表可选列，窄宽按远程路径→速度→时间隐藏。
+type transferCols struct{ remote, speed, time bool }
+
+// transferColsForWidth 按面板宽选列，保文件名至少 140。
+func transferColsForWidth(w float32) transferCols {
+	switch {
+	case w >= 982:
+		return transferCols{remote: true, speed: true, time: true}
+	case w >= 854:
+		return transferCols{speed: true, time: true}
+	case w >= 762:
+		return transferCols{time: true}
+	default:
+		return transferCols{}
+	}
+}
+
 // transferHead 表头：次要灰字浅底，数值列右对齐与表体一致。
-func transferHead() {
+func transferHead(cols transferCols) {
 	head := func(label string, w float32, end bool) {
 		st := s.Of(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
 		if w > 0 {
 			st = s.Of(st, s.Width(w))
+		} else if label == "文件名" {
+			st = s.Of(st, s.Grow(1), s.MinWidth(140))
 		} else {
 			st = s.Of(st, s.Grow(1), s.MinWidth(0))
 		}
@@ -367,23 +399,30 @@ func transferHead() {
 		s.Background(cTableHead), s.Radius(radiusSmall)).Children(func() {
 		head("文件名", 0, false)
 		head("方向", transferDirW, false)
-		head("远程路径", 0, false)
+		if cols.remote {
+			head("远程路径", 0, false)
+		}
 		head("进度", transferProgressW, false)
 		head("大小", transferSizeW, true)
-		head("速度", transferSpeedW, true)
+		if cols.speed {
+			head("速度", transferSpeedW, true)
+		}
 		head("状态", transferStatusW, true)
-		head("时间", transferTimeW, true)
+		if cols.time {
+			head("时间", transferTimeW, true)
+		}
 		head("操作", transferActionW, true)
 	})
 }
 
-func (a *app) transferRows() {
+func (a *app) transferRows(paneEl ui.Element) {
 	records := a.transferList.Get()
 	if len(records) == 0 {
 		emptyState(iconTransfer, "还没有传输记录", "上传或下载文件后会出现在这里。", nil)
 		return
 	}
-	transferHead()
+	cols := transferColsForWidth(paneEl.Size().Get().Width)
+	transferHead(cols)
 	compact := func(v int64) string {
 		t := files.FormatSize(v)
 		for _, u := range []string{" KB", " MB", " GB", " TB"} {
@@ -393,9 +432,9 @@ func (a *app) transferRows() {
 	}
 	for i, rec := range records {
 		rec, alt := rec, i%2 == 1
-		verb, arrow, dirColor := "上传", "↑", cAccent
+		verb, dirIcon, dirColor := "上传", iconUpload, cAccent
 		if rec.Dir == transfers.Download {
-			verb, arrow, dirColor = "下载", "↓", cGreen
+			verb, dirIcon, dirColor = "下载", iconDownload, cGreen
 		}
 		status, statusColor := "", cMuted
 		switch rec.Status {
@@ -435,28 +474,34 @@ func (a *app) transferRows() {
 			}
 			return s.Of(fileRow, s.Height(36))
 		})).Children(func() {
-			ui.Text(rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).
+			ui.Text(rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(140), s.MaxLines(1), s.Ellipsis("…")).
 				TooltipTruncated().Description(rec.Name)
 			ui.Row().Style(s.Width(transferDirW), s.NoShrink(true), s.Gap(space2), s.Align(s.Center)).Children(func() {
-				ui.Text(arrow).Style(s.FontSize(textBody), s.TextColor(dirColor), s.NoShrink(true))
+				ui.Icon(iconSized(dirIcon, 14)).Style(s.FontSize(textEmphasis), s.TextColor(dirColor), s.NoShrink(true))
 				ui.Text(verb).Style(s.FontSize(textCaption), s.TextColor(dirColor), s.NoShrink(true))
 			})
-			// 远程路径悬停看本地路径，本地信息不丢。
-			ui.Text(rec.Remote).Style(muted, mono, s.FontSize(textCaption), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).
-				Tooltip("本地路径：" + rec.Local).Description(rec.Remote)
+			if cols.remote {
+				// 远程路径悬停看本地路径，本地信息不丢。
+				ui.Text(rec.Remote).Style(muted, mono, s.FontSize(textCaption), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).
+					Tooltip("本地路径：" + rec.Local).Description(rec.Remote)
+			}
 			ui.Row().Style(s.Width(transferProgressW), s.NoShrink(true)).Children(func() {
 				progressBar(float64(frac), verb+" "+rec.Name+" "+status)
 			})
 			ui.Text(size).Style(muted, mono, s.FontSize(textCaption), s.Width(transferSizeW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
-			ui.Text(speed).Style(muted, mono, s.FontSize(textCaption), s.Width(transferSpeedW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
+			if cols.speed {
+				ui.Text(speed).Style(muted, mono, s.FontSize(textCaption), s.Width(transferSpeedW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
+			}
 			st := ui.Text(status).Style(s.FontSize(textCaption), s.Width(transferStatusW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1), s.TextColor(statusColor)).Role(ui.RoleStatus)
 			if rec.Note != "" && rec.Err == "" {
 				st.Tooltip(rec.Note)
 			}
 			if rec.Err != "" {
-				st.Tooltip(rec.Err).Focusable().Role(ui.RoleButton).Label(status+"，查看原因").OnClick(func() { errorDialogRaw("传输失败 "+rec.Name, "这次传输没有完成。", rec.Err) })
+				st.Tooltip(rec.Err).Focusable().Role(ui.RoleButton).Label(status + "，查看原因").OnClick(func() { errorDialogRaw("传输失败 "+rec.Name, "这次传输没有完成。", rec.Err) })
 			}
-			ui.Text(rec.Started.Format("15:04:05")).Style(muted, mono, s.FontSize(textCaption), s.Width(transferTimeW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
+			if cols.time {
+				ui.Text(rec.Started.Format("15:04:05")).Style(muted, mono, s.FontSize(textCaption), s.Width(transferTimeW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
+			}
 			ui.Row().Style(s.Width(transferActionW), s.NoShrink(true), s.Justify(s.End)).Children(func() {
 				switch rec.Status {
 				case transfers.Running, transfers.Queued:
@@ -504,6 +549,9 @@ func (a *app) commandsPane() {
 				ui.Button("＋ 新建命令").Style(btn).OnClick(func() {
 					a.openCmdForm(a.cmdSelGroup.Peek(), nil)
 				})
+				ui.Show(func() bool { return a.activeTab.Get() == "" }, func() {
+					ui.Text("连接后可用，右键可编辑").Style(smallText, s.MaxLines(1))
+				})
 			})
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(space5), s.PaddingRight(scrollGutter)).Children(func() {
@@ -536,7 +584,7 @@ func (a *app) cmdGroupList() {
 }
 
 func (a *app) cmdGroupRow(name string, count int, on bool, onClick func(), menu func(*ui.Menu)) {
-	style := s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 10), s.Gap(space3),
+	style := s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 10, 0, 6), s.Gap(space3),
 		s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
@@ -550,6 +598,11 @@ func (a *app) cmdGroupRow(name string, count int, on bool, onClick func(), menu 
 		row.ContextMenu(menu)
 	}
 	row.Children(func() {
+		barColor := s.Transparent
+		if on {
+			barColor = cAccent
+		}
+		ui.Box().Style(s.Width(2), s.Height(16), s.Radius(1), s.Background(barColor), s.NoShrink(true))
 		ui.Text(name).Style(nameStyle).TooltipTruncated().Description(name)
 		ui.Text(fmt.Sprint(count)).Style(smallText, mono)
 	})
@@ -560,7 +613,9 @@ func (a *app) commandGroups() {
 	groups := a.cmdGroupsSig.Get()
 	sel := a.cmdSelGroup.Get()
 	if len(groups) == 0 {
-		emptyState(iconCommand, "还没有快捷命令", "点「＋ 新建命令」加第一条，或先在左边建个分类。", nil)
+		emptyState(iconCommand, "还没有快捷命令", "加第一条，或先在左边建个分类。", func() {
+			ui.Button("＋ 新建命令").Style(btn).OnClick(func() { a.openCmdForm("", nil) })
+		})
 		return
 	}
 	for _, g := range groups {
@@ -578,15 +633,25 @@ func (a *app) commandGroups() {
 			ui.Row().Style(s.Wrap(true), s.Gap(space3)).Children(func() {
 				for _, c := range g.Commands {
 					c := c
-					style := btn
-					if commands.NeedsConfirm(c.Name) {
-						style = s.Of(btn, s.TextColor(cRed))
-					}
+					// 不用 Disabled：禁用会挡右键编辑，未连接只变淡、点击无操作。
+					style := s.Dynamic(func() s.Attr {
+						if a.activeTab.Get() == "" {
+							return s.Of(btn, s.TextColor(cDisabled))
+						}
+						if commands.NeedsConfirm(c.Name) {
+							return s.Of(btn, s.TextColor(cRed))
+						}
+						return btn
+					})
 					ui.Button(c.Name).Style(style).
-						Disabled(func() bool { return a.activeTab.Get() == "" }).
-						OnClick(func() { a.sendQuick(c) }).
+						Tooltip("连接后可用，右键可编辑").
+						OnClick(func() {
+							if a.activeTab.Peek() != "" {
+								a.sendQuick(c)
+							}
+						}).
 						ContextMenu(func(m *ui.Menu) {
-				menuStyle(m)
+							menuStyle(m)
 							m.Item("编辑").Icon(miEdit).OnClick(func() { a.openCmdForm(g.Name, &c) })
 							m.Separator()
 							m.Item("删除").Icon(miTrash).Danger().

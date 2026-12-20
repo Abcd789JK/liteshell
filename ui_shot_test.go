@@ -277,8 +277,8 @@ func TestUIShots(t *testing.T) {
 	a.monHoverLat.Set(-1)
 	shot(t, "files", a.filesPane, 900, 420, "文件名", "大小", "类型", "修改时间", "权限", "用户组", "0/0", "文件夹", "YAML 文件", "搜索文件")
 	// 窄窗：工具栏一排、右侧按钮不裁（跟随 cd 在场）。
-	shot(t, "files-narrow", a.filesPane, 640, 420, "跟随 cd", "上一级", "上传文件", "搜索文件")
-	shot(t, "files-wide", a.filesPane, 1400, 420, "跟随 cd", "搜索文件", "文件名", "用户组")
+	shot(t, "files-narrow", a.filesPane, 640, 420, "跟随终端目录", "上一级", "上传文件", "搜索文件")
+	shot(t, "files-wide", a.filesPane, 1400, 420, "跟随终端目录", "搜索文件", "文件名", "用户组")
 	{
 		tt := ui.NewTester(a.filesPane, 1400, 420)
 		tt.Frame()
@@ -297,7 +297,7 @@ func TestUIShots(t *testing.T) {
 		}
 		tt.Close()
 	}
-	shot(t, "files-medium", a.filesPane, 1100, 420, "跟随 cd", "搜索文件")
+	shot(t, "files-medium", a.filesPane, 1100, 420, "跟随终端目录", "搜索文件")
 	// 目录打开失败提示条：浅底一行人话+关闭钮，列表不清空。
 	a.fileNotice.Set("没有权限打开 lost+found")
 	a.fileNoticeDetail.Set("permission denied")
@@ -375,8 +375,8 @@ func TestUIShots(t *testing.T) {
 	a.monData.Set(&fresh)
 	// 搜索展开态：行内中等宽搜索框，窄窗先缩搜索框仍一排。
 	a.fileSearch.Set(true)
-	shot(t, "files-search", a.filesPane, 1400, 420, "关闭搜索", "跟随 cd")
-	shot(t, "files-search-narrow", a.filesPane, 900, 420, "关闭搜索", "跟随 cd")
+	shot(t, "files-search", a.filesPane, 1400, 420, "关闭搜索", "跟随终端目录")
+	shot(t, "files-search-narrow", a.filesPane, 900, 420, "关闭搜索", "跟随终端目录")
 	a.fileSearch.Set(false)
 	// 查找条打开的样子。
 	a.findOpen.Set(true)
@@ -521,7 +521,7 @@ func TestUIShots(t *testing.T) {
 	shot(t, "keywin-empty", a.keyWindowView, 760, 480, "新建密钥", "还没有登记的密钥")
 	for page, want := range map[int][]string{
 		1: {"字号", "字体", "光标样式", "滚动回溯", "选中自动复制", "右键粘贴", "配色方案", "默认深灰", "配色跟随外观"},
-		2: {"连接超时", "Keepalive", "断线自动重连", "连接后关闭连接管理", "自动选中新标签"},
+		2: {"连接超时", "保活间隔", "断线自动重连", "连接后关闭连接管理", "自动选中新标签"},
 		3: {"刷新间隔", "进程表行数", "历史图点数"},
 		4: {"跟随终端 cd", "显示隐藏文件", "下载默认目录", "传输完成提示", "并行传输数"},
 		5: {"危险命令确认", "关闭窗口确认", "关闭标签确认"},
@@ -581,12 +581,20 @@ func TestUIShots(t *testing.T) {
 		if r, ok := tt.Find("50.0G / 100.0G"); !ok || r.W < 136 {
 			t.Errorf("窄窗大小列应完整显示，实测 ok=%v W=%v", ok, r.W)
 		}
+		if r, ok := tt.Find("backup.tar.gz"); !ok || r.W < 130 {
+			t.Errorf("窄窗文件名列应保底宽，实测 ok=%v W=%v", ok, r.W)
+		}
+		for _, hidden := range []string{"远程路径", "速度", "时间"} {
+			if _, ok := tt.Find(hidden); ok {
+				t.Errorf("窄窗应隐藏%s列", hidden)
+			}
+		}
 		saveTesterShot(t, "transfers-narrow", tt)
 		tt.Close()
 	}
-	// 页签角标：有记录显示总数。
+	// 页签角标：只计传输中+排队+失败（此组 2 条），已完成/已取消不计。
 	a.bottomTab.Set(bottomTransfers)
-	shot(t, "transfers-badge", a.bottomPane, 1100, 420, "传输", "4", "传输记录")
+	shot(t, "transfers-badge", a.bottomPane, 1100, 420, "传输", "2", "传输记录")
 	a.bottomTab.Set(bottomFiles)
 	a.transferList.Set(nil)
 	// 命令页两态：「全部」右侧保留分组标题，选单个分类不重复标题；
@@ -605,7 +613,7 @@ func TestUIShots(t *testing.T) {
 		return n
 	}
 	a.cmdSelGroup.Set("")
-	shot(t, "commands-all", a.commandsPane, 900, 420, "全部", "常用", "系统", "清屏", "内存")
+	shot(t, "commands-all", a.commandsPane, 900, 420, "全部", "常用", "系统", "清屏", "内存", "连接后可用，右键可编辑")
 	ttCmdAll := ui.NewTester(a.commandsPane, 900, 420)
 	ttCmdAll.Frame()
 	if countText(ttCmdAll, "常用") != 3 || countText(ttCmdAll, "共 4 条") != 0 {
@@ -744,7 +752,7 @@ func TestFilesToolbarOneRow(t *testing.T) {
 		tt := ui.NewTester(a.filesPane, w, 420)
 		tt.Frame()
 		back, ok1 := tt.Find("上一级")
-		follow, ok2 := tt.Find("跟随 cd")
+		follow, ok2 := tt.Find("跟随终端目录")
 		// 地址框是输入框、值不在文案里；用搜索框关闭钮位置验顺序：
 		// 关闭钮在搜索框右端，应在上一级图标左侧，且与其同行。
 		closeBtn, ok3 := tt.Find("关闭搜索")
@@ -1169,4 +1177,80 @@ func TestScrollbarOverflowOnly(t *testing.T) {
 	}
 	saveTesterShot(t, "scrollbar-files-fit", tt)
 	tt.Close()
+}
+
+// 传输角标只计需要关注的：传输中+排队+失败。
+func TestTransferBadgeCount(t *testing.T) {
+	records := []transfers.Record{
+		{Status: transfers.Running}, {Status: transfers.Queued},
+		{Status: transfers.Failed}, {Status: transfers.Done},
+		{Status: transfers.Cancelled},
+	}
+	if n := transferBadgeCount(records); n != 3 {
+		t.Errorf("角标应为 3，实得 %d", n)
+	}
+	if n := transferBadgeCount(nil); n != 0 {
+		t.Errorf("无记录角标应为 0，实得 %d", n)
+	}
+}
+
+// 传输表窄宽按远程路径→速度→时间顺序隐藏，保文件名 140。
+func TestTransferColsForWidth(t *testing.T) {
+	if c := transferColsForWidth(1100); !c.remote || !c.speed || !c.time {
+		t.Errorf("宽窗应全列，实得 %+v", c)
+	}
+	if c := transferColsForWidth(900); c.remote || !c.speed || !c.time {
+		t.Errorf("900 应只藏远程路径，实得 %+v", c)
+	}
+	if c := transferColsForWidth(800); c.remote || c.speed || !c.time {
+		t.Errorf("800 应藏远程路径与速度，实得 %+v", c)
+	}
+	if c := transferColsForWidth(700); c.remote || c.speed || c.time {
+		t.Errorf("700 应藏远程路径/速度/时间，实得 %+v", c)
+	}
+}
+
+// 占用条全按等级分色：<70 绿、70–90 橙、≥90 红。
+func TestBarColorGrades(t *testing.T) {
+	if barColor(41) != cBarCPU || barColor(69) != cBarCPU {
+		t.Error("70 以下应绿")
+	}
+	if barColor(70) != cBarMem || barColor(89) != cBarMem {
+		t.Error("70–90 应橙")
+	}
+	if barColor(90) != cBarAlert {
+		t.Error("90 以上应红")
+	}
+	if diskBarColor(41) != cBarCPU || diskBarColor(85) != cBarMem || diskBarColor(95) != cBarAlert {
+		t.Error("磁盘条应同等级阈值")
+	}
+}
+
+// 切走太久的上次采样过期，速率不算期间平均。
+func TestPrevStale(t *testing.T) {
+	if prevStale(2*time.Second, 2) {
+		t.Error("正常间隔不应过期")
+	}
+	if !prevStale(60*time.Second, 2) {
+		t.Error("切走一分钟应过期")
+	}
+	if prevStale(12*time.Second, 5) {
+		t.Error("5 秒间隔 12 秒内不应过期")
+	}
+}
+
+// 步进器输入解析：钳制到范围，非数字不接受。
+func TestParseStepper(t *testing.T) {
+	if v, ok := parseStepper("240", 30, 240); !ok || v != 240 {
+		t.Errorf("240 应接受，实得 %d %v", v, ok)
+	}
+	if v, ok := parseStepper("999", 30, 240); !ok || v != 240 {
+		t.Errorf("超上限应钳到 240，实得 %d %v", v, ok)
+	}
+	if v, ok := parseStepper("1", 30, 240); !ok || v != 30 {
+		t.Errorf("低于下限应钳到 30，实得 %d %v", v, ok)
+	}
+	if _, ok := parseStepper("abc", 30, 240); ok {
+		t.Error("非数字不应接受")
+	}
 }

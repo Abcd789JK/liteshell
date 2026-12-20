@@ -1,4 +1,4 @@
-// 密钥管理：登记私钥（只存路径，口令进系统钥匙串），连接表单里从这里选。
+// 密钥管理：登记私钥（只存路径，口令进系统凭据库），连接表单里从这里选。
 package main
 
 import (
@@ -49,7 +49,7 @@ func keyInfoText(e store.KeyEntry) string {
 	case err == nil:
 		text = info.Type + " · " + info.Fingerprint
 	case err == keyfile.ErrPassphraseNeeded:
-		text = "加密私钥（口令在钥匙串里）"
+		text = "加密私钥（口令在系统凭据库里）"
 	default:
 		text = "读不了：" + err.Error()
 	}
@@ -75,7 +75,7 @@ func (a *app) keyWindowView() {
 					a.keyDelOpen.Set(true)
 				})
 			ui.Spacer()
-			ui.Text("只登记路径，私钥内容不进配置；口令存系统钥匙串").
+			ui.Text("只登记路径，私钥内容不进配置；口令存系统凭据库").
 				Style(muted, s.FontSize(textCaption))
 		})
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
@@ -112,7 +112,7 @@ func (a *app) keyWindowView() {
 					used++
 				}
 			}
-			msg := "只删登记和钥匙串里的口令，不删私钥文件「" + e.Path + "」。"
+			msg := "只删登记和系统凭据库里的口令，不删私钥文件「" + e.Path + "」。"
 			if used > 0 {
 				msg += fmt.Sprintf("\n有 %d 条连接在用它，删后它们连不上，要重新选密钥。", used)
 			}
@@ -125,7 +125,14 @@ func (a *app) keyWindowView() {
 func (a *app) keyRows() {
 	a.keyVer.Get()
 	if len(a.cfg.Keys) == 0 {
-		emptyState(iconKey, "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。", nil)
+		emptyState(iconKey, "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。", func() {
+			ui.PrimaryButton("＋ 新建密钥").Style(btnPrimary).OnClick(func() {
+				a.fKeyName.Set("")
+				a.fKeyFile.Set("")
+				a.fKeyPass.Set("")
+				a.keyFormOpen.Set(true)
+			})
+		})
 		return
 	}
 	for i, e := range a.cfg.Keys {
@@ -198,10 +205,11 @@ func (a *app) keyFormDialog() {
 		})
 		field("口令", func() {
 			ui.TextInput(a.fKeyPass).Password(true).
-				Placeholder("私钥没口令就留空；有口令存系统钥匙串").Label("私钥口令").
+				Placeholder("私钥没口令就留空；有口令存系统凭据库").Label("私钥口令").
 				Style(inputStyle, s.Grow(1))
 		})
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.keyFormOpen.Set(false) })
 			ui.PrimaryButton("登记").Style(dlgBtnPrimary).OnClick(a.saveKeyForm)
 		})
@@ -230,25 +238,31 @@ func (a *app) saveKeyForm() {
 		return
 	}
 	entry := store.KeyEntry{ID: id, Name: name, Path: path}
+	snap := a.cfgSnapshot()
 	if err := a.cfg.AddKey(entry); err != nil {
 		a.alertsKey.error("登记不了", err.Error()+"。")
 		return
 	}
+	passDegraded := false
+	var passErr error
 	if pass != "" {
 		if err := credstore.SetKeyPassphrase(id, pass); err != nil {
-			a.cfg.DeleteKey(id)
-			a.alertsKey.errorRaw("钥匙串不可用", "口令没有保存，也不会改存到文件里。", err.Error())
-			return
+			// 凭据库不可用：登记照存，口令不存，连接时手输。
+			passDegraded, passErr = true, err
 		}
 	}
-	if !a.saveCfg() {
-		a.cfg.DeleteKey(id)
+	if !a.saveCfgOrRestore(snap) {
 		_ = credstore.DeleteKeyPassphrase(id)
 		return
 	}
 	a.keySel.Set(id)
 	a.fKeyPass.Set("")
 	a.keyFormOpen.Set(false)
+	if passDegraded {
+		a.alertsKey.errorRaw("口令没存进系统凭据库",
+			"密钥已登记。系统凭据库不可用（Linux 需要 gnome-keyring 或 kwallet 这类 Secret Service），口令没有保存、也不会写进文件；每次连接时会让你手输。",
+			passErr.Error())
+	}
 }
 
 // doDeleteKey 只删登记和口令条目，不动私钥文件。
@@ -258,14 +272,15 @@ func (a *app) doDeleteKey() {
 	if id == "" {
 		return
 	}
+	snap := a.cfgSnapshot()
 	if _, ok := a.cfg.DeleteKey(id); !ok {
 		return
 	}
-	if !a.saveCfg() {
+	if !a.saveCfgOrRestore(snap) {
 		return
 	}
 	if err := credstore.DeleteKeyPassphrase(id); err != nil {
-		a.alertsKey.errorRaw("钥匙串口令条目没删掉", errHuman, err.Error())
+		a.alertsKey.errorRaw("凭据库口令条目没删掉", errHuman, err.Error())
 	}
 	delete(keyInfoCache, id)
 	if a.keySel.Peek() == id {

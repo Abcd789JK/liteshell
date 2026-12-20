@@ -27,25 +27,25 @@ func menuIcon(icon *ui.SVG) *mygo.MenuIcon {
 }
 
 var (
-	miConnect = menuIcon(iconConnect)
-	miEdit    = menuIcon(iconRename)
-	miCopy    = menuIcon(iconCopy)
-	miTrash   = menuIcon(iconTrash)
-	miRestore = menuIcon(iconRestore)
-	miFolder  = menuIcon(iconFolder)
-	miPlus    = menuIcon(iconPlus)
-	miPaste   = menuIcon(iconPaste)
-	miPackage = menuIcon(iconPackage)
-	miLock    = menuIcon(iconLock)
-	miCode    = menuIcon(iconCode)
-	miOpen    = menuIcon(iconFolderOpen)
+	miConnect  = menuIcon(iconConnect)
+	miEdit     = menuIcon(iconRename)
+	miCopy     = menuIcon(iconCopy)
+	miTrash    = menuIcon(iconTrash)
+	miRestore  = menuIcon(iconRestore)
+	miFolder   = menuIcon(iconFolder)
+	miPlus     = menuIcon(iconPlus)
+	miPaste    = menuIcon(iconPaste)
+	miPackage  = menuIcon(iconPackage)
+	miLock     = menuIcon(iconLock)
+	miCode     = menuIcon(iconCode)
+	miOpen     = menuIcon(iconFolderOpen)
 	miDownload = menuIcon(iconDownload)
-	miUpload  = menuIcon(iconUpload)
-	miRefresh = menuIcon(iconRefresh)
-	miBack    = menuIcon(iconBack)
-	miForward = menuIcon(iconForward)
-	miNewFile = menuIcon(iconNewFile)
-	miNewDir  = menuIcon(iconNewDir)
+	miUpload   = menuIcon(iconUpload)
+	miRefresh  = menuIcon(iconRefresh)
+	miBack     = menuIcon(iconBack)
+	miForward  = menuIcon(iconForward)
+	miNewFile  = menuIcon(iconNewFile)
+	miNewDir   = menuIcon(iconNewDir)
 )
 
 // openConnWindow 打开（或聚焦）连接管理窗口，主线程调用。
@@ -203,7 +203,7 @@ func (a *app) connWindowView() {
 	alertDialog(a.purgeOpen, "彻底删除这个连接？",
 		func() string {
 			if c := a.cfg.Find(a.purgeID); c != nil {
-				return "「" + c.Name + "」和钥匙串里保存的密码会一起删掉，找不回来。"
+				return "「" + c.Name + "」和系统凭据库里保存的密码会一起删掉，找不回来。"
 			}
 			return ""
 		},
@@ -225,9 +225,11 @@ func (a *app) connWindowView() {
 		},
 		ui.AlertButton{Label: "取消"},
 		ui.AlertButton{Label: "删除", Destructive: true, OnClick: func() {
+			snap := a.cfgSnapshot()
 			a.cfg.DeleteGroup(a.folderDelName)
-			a.connSelGroup.Set("")
-			a.saveCfg()
+			if a.saveCfgOrRestore(snap) {
+				a.connSelGroup.Set("")
+			}
 		}})
 }
 
@@ -282,9 +284,14 @@ func (a *app) connRows() {
 	rows := a.cfg.Rows(a.connFilter(), a.connSortDesc.Get(), a.expandedGroups)
 	if len(rows) == 0 {
 		if strings.TrimSpace(a.connSearch.Peek()) != "" {
-			emptyState(iconSearch, "没有匹配的连接", "换个关键词试试。", nil)
+			emptyState(iconSearch, "没有匹配的连接", "换个关键词试试。", func() {
+				ui.Button("清除搜索").Style(btn).OnClick(func() { a.connSearch.Set("") })
+			})
 		} else {
-			emptyState(iconServer, "还没有连接", "点上方「新建连接」添加一台服务器。", nil)
+			emptyState(iconServer, "还没有连接", "添加一台服务器开始使用。", func() {
+				ui.PrimaryButton("＋ 新建连接").Style(btnPrimary).
+					OnClick(func() { a.openForm(nil, a.connSelGroup.Peek()) })
+			})
 		}
 		return
 	}
@@ -332,7 +339,7 @@ func (a *app) folderRow(row store.Row) {
 			}
 		}).
 		ContextMenu(func(m *ui.Menu) {
-				menuStyle(m)
+			menuStyle(m)
 			m.Item("新建连接").Icon(miPlus).OnClick(func() { a.openForm(nil, g) })
 			m.Item("重命名").Icon(miEdit).OnClick(func() { a.openFolderForm(g) })
 			m.Separator()
@@ -343,7 +350,7 @@ func (a *app) folderRow(row store.Row) {
 		}).
 		Children(func() {
 			ui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center),
-				s.Cursor(s.CursorPointer)).Focusable().TabStop(false).Role(ui.RoleButton).Label("展开收起 "+g).Expanded(expanded).
+				s.Cursor(s.CursorPointer)).Focusable().TabStop(false).Role(ui.RoleButton).Label("展开收起 " + g).Expanded(expanded).
 				OnClick(toggle).
 				Children(func() {
 					ui.Icon(iconSized(chev, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted))
@@ -392,7 +399,17 @@ func (a *app) connRow(c store.Connection, alt bool) {
 			ui.Row().Style(s.Width(24), s.Align(s.Center), s.Justify(s.End),
 				s.Gap(space3)).Children(func() {
 				// 已连接的绿点，只在连着时出现
-				ui.Box().Label(func() string { if connected { return "已连接" }; return "" }).Tooltip(func() string { if connected { return "已连接" }; return "" }).Style(s.Width(7), s.Height(7), s.Radius(4),
+				ui.Box().Label(func() string {
+					if connected {
+						return "已连接"
+					}
+					return ""
+				}).Tooltip(func() string {
+					if connected {
+						return "已连接"
+					}
+					return ""
+				}).Style(s.Width(7), s.Height(7), s.Radius(4),
 					s.Dynamic(func() s.Attr {
 						for _, t := range a.tabs.Get() {
 							if t.connID == c.ID && !t.exited.Get() {
@@ -467,6 +484,7 @@ func (a *app) folderDialog() {
 		ui.TextInput(a.fFolderName).Placeholder("文件夹名，比如 VPS").
 			OnSubmit(a.saveFolderForm).Label("文件夹名").Style(inputStyle, s.Width(s.Fill))
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.folderFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveFolderForm)
 		})
@@ -474,21 +492,23 @@ func (a *app) folderDialog() {
 }
 
 func (a *app) saveFolderForm() {
+	snap := a.cfgSnapshot()
 	name := strings.TrimSpace(a.fFolderName.Peek())
 	var err error
 	if a.folderEditOld == "" {
 		err = a.cfg.AddGroup(name)
 	} else {
 		err = a.cfg.RenameGroup(a.folderEditOld, name)
-		if err == nil && a.connSelGroup.Peek() == a.folderEditOld {
-			a.connSelGroup.Set(name)
-		}
 	}
 	if err != nil {
+		a.restoreCfg(snap)
 		a.alertsConn.error("文件夹没保存", err.Error()+"，改好再保存。")
 		return
 	}
-	if a.saveCfg() {
+	if a.saveCfgOrRestore(snap) {
+		if a.folderEditOld != "" && a.connSelGroup.Peek() == a.folderEditOld {
+			a.connSelGroup.Set(name)
+		}
 		a.folderFormOpen.Set(false)
 	}
 }
@@ -538,12 +558,12 @@ func (a *app) connPicker() {
 			// 没最近记录（空状态）就不出按钮，不留禁用噪声。
 			ui.Show(func() bool { return len(a.recentUndo.Get()) > 0 }, func() {
 				ui.Text("已清空").Style(muted, s.FontSize(textCaption))
-				ui.Button("撤销").Style(btnGhost).OnClick(a.undoClearRecent)
+				ui.Button("撤销").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.undoClearRecent)
 			})
 			ui.Show(func() bool {
 				return len(a.recent.Get()) > 0 && len(a.recentUndo.Get()) == 0
 			}, func() {
-				ui.Button("清空").Style(btnGhost).OnClick(a.clearRecent)
+				ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
 			})
 		})
 		ui.Dynamic(func() {
@@ -556,7 +576,7 @@ func (a *app) connPicker() {
 				}
 			}
 			if !has {
-				emptyState(iconServer, "还没有连接", "添加一台服务器开始使用，密码存系统钥匙串，不写文件。", func() {
+				emptyState(iconServer, "还没有连接", "添加一台服务器开始使用，密码存系统凭据库，不写文件。", func() {
 					ui.PrimaryButton("＋ 新建连接").Style(btnPrimary, s.Height(36), s.Padding(0, 20), s.FontSize(textEmphasis)).OnClick(func() { a.openConnWindow(); a.openForm(nil, "") })
 				})
 				return

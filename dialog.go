@@ -6,6 +6,7 @@ package main
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -28,15 +29,15 @@ type alertButton struct {
 }
 
 type alertReq struct {
-	kind     alertKind
-	title    string
-	body     string
-	detail   string
-	fp       string
-	oldFP    string
-	buttons  []alertButton
-	result   chan int // nil 为非阻塞（错误提示）
-	done     bool
+	kind    alertKind
+	title   string
+	body    string
+	detail  string
+	fp      string
+	oldFP   string
+	buttons []alertButton
+	result  chan int // nil 为非阻塞（错误提示）
+	done    bool
 }
 
 type alertCenter struct {
@@ -185,8 +186,7 @@ func (c *alertCenter) mount() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(space4)).Children(func() {
 						ui.Text("原始错误").Style(s.FontSize(textCaption), s.TextColor(cMuted))
 						ui.Spacer()
-						ui.Button("复制").Style(btnGhost, s.Height(24), s.FontSize(textCaption)).
-							OnClick(func() { mygo.Clipboard.WriteText(req.detail) })
+						copyBtn(req.detail)
 					})
 					ui.Text(req.detail).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted),
 						s.Background(cMaterial), s.Radius(radiusControl), s.Padding(10, 12))
@@ -195,14 +195,15 @@ func (c *alertCenter) mount() {
 				ui.Text(req.detail).Style(smallText, s.FontSize(textBody))
 			}
 		}
-		ui.Row().Style(s.Gap(space5), s.Padding(space2, 0, 0, 0)).Children(func() {
+		ui.Row().Style(s.Gap(space4), s.Padding(space2, 0, 0, 0)).Children(func() {
+			ui.Spacer()
 			for i, b := range req.buttons {
 				i, b := i, b
 				style := dlgBtn
-				if b.primary {
-					style = dlgBtnPrimary
-				} else if b.danger {
+				if b.danger {
 					style = dlgBtnDanger
+				} else if b.primary && len(req.buttons) > 1 {
+					style = dlgBtnPrimary
 				}
 				// 初始焦点给第一个按钮（取消/知道了），不落在「复制」上。
 				btnEl := ui.Button(b.label).Style(style).OnClick(func() { c.finish(i) })
@@ -220,12 +221,37 @@ func fpBox(label, fp string) {
 		ui.Row().Style(s.Align(s.Center), s.Gap(space4)).Children(func() {
 			ui.Text(label).Style(s.FontSize(textCaption), s.TextColor(cMuted))
 			ui.Spacer()
-			ui.Button("复制").Style(btnGhost, s.Height(24), s.FontSize(textCaption)).
-				OnClick(func() { mygo.Clipboard.WriteText(fp) })
+			copyBtn(fp)
 		})
 		ui.Text(fp).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
 			s.Background(cMaterial), s.Radius(radiusControl), s.Padding(10, 12))
 	})
+}
+
+// copyBtn 小描边复制按钮，点击后短暂变「已复制」。
+func copyBtn(text string) {
+	copied := ui.NewSignal(false)
+	ui.Row().Style(btn, s.Direction(s.Horizontal), s.Height(26), s.Padding(0, space4),
+		s.Gap(space2), s.Align(s.Center), s.Cursor(s.CursorPointer)).
+		Focusable().Role(ui.RoleButton).Label("复制").
+		OnClick(func() {
+			mygo.Clipboard.WriteText(text)
+			copied.Set(true)
+			time.AfterFunc(1500*time.Millisecond, func() {
+				mygo.RunOnMain(func() { copied.Set(false) })
+			})
+		}).
+		Children(func() {
+			ui.Dynamic(func() {
+				if copied.Get() {
+					ui.Icon(iconSized(iconCheck, 13)).Style(s.FontSize(textCaption), s.TextColor(cGreen))
+					ui.Text("已复制").Style(s.FontSize(textCaption), s.TextColor(cGreen))
+				} else {
+					ui.Icon(iconSized(iconCopy, 13)).Style(s.FontSize(textCaption), s.TextColor(cMuted))
+					ui.Text("复制").Style(s.FontSize(textCaption), s.TextColor(cText))
+				}
+			})
+		})
 }
 
 // alertDialog 自定义确认框（替代 ui.AlertDialog），信号驱动、按钮回调。
@@ -236,13 +262,14 @@ func alertDialog(open *ui.Signal[bool], title string, msg func() string, buttons
 		if m := msg(); m != "" {
 			ui.Text(m).Style(bodyText)
 		}
-		ui.Row().Style(s.Gap(space5), s.Padding(space2, 0, 0, 0)).Children(func() {
+		ui.Row().Style(s.Gap(space4), s.Padding(space2, 0, 0, 0)).Children(func() {
+			ui.Spacer()
 			for i, b := range buttons {
 				b := b
 				style := dlgBtn
 				if b.Destructive {
 					style = dlgBtnDanger
-				} else if i == len(buttons)-1 {
+				} else if i == len(buttons)-1 && len(buttons) > 1 {
 					style = dlgBtnPrimary
 				}
 				btnEl := ui.Button(b.Label).Style(style)

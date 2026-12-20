@@ -175,6 +175,7 @@ func (a *app) cmdDialogs() {
 			ui.Switch(a.fCmdConfirm, "危险命令，发送前先确认")
 		})
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.cmdFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveCmdForm)
 		})
@@ -192,6 +193,7 @@ func (a *app) cmdDialogs() {
 				OnSubmit(a.saveGroupForm).Label("分类名").Style(inputStyle, s.Grow(1))
 		})
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.groupFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveGroupForm)
 		})

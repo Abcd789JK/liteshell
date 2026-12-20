@@ -1,4 +1,4 @@
-// Package store 存连接配置，JSON 落程序目录（便携版），绝不存密码。
+// Package store 存连接配置，JSON 落配置目录（见 Dir），绝不存密码。
 package store
 
 import (
@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -39,7 +40,7 @@ type ForwardRule struct {
 	TargetPort int    `json:"targetPort,omitempty"`
 }
 
-// Connection 是一条保存的连接，密码在系统钥匙串里按 ID 存。
+// Connection 是一条保存的连接，密码在系统凭据库里按 ID 存。
 type Connection struct {
 	ID       string           `json:"id"`
 	Name     string           `json:"name"`
@@ -57,7 +58,7 @@ type Connection struct {
 	extra    configfile.Extra // 未知字段原文，写回时带上
 }
 
-// KeyEntry 是密钥管理里登记的一把私钥：只登记路径，口令进系统钥匙串，
+// KeyEntry 是密钥管理里登记的一把私钥：只登记路径，口令进系统凭据库，
 // 私钥内容绝不进配置文件。
 type KeyEntry struct {
 	ID    string `json:"id"`
@@ -115,7 +116,8 @@ func (c Config) MarshalJSON() ([]byte, error) {
 
 // Dir 是配置目录：优先程序所在目录（便携版，配置跟 exe 走）；
 // 程序目录不可写（如装在 Program Files）才退回用户配置目录。
-// 便携目录还没有配置、旧位置有的话，自动把旧配置拷过来。
+// macOS 在 .app 包内运行时例外：配置进用户配置目录，免得替换
+// 新版 .app 时把包内配置一起丢掉。旧位置有配置会自动拷过来。
 func Dir() (string, error) {
 	dirOnce.Do(func() { dirCache, dirErr = resolveDir() })
 	return dirCache, dirErr
@@ -133,17 +135,61 @@ func resolveDir() (string, error) {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
-		exeDir := filepath.Dir(exe)
-		if writable(exeDir) {
-			migrate(filepath.Join(userDir(), "LiteShell"), exeDir)
-			return exeDir, nil
-		}
 	}
 	base := userDir()
-	if base == "" {
+	exeWritable := exe != "" && !inAppBundle(runtime.GOOS, exe) && writable(filepath.Dir(exe))
+	dir, from := configDirFor(runtime.GOOS, exe, base, exeWritable)
+	if dir == "" {
 		return "", errors.New("找不到配置目录")
 	}
-	return filepath.Join(base, "LiteShell"), nil
+	migrate(from, dir)
+	return dir, nil
+}
+
+// inAppBundle 判断 exe 是否在 macOS .app 包内（Contents/MacOS 下）。
+func inAppBundle(goos, exe string) bool {
+	if goos != "darwin" {
+		return false
+	}
+	dir := filepath.Dir(exe)
+	return filepath.Base(dir) == "MacOS" &&
+		filepath.Base(filepath.Dir(dir)) == "Contents" &&
+		strings.HasSuffix(filepath.Dir(filepath.Dir(dir)), ".app")
+}
+
+// configDirFor 定配置目录和要迁移的旧目录，纯函数方便测。
+func configDirFor(goos, exe, userConfigDir string, exeWritable bool) (dir, migrateFrom string) {
+	user := ""
+	if userConfigDir != "" {
+		user = filepath.Join(userConfigDir, "LiteShell")
+	}
+	if exe == "" {
+		return user, ""
+	}
+	exeDir := filepath.Dir(exe)
+	if inAppBundle(goos, exe) {
+		return user, exeDir // 包内旧配置迁到用户配置目录
+	}
+	if exeWritable {
+		return exeDir, user
+	}
+	return user, ""
+}
+
+// Clone 深拷贝一份配置：保存失败回滚、后台拨号查跳板都用快照，
+// 不和主线程正在改的切片共享底层数组。
+func (c *Config) Clone() *Config {
+	if c == nil {
+		return &Config{}
+	}
+	out := *c
+	out.Connections = append([]Connection(nil), c.Connections...)
+	for i := range out.Connections {
+		out.Connections[i].Forwards = append([]ForwardRule(nil), c.Connections[i].Forwards...)
+	}
+	out.Groups = append([]string(nil), c.Groups...)
+	out.Keys = append([]KeyEntry(nil), c.Keys...)
+	return &out
 }
 
 func userDir() string {
@@ -170,7 +216,7 @@ func migrate(oldDir, newDir string) {
 	if oldDir == "" || oldDir == newDir {
 		return
 	}
-	for _, name := range []string{"config.json", "known_hosts.json", "commands.json", "settings.json"} {
+	for _, name := range []string{"config.json", "known_hosts.json", "commands.json", "settings.json", "history.json"} {
 		dst := filepath.Join(newDir, name)
 		if _, err := os.Stat(dst); err == nil {
 			continue

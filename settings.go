@@ -4,7 +4,9 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/settings"
 	"github.com/Abcd789JK/liteshell/internal/termscheme"
@@ -211,6 +213,38 @@ func bind[T comparable](sig *ui.Signal[T], get func() T, set func(T)) {
 	})
 }
 
+// 文本设置防抖落盘：逐键输入不每次写盘，停 500ms 或失焦/回车才存。
+var textSaveGen = map[string]int{}
+var textSavePending = map[string]func(){}
+
+func bindTextDebounced(key string, sig *ui.Signal[string], get func() string, set func(string)) {
+	ui.Effect(func() {
+		v := sig.Get()
+		if v == get() {
+			return
+		}
+		textSaveGen[key]++
+		gen := textSaveGen[key]
+		textSavePending[key] = func() { set(v) }
+		time.AfterFunc(500*time.Millisecond, func() {
+			mygo.RunOnMain(func() {
+				if textSaveGen[key] == gen {
+					flushTextSetting(key)
+				}
+			})
+		})
+	})
+}
+
+// flushTextSetting 立即落盘某文本设置的待存值。
+func flushTextSetting(key string) {
+	if fn := textSavePending[key]; fn != nil {
+		delete(textSavePending, key)
+		textSaveGen[key]++
+		fn()
+	}
+}
+
 func (a *app) settingsWindowView() {
 	installThemes()
 	cur := func() settings.Settings { return a.getSettings() }
@@ -221,7 +255,7 @@ func (a *app) settingsWindowView() {
 			st.Theme = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark}[i]
 		})
 	})
-	bind(a.setFontFamily, func() string { return cur().TerminalFontFamily },
+	bindTextDebounced("fontFamily", a.setFontFamily, func() string { return cur().TerminalFontFamily },
 		func(v string) {
 			a.updateSettings(func(st *settings.Settings) { st.TerminalFontFamily = strings.TrimSpace(v) })
 		})
@@ -255,6 +289,7 @@ func (a *app) settingsWindowView() {
 		return 2
 	}, func(i int) {
 		a.updateSettings(func(st *settings.Settings) { st.MonitorIntervalSec = monitorIntervals[i] })
+		a.wakeMonitor() // 关闭改回开启时唤醒等待中的监控循环
 	})
 	bind(a.setProcRows, func() int { return cur().MonitorProcRows },
 		func(v int) { a.updateSettings(func(st *settings.Settings) { st.MonitorProcRows = v }) })
@@ -264,7 +299,7 @@ func (a *app) settingsWindowView() {
 		func(v bool) { a.updateSettings(func(st *settings.Settings) { st.FollowCd = v }) })
 	bind(a.setShowHidden, func() bool { return cur().ShowHiddenFiles },
 		func(v bool) { a.updateSettings(func(st *settings.Settings) { st.ShowHiddenFiles = v }) })
-	bind(a.setDownloadDir, func() string { return cur().DownloadDir },
+	bindTextDebounced("downloadDir", a.setDownloadDir, func() string { return cur().DownloadDir },
 		func(v string) {
 			a.updateSettings(func(st *settings.Settings) { st.DownloadDir = strings.TrimSpace(v) })
 		})
@@ -303,6 +338,13 @@ func (a *app) settingsWindowView() {
 				})).Focusable().Role(ui.RoleButton).Label(name).
 					OnClick(func() { a.setPage.Set(i) }).
 					Children(func() {
+						ui.Box().Style(s.Width(2), s.Height(16), s.Radius(1), s.NoShrink(true),
+							s.Dynamic(func() s.Attr {
+								if a.setPage.Get() == i {
+									return s.Background(cAccent)
+								}
+								return s.Background(s.Transparent)
+							}))
 						ui.Icon(iconSized(setPageIcons[i], 15)).Style(s.FontSize(textTitle), s.NoShrink(true),
 							s.Dynamic(func() s.Attr {
 								if a.setPage.Get() == i {
@@ -350,19 +392,21 @@ func (a *app) settingsWindowView() {
 func setRow(label, hint string, build func()) {
 	ui.Column().Style(s.Gap(space2)).Children(func() {
 		ui.Row().Style(s.Gap(space5), s.Align(s.Center)).Children(func() {
-			ui.Text(label).Style(s.Width(120), s.FontSize(textBody), s.TextColor(cText),
-				s.MaxLines(1), s.NoShrink(true))
-			build()
+			ui.Text(label).Style(s.Width(132), s.FontSize(textBody), s.TextColor(cText),
+				s.MaxLines(1), s.NoShrink(true), s.Ellipsis("…")).TooltipTruncated()
+			if build != nil {
+				build()
+			}
 		})
 		if hint != "" {
-			ui.Text(hint).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.Padding(0, 0, 0, 132))
+			ui.Text(hint).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.Padding(0, 0, 0, 144))
 		}
 	})
 }
 
 func (a *app) setPageAppearance() {
 	ui.Text("外观").Style(dlgTitle)
-	setRow("主题", "跟随系统时随 Windows 浅色/深色自动切换。", func() {
+	setRow("主题", "跟随系统时随系统浅色/深色自动切换。", func() {
 		segmented(a.setTheme, "主题", "跟随系统", "浅色", "深色")
 	})
 	setRow("默认布局", "按当前窗口大小把监控列、底部面板、目录树恢复为默认比例，不改变窗口大小。", func() {
@@ -426,7 +470,9 @@ func (a *app) setPageTerminal() {
 		ui.Button("＋").Style(btn).Label("增大字号").OnClick(func() { a.stepFont(1) })
 	})
 	setRow("字体", "留空用系统等宽字体；填字体名如 Consolas、Cascadia Mono。", func() {
-		ui.TextInput(a.setFontFamily).Placeholder("系统等宽字体").Label("终端字体").
+		ui.TextInput(a.setFontFamily).Placeholder("系统等宽字体").
+			OnSubmit(func() { flushTextSetting("fontFamily") }).
+			Label("终端字体").OnFocusLeave(func() { flushTextSetting("fontFamily") }).
 			Style(inputStyle, s.Width(240))
 	})
 	setRow("光标样式", "对新开的标签生效。", func() {
@@ -449,11 +495,11 @@ func (a *app) setPageTerminal() {
 	setRow("配色跟随外观", "浅色外观自动换浅色配色（Solarized 浅深互换），关掉一直用上面所选。", func() {
 		ui.Switch(a.setSchemeFollow, "随外观浅/深切换")
 	})
-	setRow("焦点切换", "F6 在终端、命令框、底栏、工具栏之间轮换焦点，Shift+F6 反向。", func() {})
+	setRow("焦点切换", "F6 在终端、命令框、底栏、工具栏之间轮换焦点，Shift+F6 反向。", nil)
 	// 配色预览：底色块 + 示例字 + 16 色点。
 	ui.DynamicOn(a.setScheme.Get, func(id string) {
 		sc := termscheme.Lookup(id)
-		ui.Row().Style(s.Margin(0, 0, 0, 132), s.Padding(10, 12), s.Gap(space5),
+		ui.Row().Style(s.Margin(0, 0, 0, 144), s.Padding(10, 12), s.Gap(space5),
 			s.Align(s.Center), s.Radius(radiusControl), s.Background(s.Hex(sc.Background)),
 			s.BorderWidth(1), s.BorderColor(cBorder)).Children(func() {
 			ui.Text("root@server-1:~# ls").Style(mono, s.FontSize(textBody),
@@ -473,8 +519,8 @@ func (a *app) setPageConnection() {
 	setRow("连接超时", "连不上时等多久放弃。", func() {
 		a.stepper("连接超时", a.setTimeout, 3, 120, 1, "秒")
 	})
-	setRow("Keepalive", "每隔多久给服务器发一次保活，0 为关。", func() {
-		a.stepper("Keepalive", a.setKeepalive, 0, 600, 5, "秒")
+	setRow("保活间隔", "每隔多久给服务器发一次保活，0 为关。", func() {
+		a.stepper("保活间隔", a.setKeepalive, 0, 600, 5, "秒")
 	})
 	setRow("断线自动重连", "连接断开后等 3 秒自动重连，最多试 5 次；手动关标签不重连。", func() {
 		ui.Switch(a.setAutoRecon, "自动重连")
@@ -509,7 +555,9 @@ func (a *app) setPageFiles() {
 		ui.Switch(a.setShowHidden, "显示以 . 开头的文件和目录")
 	})
 	setRow("下载默认目录", "填了就直接下到这里，不再每次弹窗选；留空每次选。", func() {
-		ui.TextInput(a.setDownloadDir).Placeholder("每次弹窗选").Label("下载默认目录").
+		ui.TextInput(a.setDownloadDir).Placeholder("每次弹窗选").
+			OnSubmit(func() { flushTextSetting("downloadDir") }).
+			Label("下载默认目录").OnFocusLeave(func() { flushTextSetting("downloadDir") }).
 			Style(inputStyle, s.Width(260))
 		ui.Button("浏览").Style(btn).OnClick(func() {
 			go func() {
@@ -561,17 +609,48 @@ func (a *app) setPageAbout() {
 	})
 }
 
-// stepper 数字步进：− 值 ＋ 单位。
+// parseStepper 解析步进器输入并钳制到范围。
+func parseStepper(text string, lo, hi int) (int, bool) {
+	v, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil {
+		return 0, false
+	}
+	return min(max(v, lo), hi), true
+}
+
+// stepper 数字步进：− 输入框 ＋ 单位，可直接输入，Shift+点击步长 ×10。
 func (a *app) stepper(name string, sig *ui.Signal[int], lo, hi, step int, unit string) {
-	ui.Button("−").Style(btn).Label("减小" + name).OnClick(func() {
-		sig.Set(max(sig.Peek()-step, lo))
+	text := ui.NewSignal(strconv.Itoa(sig.Peek()))
+	editing := false
+	ui.Effect(func() {
+		if v := sig.Get(); !editing {
+			text.Set(strconv.Itoa(v))
+		}
 	})
-	ui.Text(func() string { return fmt.Sprintf("%d", sig.Get()) }).
-		Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(52), s.TextAlign(s.Center)).
-		Label(name).Description(func() string { return fmt.Sprintf("%d %s", sig.Get(), unit) })
-	ui.Button("＋").Style(btn).Label("增大" + name).OnClick(func() {
-		sig.Set(min(sig.Peek()+step, hi))
-	})
+	commit := func() {
+		if v, ok := parseStepper(text.Peek(), lo, hi); ok {
+			sig.Set(v)
+		}
+		text.Set(strconv.Itoa(sig.Peek()))
+	}
+	stepBy := func(dir int) {
+		n := step
+		if ui.Current().Modifiers()&ui.Shift != 0 {
+			n *= 10
+		}
+		sig.Set(min(max(sig.Peek()+dir*n, lo), hi))
+	}
+	ui.Button("−").Style(btn).Label("减小" + name).OnClick(func() { stepBy(-1) })
+	ui.TextInput(text).OnSubmit(commit).
+		Label(name).Tooltip("可直接输入，Shift+点击步长 ×10").
+		OnFocus(func(in bool) {
+			editing = in
+			if !in {
+				commit()
+			}
+		}).
+		Style(inputStyle, mono, s.Width(64), s.TextAlign(s.Center))
+	ui.Button("＋").Style(btn).Label("增大" + name).OnClick(func() { stepBy(1) })
 	ui.Text(unit).Style(s.FontSize(textBody), s.TextColor(cMuted))
 }
 

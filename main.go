@@ -19,6 +19,7 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/credstore"
 	"github.com/Abcd789JK/liteshell/internal/dirtree"
 	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/Abcd789JK/liteshell/internal/keyfile"
 	"github.com/Abcd789JK/liteshell/internal/knownhosts"
 	"github.com/Abcd789JK/liteshell/internal/monitor"
 	"github.com/Abcd789JK/liteshell/internal/settings"
@@ -184,7 +185,7 @@ type app struct {
 	transferUndo      *ui.Signal[[]transfers.Record] // 刚清空的已完成传输，可撤销
 	transferJobsMu    sync.Mutex
 	transferJobs      map[int64]*transferJob // 取消/重试入口，按记录 id
-	treeLoading       map[string]bool                // 目录树在飞的层，主线程访问
+	treeLoading       map[string]bool        // 目录树在飞的层，主线程访问
 
 	// 连接表单
 	formOpen          *ui.Signal[bool]
@@ -207,6 +208,14 @@ type app struct {
 	formJumpOptions   *ui.Signal[[]string]
 	fwdRows           []fwdRow // 转发规则编辑行
 	fwdVer            *ui.Signal[int]
+	formErr           *ui.Signal[string]    // 表单校验错误，内联红字显示
+	formEls           map[string]ui.Element // 表单字段元素，校验失败聚焦出错字段
+	pwPromptOpen      *ui.Signal[bool]      // 连接时手输密码弹窗（没存密码/凭据库不可用）
+	pwPromptText      *ui.Signal[string]    // 手输的密码
+	pwPromptTitle     string                // 弹窗标题，主线程写
+	pwPromptBody      string                // 弹窗说明，主线程写
+	pwPromptResult    chan string           // 手输结果，空为取消
+	pwPromptMu        sync.Mutex            // 同时只弹一个手输框
 
 	deleteOpen *ui.Signal[bool]
 	deleteID   string
@@ -286,7 +295,9 @@ type app struct {
 	bottomTabEl   ui.Element // 底栏文件页签，F6 轮换焦点用
 	filePaneEl    ui.Element // 文件面板，量宽算文件名列封顶
 	toolbarEl     ui.Element // 工具栏连接管理按钮，F6 轮换焦点用
-	focusZone     int        // F6 当前区：0 终端 1 命令框 2 底栏 3 工具栏
+	fileAddrEl    ui.Element // 文件工具栏地址框，F6 轮换焦点用
+	monitorEl     ui.Element // 监控列详情按钮，F6 轮换焦点用
+	focusZone     int        // F6 当前区：0 终端 1 命令框 2 底栏 3 文件工具栏 4 监控列 5 工具栏
 
 	// 终端查找条（Ctrl+F）
 	findOpen      *ui.Signal[bool]
@@ -397,6 +408,10 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		fKeySel: ui.NewSignal(""), formKeyOptions: ui.NewSignalFunc[[]string](nil, nil),
 		fJumpSel: ui.NewSignal(""), formJumpOptions: ui.NewSignalFunc[[]string](nil, nil),
 		fwdVer:        ui.NewSignal(0),
+		formErr:       ui.NewSignal(""),
+		formEls:       map[string]ui.Element{},
+		pwPromptOpen:  ui.NewSignal(false),
+		pwPromptText:  ui.NewSignal(""),
 		deleteOpen:    ui.NewSignal(false),
 		extWatchers:   map[string]*extWatcher{},
 		cmdGroupsSig:  ui.NewSignalFunc[[]commands.Group](nil, nil),
@@ -510,6 +525,7 @@ func (a *app) view() {
 	a.rmDialog()
 	a.chmodDialog()
 	a.sysInfoDialog()
+	a.passwordPromptDialog()
 	a.alertsMain.mount()
 	alertDialog(a.confirmOpen, "发送这条命令？", func() string { return "这条带 ⚠️，多半是删除类操作，确认再发。" },
 		ui.AlertButton{Label: "取消"},
@@ -565,37 +581,107 @@ func (a *app) clampLayoutFor(w int) {
 	a.treeW.Set(tree)
 }
 
-// cycleFocus F6 在终端→命令框→底栏→工具栏间轮换焦点，不动 shell 的 Tab。
+// cycleFocus F6 在终端→命令框→底栏→文件工具栏→监控列→工具栏间
+// 轮换焦点，不动 shell 的 Tab。
 func (a *app) cycleFocus(dir int) {
-	a.focusZone = (a.focusZone + dir + 4) % 4
+	a.focusZone = (a.focusZone + dir + 6) % 6
 	switch a.focusZone {
 	case 1:
 		a.cmdInputEl.Focus()
 	case 2:
 		a.bottomTabEl.Focus()
 	case 3:
+		if a.bottomHidden.Peek() {
+			a.toggleBottom()
+		}
+		a.bottomTab.Set(bottomFiles)
+		a.fileAddrEl.Focus()
+	case 4:
+		a.monitorEl.Focus()
+	case 5:
 		a.toolbarEl.Focus()
 	default:
 		a.termEl.Focus()
 	}
 }
 
+// promptPassword 连接时手输密码（没存密码或系统凭据库不可用），
+// 后台 goroutine 调用，阻塞等用户输入；取消返回空。
+func (a *app) promptPassword(title, body string) string {
+	a.pwPromptMu.Lock()
+	defer a.pwPromptMu.Unlock()
+	result := make(chan string, 1)
+	mygo.RunOnMain(func() {
+		a.pwPromptTitle, a.pwPromptBody = title, body
+		a.pwPromptText.Set("")
+		a.pwPromptResult = result
+		focusWindow(a.win)
+		a.pwPromptOpen.Set(true)
+	})
+	return <-result
+}
+
+// passwordPromptDialog 手输密码弹窗，只在主窗口挂一份。
+func (a *app) passwordPromptDialog() {
+	finish := func(pw string) {
+		ch := a.pwPromptResult
+		a.pwPromptResult = nil
+		a.pwPromptOpen.Set(false)
+		a.pwPromptText.Set("")
+		if ch != nil {
+			ch <- pw
+		}
+	}
+	// Esc/点外关掉弹窗算取消，别让等密码的 goroutine 挂住。
+	ui.Effect(func() {
+		if !a.pwPromptOpen.Get() && a.pwPromptResult != nil {
+			finish("")
+		}
+	})
+	ui.Dialog(a.pwPromptOpen, func(panel ui.Element) {
+		panel.Style(dlgPanel, s.Width(dlgM))
+		ui.Text(a.pwPromptTitle).Style(dlgTitle)
+		ui.Text(a.pwPromptBody).Style(bodyText)
+		ui.TextInput(a.pwPromptText).Password(true).Placeholder("输入密码，不保存").
+			OnSubmit(func() { finish(a.pwPromptText.Peek()) }).Label("密码").
+			Style(inputStyle, s.Width(s.Fill)).AutoFocus()
+		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { finish("") })
+			ui.PrimaryButton("连接").Style(dlgBtnPrimary).
+				OnClick(func() { finish(a.pwPromptText.Peek()) })
+		})
+	})
+}
+
 // pollShellDir 查终端 shell 的当前目录（不改服务器配置，靠 /proc 找兄弟进程），
 // 目录变了才让 SFTP 面板跟随，手动导航不会被立刻拽回去。
 func (a *app) pollShellDir(t *tab) {
-	out, err := t.sess.Run(shellcwd.Command)
+	// 后台只跑 exec，标签字段一律回主线程读写，免得和界面竞态。
+	var sess *sshconn.Session
+	var shellPID int
+	mygo.RunOnMain(func() { sess, shellPID = t.sess, t.shellPID })
+	if sess == nil {
+		return
+	}
+	out, err := sess.Run(shellcwd.Command)
 	if err != nil {
 		return
 	}
-	dir, pid, ok := shellcwd.Pick(shellcwd.Parse(out), t.shellPID)
-	if !ok || dir == t.shellDir {
+	dir, pid, ok := shellcwd.Pick(shellcwd.Parse(out), shellPID)
+	if !ok {
 		return
 	}
-	t.shellDir, t.shellPID = dir, pid
-	t.termDir = dir
-	if dir != t.fileDir {
-		a.loadDirMode(t, dir, navFresh)
-	}
+	mygo.RunOnMain(func() {
+		if t.sess != sess || dir == t.shellDir {
+			return // 期间重连换了会话，这次结果作废
+		}
+		t.shellDir, t.shellPID = dir, pid
+		t.termDir = dir
+		if dir != t.fileDir {
+			a.loadDirMode(t, dir, navFresh)
+		}
+	})
 }
 
 // clickConn 单击选中，400ms 内第二次点击算双击直接连接（已删除的不连）。
@@ -644,12 +730,62 @@ func (a *app) refreshConns() {
 
 // saveCfg 落盘并刷新界面，失败弹窗返回 false。
 func (a *app) saveCfg() bool {
-	if err := a.cfg.Save(a.cfgPath); err != nil {
+	if err := a.saveCfgErr(); err != nil {
 		errorDialogRaw("保存配置失败", errHuman, err.Error())
 		return false
 	}
-	a.refreshConns()
 	return true
+}
+
+// saveCfgErr 落盘并刷新界面，失败只返回错误，弹窗由调用方决定。
+func (a *app) saveCfgErr() error {
+	if err := a.cfg.Save(a.cfgPath); err != nil {
+		return err
+	}
+	a.refreshConns()
+	return nil
+}
+
+// cfgSnapshot 改配置前留一份深拷贝，保存失败时恢复内存状态。
+func (a *app) cfgSnapshot() *store.Config { return a.cfg.Clone() }
+
+// restoreCfg 把内存配置恢复成快照并刷新界面。
+func (a *app) restoreCfg(snap *store.Config) {
+	a.cfg = snap
+	a.refreshConns()
+}
+
+// saveCfgOrRestore 保存配置，失败恢复快照并弹窗，返回是否成功。
+func (a *app) saveCfgOrRestore(snap *store.Config) bool {
+	if err := a.saveCfgErr(); err != nil {
+		a.restoreCfg(snap)
+		errorDialogRaw("保存配置失败", errHuman, err.Error())
+		return false
+	}
+	return true
+}
+
+// credTxn 写系统凭据库前记下旧值，配置保存失败时恢复，
+// 免得新密码配上旧主机被发出去。
+type credTxn struct {
+	id      string
+	old     string
+	existed bool
+}
+
+// beginCredTxn 记下连接当前保存的密码（没有就是新建）。
+func beginCredTxn(id string) credTxn {
+	old, err := credstore.Get(id)
+	return credTxn{id: id, old: old, existed: err == nil}
+}
+
+// rollback 恢复旧密码；原本没有就删掉刚写的条目。
+func (t credTxn) rollback() {
+	if t.existed {
+		_ = credstore.Set(t.id, t.old)
+	} else {
+		_ = credstore.Delete(t.id)
+	}
 }
 
 func (a *app) selectedConn() *store.Connection {
@@ -717,7 +853,8 @@ func (a *app) termPane() {
 				ui.For(a.tabs, func(t *tab) string { return t.id }, func(t *tab) {
 					ui.Row().Ref(&t.chip).Group().Style(s.Dynamic(func() s.Attr {
 						if a.activeTab.Get() == t.id {
-							return tabChipOn
+							// 激活标签不只靠颜色：强调色边框 + 底部加粗。
+							return s.Of(tabChipOn, s.BorderWidth(1, 1, 2, 1), s.BorderColor(cAccent))
 						}
 						return tabChip
 					}), s.NoShrink(true)).Focusable().Role(ui.RoleTab).Checked(a.activeTab.Get() == t.id).
@@ -1025,10 +1162,11 @@ func (a *app) connectN(c store.Connection, reconnects int) {
 		return
 	}
 	a.connecting.Set(append(append([]string(nil), a.connecting.Peek()...), c.Name))
+	snap := a.cfg.Clone() // 主线程深拷贝，后台查跳板/密钥不碰正在改的配置
 	go func() {
 		defer recoverPanic("连接")
 		defer mygo.RunOnMain(func() { a.doneConnecting(c.Name) })
-		dial, err := a.resolveDial(c)
+		dial, err := a.resolveDialFrom(snap, c, true)
 		if err != nil {
 			var de *dialError
 			if errors.As(err, &de) {
@@ -1052,19 +1190,20 @@ type dialError struct{ title, body, raw string }
 
 func (e *dialError) Error() string { return e.title + "：" + e.body }
 
-// resolveDial 组装拨号参数：目标凭据现取，带跳板时跳板凭据按其连接现取，
-// 不复制不落盘。后台 goroutine 调用（钥匙串读取可能慢）。
-func (a *app) resolveDial(c store.Connection) (sshconn.Config, error) {
-	dial, err := a.resolveOne(c)
+// resolveDialFrom 按配置快照组装拨号参数：目标凭据现取，带跳板时
+// 跳板凭据按其连接现取，不复制不落盘。后台 goroutine 调用。
+// allowPrompt 为真时没存密码/凭据库不可用就弹框手输（手动连接）。
+func (a *app) resolveDialFrom(snap *store.Config, c store.Connection, allowPrompt bool) (sshconn.Config, error) {
+	dial, err := a.resolveOne(snap, c, allowPrompt)
 	if err != nil {
 		return dial, err
 	}
 	if c.JumpID != "" {
-		jump := a.cfg.Find(c.JumpID)
+		jump := snap.Find(c.JumpID)
 		if jump == nil {
 			return dial, &dialError{title: "跳板机不对", body: "跳板机连接找不到了，编辑连接重新选。"}
 		}
-		jd, err := a.resolveOne(*jump)
+		jd, err := a.resolveOne(snap, *jump, allowPrompt)
 		if err != nil {
 			var de *dialError
 			if errors.As(err, &de) {
@@ -1081,11 +1220,11 @@ func (a *app) resolveDial(c store.Connection) (sshconn.Config, error) {
 	return dial, nil
 }
 
-// resolveOne 解析一条连接的凭据成拨号参数。
-func (a *app) resolveOne(c store.Connection) (sshconn.Config, error) {
+// resolveOne 解析一条连接的凭据成拨号参数，登记密钥查快照。
+func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt bool) (sshconn.Config, error) {
 	keyPath, keyID := c.KeyPath, ""
 	if c.Auth == store.AuthKey && c.KeyID != "" {
-		entry := a.cfg.FindKey(c.KeyID)
+		entry := snap.FindKey(c.KeyID)
 		if entry == nil {
 			return sshconn.Config{}, &dialError{title: "密钥找不到了",
 				body: "这个连接用的私钥登记已被删除。去密钥管理重新登记，或编辑连接重新选密钥。"}
@@ -1095,18 +1234,38 @@ func (a *app) resolveOne(c store.Connection) (sshconn.Config, error) {
 	password, passphrase := "", ""
 	if c.Auth == store.AuthPassword {
 		pw, err := credstore.Get(c.ID)
-		if errors.Is(err, credstore.ErrNotFound) {
-			return sshconn.Config{}, &dialError{title: "还没有保存密码", body: "编辑这个连接，把密码填上保存。"}
-		}
 		if err != nil {
-			return sshconn.Config{}, &dialError{title: "钥匙串不可用", body: "密码不会改存到文件里。", raw: err.Error()}
+			if !allowPrompt {
+				if errors.Is(err, credstore.ErrNotFound) {
+					return sshconn.Config{}, &dialError{title: "还没有保存密码", body: "编辑这个连接，把密码填上保存。"}
+				}
+				return sshconn.Config{}, &dialError{title: "系统凭据库不可用", body: "密码不会改存到文件里。", raw: err.Error()}
+			}
+			// 没存密码或凭据库不可用（Linux 无 Secret Service）就手输，不落盘。
+			pw = a.promptPassword("输入密码",
+				"「"+c.Name+"」没有保存的密码，输入后直接连接，不保存。")
+			if pw == "" {
+				return sshconn.Config{}, &dialError{title: "已取消连接", body: "没有输入密码。"}
+			}
 		}
 		password = pw
 	}
 	if keyID != "" {
 		pw, err := credstore.GetKeyPassphrase(keyID)
-		if err != nil && !errors.Is(err, credstore.ErrNotFound) {
-			return sshconn.Config{}, &dialError{title: "钥匙串不可用", body: "私钥口令不会改存到文件里。", raw: err.Error()}
+		if err != nil {
+			// 口令没存/取不到且私钥确实加密，才弹框手输。
+			if _, perr := keyfile.Parse(keyPath, ""); errors.Is(perr, keyfile.ErrPassphraseNeeded) {
+				if !allowPrompt {
+					return sshconn.Config{}, &dialError{title: "还没有保存私钥口令",
+						body: "去密钥管理重新登记并填口令，或手动连接时输入。"}
+				}
+				pw = a.promptPassword("输入私钥口令",
+					"「"+c.Name+"」的私钥有口令，输入后直接连接，不保存。")
+				if pw == "" {
+					return sshconn.Config{}, &dialError{title: "已取消连接", body: "没有输入私钥口令。"}
+				}
+			}
+			// 私钥没加密或读不了：口令用不上，拨号时自然会报私钥的问题。
 		}
 		passphrase = pw
 	}
@@ -1233,6 +1392,9 @@ type fwdRow struct {
 	listenPort *ui.Signal[string]
 	targetAddr *ui.Signal[string]
 	targetPort *ui.Signal[string]
+
+	listenPortEl ui.Element // 校验失败聚焦用
+	targetPortEl ui.Element
 }
 
 var fwdTypeOptions = func() *ui.Signal[[]string] {
@@ -1288,6 +1450,7 @@ func (a *app) formJumpLabel(v string) string {
 func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.editingID = ""
 	a.formNeedsPassword = false
+	a.formErr.Set("")
 	a.fName.Set("")
 	a.fGroupSel.Set(presetGroup)
 	a.fGroupNew.Set("")
@@ -1374,103 +1537,126 @@ func (a *app) formKeyLabel(v string) string {
 
 func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
-		panel.Style(dlgPanel, s.Width(560))
+		// 面板限高、字段区滚动、底部按钮固定，小窗口和多转发时保存不被裁掉。
+		panel.Style(dlgPanel, s.Width(560), s.MaxHeight(s.Percent(90)))
 		ui.Text(func() string {
 			if a.editingID == "" {
 				return "新建连接"
 			}
 			return "编辑连接"
 		}).Style(dlgTitle)
-		field := func(label string, build func()) {
-			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Text(label).Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
-				build()
-			})
-		}
-		input := func(label string, sig *ui.Signal[string], hint string) {
-			field(label, func() {
-				ui.TextInput(sig).Placeholder(hint).Label(label).Style(inputStyle, s.Grow(1))
-			})
-		}
-		input("名称", a.fName, "比如 HK")
-		field("文件夹", func() {
-			ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
-				Style(inputStyle, s.Grow(1), s.MinWidth(0))
-		})
-		ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
-			input("新文件夹", a.fGroupNew, "文件夹名")
-		})
-		input("主机", a.fHost, "IP 或域名")
-		input("端口", a.fPort, "22")
-		input("用户名", a.fUser, "root")
-		input("备注", a.fNote, "可空，比如示例备注")
-		field("认证", func() {
-			segmented(a.fAuth, "认证方式", "密码", "密钥")
-		})
-		ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
-			hint := "存系统钥匙串，不写文件"
-			if a.formNeedsPassword {
-				hint = "副本不带密码，填一下保存"
-			} else if a.editingID != "" {
-				hint = "留空不改已保存的密码"
-			}
-			field("密码", func() {
-				ui.TextInput(a.fPassword).Password(true).Placeholder(hint).Label("密码").
-					Style(inputStyle, s.Grow(1))
-			})
-		}, func() {
-			field("私钥", func() {
-				ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
-					Style(inputStyle, s.Grow(1), s.MinWidth(0))
-				ui.Button("密钥管理").Style(btn).OnClick(a.openKeyWindow)
-			})
-			ui.Show(func() bool { return a.fKeySel.Get() == "" }, func() {
-				field("路径", func() {
-					ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
-						Style(inputStyle, s.Grow(1), mono)
-					ui.Button("选择…").Style(btn).OnClick(a.pickKey)
-				})
-			})
-		})
-		field("跳板机", func() {
-			ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
-				Style(inputStyle, s.Grow(1), s.MinWidth(0))
-		})
-		ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
-			ui.Text("端口转发").Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
-			ui.Button("＋ 添加转发").Style(btn).OnClick(func() {
-				a.fwdRows = append(a.fwdRows, newFwdRow(store.ForwardRule{Type: store.ForwardLocal}))
-				a.fwdVer.Set(a.fwdVer.Peek() + 1)
-			})
-			ui.Text("连接后自动启动").Style(smallText)
-		})
-		ui.Dynamic(func() {
-			a.fwdVer.Get()
-			for i := range a.fwdRows {
-				i := i
-				row := a.fwdRows[i]
-				ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
-					ui.SelectNamed(row.typ, fwdTypeOptions, fwdTypeLabel).Label("转发类型").
-						Style(inputStyle, s.Width(78), s.NoShrink(true))
-					ui.TextInput(row.listenAddr).Placeholder("监听地址").Label("监听地址").
-						Style(inputStyle, s.Width(88), s.NoShrink(true), mono)
-					ui.TextInput(row.listenPort).Placeholder("端口").Label("监听端口").
-						Style(inputStyle, s.Width(56), s.NoShrink(true), mono)
-					ui.Show(func() bool { return row.typ.Get() != store.ForwardDynamic }, func() {
-						ui.Text("→").Style(smallText)
-						ui.TextInput(row.targetAddr).Placeholder("目标地址").Label("目标地址").
-							Style(inputStyle, s.Width(86), s.NoShrink(true), mono)
-						ui.TextInput(row.targetPort).Placeholder("端口").Label("目标端口").
-							Style(inputStyle, s.Width(56), s.NoShrink(true), mono)
+		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
+			Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Gap(space5), s.Padding(0, scrollGutter, 0, 0)).Children(func() {
+				field := func(label string, build func()) {
+					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+						ui.Text(label).Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+						build()
 					})
-					ui.Button("×").Style(btnGhost, s.Width(32), s.Padding(0)).Label("删除转发").OnClick(func() {
-						a.fwdRows = append(a.fwdRows[:i], a.fwdRows[i+1:]...)
+				}
+				input := func(label string, sig *ui.Signal[string], hint string) {
+					field(label, func() {
+						el := ui.TextInput(sig).Placeholder(hint).Label(label).Style(inputStyle, s.Grow(1))
+						a.formEls[label] = el
+					})
+				}
+				input("名称", a.fName, "比如 HK")
+				field("文件夹", func() {
+					a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
+						Style(inputStyle, s.Grow(1), s.MinWidth(0))
+				})
+				ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
+					input("新文件夹", a.fGroupNew, "文件夹名")
+				})
+				input("主机", a.fHost, "IP 或域名")
+				input("端口", a.fPort, "22")
+				input("用户名", a.fUser, "root")
+				input("备注", a.fNote, "可空，比如示例备注")
+				field("认证", func() {
+					segmented(a.fAuth, "认证方式", "密码", "密钥")
+				})
+				ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
+					hint := "存系统凭据库，不写文件"
+					if a.formNeedsPassword {
+						hint = "副本不带密码，填一下保存；留空则每次连接手输"
+					} else if a.editingID != "" {
+						hint = "留空不改已保存的密码"
+					}
+					field("密码", func() {
+						a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(hint).Label("密码").
+							Style(inputStyle, s.Grow(1))
+					})
+				}, func() {
+					field("私钥", func() {
+						a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
+							Style(inputStyle, s.Grow(1), s.MinWidth(0))
+						ui.Button("密钥管理").Style(btn).OnClick(a.openKeyWindow)
+					})
+					ui.Show(func() bool { return a.fKeySel.Get() == "" }, func() {
+						field("路径", func() {
+							a.formEls["路径"] = ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
+								Style(inputStyle, s.Grow(1), mono)
+							ui.Button("选择…").Style(btn).OnClick(a.pickKey)
+						})
+					})
+				})
+				field("跳板机", func() {
+					a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
+						Style(inputStyle, s.Grow(1), s.MinWidth(0))
+				})
+				ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
+					ui.Text("端口转发").Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+					ui.Button("＋ 添加转发").Style(btn).OnClick(func() {
+						a.fwdRows = append(a.fwdRows, newFwdRow(store.ForwardRule{Type: store.ForwardLocal}))
 						a.fwdVer.Set(a.fwdVer.Peek() + 1)
 					})
+					ui.Text("连接后自动启动").Style(smallText)
 				})
-			}
+				ui.Dynamic(func() {
+					a.fwdVer.Get()
+					if len(a.fwdRows) > 0 {
+						// 列头小字：填上值后占位符消失，靠它分清监听和目标。
+						ui.Row().Style(s.Gap(space1), s.Align(s.Center)).Children(func() {
+							head := s.Of(smallText, s.MaxLines(1), s.NoShrink(true))
+							ui.Text("类型").Style(head, s.Width(68))
+							ui.Text("监听地址").Style(head, s.Width(92))
+							ui.Text("端口").Style(head, s.Width(52))
+							ui.Text("→ 目标地址").Style(head, s.Width(104))
+							ui.Text("端口").Style(head, s.Width(52))
+						})
+					}
+					for i := range a.fwdRows {
+						i := i
+						row := a.fwdRows[i]
+						ui.Row().Style(s.Gap(space1), s.Align(s.Center)).Children(func() {
+							ui.SelectNamed(row.typ, fwdTypeOptions, fwdTypeLabel).Label("转发类型").
+								Style(inputStyle, s.Width(68), s.NoShrink(true))
+							ui.TextInput(row.listenAddr).Placeholder("127.0.0.1").Label("监听地址").
+								Style(inputStyle, s.Width(92), s.NoShrink(true), mono)
+							row.listenPortEl = ui.TextInput(row.listenPort).Placeholder("1080").Label("监听端口").
+								Style(inputStyle, s.Width(52), s.NoShrink(true), mono)
+							ui.Show(func() bool { return row.typ.Get() != store.ForwardDynamic }, func() {
+								ui.Text("→").Style(smallText)
+								ui.TextInput(row.targetAddr).Placeholder("目标主机").Label("目标地址").
+									Style(inputStyle, s.Width(88), s.NoShrink(true), mono)
+								row.targetPortEl = ui.TextInput(row.targetPort).Placeholder("目标端口").Label("目标端口").
+									Style(inputStyle, s.Width(52), s.NoShrink(true), mono)
+							})
+							ui.Button("×").Style(btnGhost, s.Width(28), s.Padding(0)).Label("删除转发").OnClick(func() {
+								a.fwdRows = append(a.fwdRows[:i], a.fwdRows[i+1:]...)
+								a.fwdVer.Set(a.fwdVer.Peek() + 1)
+							})
+						})
+					}
+				})
+			})
+		})
+		ui.Show(func() bool { return a.formErr.Get() != "" }, func() {
+			ui.Text(func() string { return a.formErr.Get() }).
+				Style(s.FontSize(textBody), s.TextColor(cRed))
 		})
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.formOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveForm)
 		})
@@ -1507,18 +1693,29 @@ func (a *app) connErrorRaw(title, body, raw string) {
 	errorDialogRaw(title, body, raw)
 }
 
-// saveForm 校验并保存连接，密码进钥匙串，配置文件不存密码。
+// formFail 表单校验失败：内联红字 + 聚焦出错字段，不弹窗打断。
+func (a *app) formFail(field, msg string) {
+	a.formErr.Set(msg)
+	if el, ok := a.formEls[field]; ok {
+		el.Focus()
+	}
+}
+
+// saveForm 校验并保存连接，密码进系统凭据库，配置文件不存密码。
+// 凭据库不可用时连接照存、密码不存，连接时手输（Linux 无
+// Secret Service 的降级路径）；配置保存失败则凭据和内存一起回滚。
 func (a *app) saveForm() {
+	a.formErr.Set("")
 	port, err := strconv.Atoi(strings.TrimSpace(a.fPort.Peek()))
 	if err != nil {
-		a.connError("端口不对", "端口要填数字。")
+		a.formFail("端口", "端口要填数字。")
 		return
 	}
 	group := a.fGroupSel.Peek()
 	if group == formGroupNew {
 		group = strings.TrimSpace(a.fGroupNew.Peek())
 		if group == "" {
-			a.connError("文件夹名不能为空", "填个名字，或在下拉里选已有文件夹。")
+			a.formFail("新文件夹", "文件夹名不能为空，填个名字或选已有文件夹。")
 			return
 		}
 	}
@@ -1532,11 +1729,17 @@ func (a *app) saveForm() {
 		c.Deleted = old.Deleted
 	}
 	c.JumpID = a.fJumpSel.Peek()
-	for _, row := range a.fwdRows {
+	for i, row := range a.fwdRows {
 		lp, err1 := strconv.Atoi(strings.TrimSpace(row.listenPort.Peek()))
-		tp, _ := strconv.Atoi(strings.TrimSpace(row.targetPort.Peek()))
+		tp, err2 := strconv.Atoi(strings.TrimSpace(row.targetPort.Peek()))
 		if err1 != nil {
-			a.connError("转发端口不对", "监听端口要填数字。")
+			a.formErr.Set("第 " + strconv.Itoa(i+1) + " 条转发：监听端口要填数字。")
+			row.listenPortEl.Focus()
+			return
+		}
+		if row.typ.Peek() != store.ForwardDynamic && err2 != nil {
+			a.formErr.Set("第 " + strconv.Itoa(i+1) + " 条转发：目标端口要填数字。")
+			row.targetPortEl.Focus()
 			return
 		}
 		c.Forwards = append(c.Forwards, store.ForwardRule{
@@ -1551,7 +1754,7 @@ func (a *app) saveForm() {
 		c.Auth = store.AuthKey
 		if sel := a.fKeySel.Peek(); sel != "" {
 			if a.cfg.FindKey(sel) == nil {
-				a.connError("密钥找不到了", "选的登记密钥已被删除，重新选一把或手动填路径。")
+				a.formFail("私钥", "选的登记密钥已被删除，重新选一把或手动填路径。")
 				return
 			}
 			c.KeyID = sel
@@ -1568,30 +1771,38 @@ func (a *app) saveForm() {
 		c.ID = id
 	}
 	if err := c.Validate(); err != nil {
-		a.connError("连接参数有问题", err.Error()+"，改好再保存。")
+		a.formFail(formFieldFor(err.Error()), err.Error()+"，改好再保存。")
 		return
 	}
 	if err := a.cfg.ValidateJump(c.ID, c.JumpID); err != nil {
-		a.connError("跳板机不对", err.Error()+"。")
+		a.formFail("跳板机", err.Error()+"。")
 		return
 	}
+	snap := a.cfgSnapshot()
 	password := a.fPassword.Peek()
-	if c.Auth == store.AuthPassword && password == "" &&
-		(a.editingID == "" || a.formNeedsPassword) {
-		a.connError("还没填密码", "密码登录要填密码，会存进系统钥匙串。")
-		return
-	}
+	var txn credTxn
+	credWritten, credDegraded := false, false
+	var credErr error
 	if c.Auth == store.AuthPassword && password != "" {
+		txn = beginCredTxn(c.ID)
 		if err := credstore.Set(c.ID, password); err != nil {
-			a.connErrorRaw("钥匙串不可用", "密码没有保存，也不会改存到文件里。", err.Error())
-			return
+			// 凭据库不可用：清掉旧条目防新主机配旧密码，连接照存。
+			_ = credstore.Delete(c.ID)
+			credDegraded, credErr = true, err
+		} else {
+			credWritten = true
 		}
 	}
 	if group != "" {
 		_ = a.cfg.AddGroup(group) // 已存在就当登记过
 	}
 	a.cfg.Upsert(c)
-	if !a.saveCfg() {
+	if err := a.saveCfgErr(); err != nil {
+		a.restoreCfg(snap)
+		if credWritten {
+			txn.rollback()
+		}
+		errorDialogRaw("保存配置失败", errHuman, err.Error())
 		return
 	}
 	if c.Auth == store.AuthKey {
@@ -1605,31 +1816,55 @@ func (a *app) saveForm() {
 	a.formNeedsPassword = false
 	a.fPassword.Set("")
 	a.formOpen.Set(false)
+	if credDegraded {
+		a.connErrorRaw("密码没存进系统凭据库",
+			"连接已保存。系统凭据库不可用（Linux 需要 gnome-keyring 或 kwallet 这类 Secret Service），密码没有保存、也不会写进文件；每次连接时会让你手输。",
+			credErr.Error())
+	}
+}
+
+// formFieldFor 按校验错误文案猜出错字段，给聚焦用。
+func formFieldFor(msg string) string {
+	switch {
+	case strings.Contains(msg, "名称"):
+		return "名称"
+	case strings.Contains(msg, "主机"):
+		return "主机"
+	case strings.Contains(msg, "端口"):
+		return "端口"
+	case strings.Contains(msg, "用户名"):
+		return "用户名"
+	case strings.Contains(msg, "密钥"), strings.Contains(msg, "私钥"):
+		return "私钥"
+	}
+	return ""
 }
 
 // doSoftDelete 软删除：标记隐藏，密码和最近记录保留，可恢复。
 func (a *app) doSoftDelete() {
 	id := a.deleteID
 	a.deleteID = ""
+	snap := a.cfgSnapshot()
 	if id == "" || !a.cfg.SoftDelete(id) {
 		return
 	}
-	a.saveCfg()
+	a.saveCfgOrRestore(snap)
 }
 
-// doPurge 彻底删除：连接、钥匙串密码、最近记录一起清，并关掉它的标签。
+// doPurge 彻底删除：连接、凭据库密码、最近记录一起清，并关掉它的标签。
 func (a *app) doPurge() {
 	id := a.purgeID
 	a.purgeID = ""
 	if id == "" {
 		return
 	}
+	snap := a.cfgSnapshot()
 	a.cfg.Delete(id)
-	if !a.saveCfg() {
+	if !a.saveCfgOrRestore(snap) {
 		return
 	}
 	if err := credstore.Delete(id); err != nil {
-		a.connErrorRaw("钥匙串条目没删掉", errHuman, err.Error())
+		a.connErrorRaw("凭据库条目没删掉", errHuman, err.Error())
 	}
 	for _, t := range a.tabs.Peek() {
 		if t.connID == id {
@@ -1645,12 +1880,13 @@ func (a *app) doPurge() {
 
 // restoreConn 恢复软删除的连接。
 func (a *app) restoreConn(c store.Connection) {
+	snap := a.cfgSnapshot()
 	if a.cfg.Restore(c.ID) {
-		a.saveCfg()
+		a.saveCfgOrRestore(snap)
 	}
 }
 
-// duplicateConn 复制一份连接：不带密码（钥匙串条目不共享），
+// duplicateConn 复制一份连接：不带密码（凭据库条目不共享），
 // 密钥引用照抄；密码登录的副本打开编辑表单补填密码。
 func (a *app) duplicateConn(c store.Connection) {
 	id, err := store.NewID()
@@ -1663,8 +1899,9 @@ func (a *app) duplicateConn(c store.Connection) {
 	dup.ID = id
 	dup.Name = a.cfg.CopyName(c.Name)
 	dup.Deleted = false
+	snap := a.cfgSnapshot()
 	a.cfg.Upsert(dup)
-	if !a.saveCfg() {
+	if !a.saveCfgOrRestore(snap) {
 		return
 	}
 	a.selected.Set(id)
@@ -1679,11 +1916,12 @@ func (a *app) duplicateConn(c store.Connection) {
 // moveConn 把连接移到文件夹（空为未分组）。
 func (a *app) moveConn(c store.Connection, group string) {
 	if conn := a.cfg.Find(c.ID); conn != nil && conn.Group != group {
+		snap := a.cfgSnapshot()
 		conn.Group = group
 		if group != "" {
 			_ = a.cfg.AddGroup(group)
 		}
-		a.saveCfg()
+		a.saveCfgOrRestore(snap)
 	}
 }
 

@@ -14,47 +14,46 @@ import (
 
 // 颜色：唯一强调色蓝，只用在激活态/链接/主按钮；状态色压饱和。
 var (
-	cWindow   = s.LightDark(s.Hex("#ECEEF1"), s.Hex("#1C1C1E")) // 窗口底
-	cMaterial = s.LightDark(s.Hex("#EEF0F3"), s.Hex("#232326")) // 侧栏材质底
-	cToolbar  = s.LightDark(s.Hex("#E8EAEE"), s.Hex("#26262A")) // 顶部工具栏实色底
-	cTrack    = s.LightDark(s.Hex("#E6E8EC"), s.Hex("#1F1F22")) // 分段控件轨道
-	cSegSel   = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#48484A")) // 分段选中片，深色提亮不和轨道同色
-	cPanel    = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#2C2C2E")) // 内容面板
-	cBorder   = s.LightDark(s.Hex("#DFE2E7"), s.Hex("#3A3A3C")) // 结构边框
+	cWindow       = s.LightDark(s.Hex("#ECEEF1"), s.Hex("#1C1C1E")) // 窗口底
+	cMaterial     = s.LightDark(s.Hex("#EEF0F3"), s.Hex("#232326")) // 侧栏材质底
+	cToolbar      = s.LightDark(s.Hex("#E8EAEE"), s.Hex("#26262A")) // 顶部工具栏实色底
+	cTrack        = s.LightDark(s.Hex("#E6E8EC"), s.Hex("#1F1F22")) // 分段控件轨道
+	cSegSel       = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#48484A")) // 分段选中片，深色提亮不和轨道同色
+	cPanel        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#2C2C2E")) // 内容面板
+	cBorder       = s.LightDark(s.Hex("#DFE2E7"), s.Hex("#3A3A3C")) // 结构边框
 	cBorderStrong = s.LightDark(s.Hex("#7A7F87"), s.Hex("#8A8F98")) // 输入框/按钮边界，非文本对比达 3:1
 	cBorderHover  = s.LightDark(s.Hex("#5F646C"), s.Hex("#A6ABB4")) // 控件悬停边框
-	cDivider  = s.LightDark(s.Hex("#E9EBEE"), s.Hex("#333336")) // 分隔线
-	cHover    = s.LightDark(s.Hex("#E2E6EC"), s.Hex("#343438")) // 悬停底，浅色压一档材质底上也看得见
-	cZebra    = s.LightDark(s.Hex("#F7F8FA"), s.Hex("#26262A")) // 斑马纹，极淡
-	cPressed  = s.LightDark(s.Hex("#DFE3E9"), s.Hex("#3E3E42")) // 按下底
-	cText     = s.LightDark(s.Hex("#1D1D1F"), s.Hex("#F5F5F7")) // 主文字
-	cMuted    = s.LightDark(s.Hex("#5F5F66"), s.Hex("#B0B0B6")) // 次要文字，对比度优先别太淡
-	cDisabled = s.LightDark(s.Hex("#AEAEB2"), s.Hex("#636366")) // 禁用
+	cDivider      = s.LightDark(s.Hex("#E9EBEE"), s.Hex("#333336")) // 分隔线
+	cHover        = s.LightDark(s.Hex("#E2E6EC"), s.Hex("#343438")) // 悬停底，浅色压一档材质底上也看得见
+	cZebra        = s.LightDark(s.Hex("#F7F8FA"), s.Hex("#26262A")) // 斑马纹，极淡
+	cPressed      = s.LightDark(s.Hex("#DFE3E9"), s.Hex("#3E3E42")) // 按下底
+	cText         = s.LightDark(s.Hex("#1D1D1F"), s.Hex("#F5F5F7")) // 主文字
+	cMuted        = s.LightDark(s.Hex("#5F5F66"), s.Hex("#B0B0B6")) // 次要文字，对比度优先别太淡
+	cDisabled     = s.LightDark(s.Hex("#8E8E93"), s.Hex("#7A7A7E")) // 禁用，只变淡一层仍可读
 	// 蓝分两套：文字/图标用 cAccent（选中底上也达 4.5:1），
 	// 主按钮底用 cAccentBtn（白字达 4.5:1），悬停再深一档。
-	cAccent       = s.LightDark(s.Hex("#0066D6"), s.Hex("#6CB4FF"))
-	cAccentBtn    = s.LightDark(s.Hex("#0066D6"), s.Hex("#0A6CFF"))
-	cAccentBtnHot = s.LightDark(s.Hex("#0055B8"), s.Hex("#005FCC"))
+	cAccent           = s.LightDark(s.Hex("#005FC4"), s.Hex("#6CB4FF"))
+	cAccentBtn        = s.LightDark(s.Hex("#0066D6"), s.Hex("#0A6CFF"))
+	cAccentBtnHot     = s.LightDark(s.Hex("#0055B8"), s.Hex("#005FCC"))
 	cAccentBtnPressed = s.LightDark(s.Hex("#004A9E"), s.Hex("#004FB0"))
-	cSelection    = s.LightDark(s.Hex("#E3F0FF"), s.Hex("#173A5E")) // 选中底，更淡
-	cSelectionHover = s.LightDark(s.Hex("#D6E8FF"), s.Hex("#1E4A75")) // 选中行悬停/按下，不被悬停色盖掉
-	cBarTrack     = s.LightDark(s.Hex("#E9EBEE"), s.Hex("#333336")) // 占用条轨道
-	cNoticeBg     = s.LightDark(s.Hex("#E2E6EC"), s.Hex("#343438")) // 提示条底
+	cSelection        = s.LightDark(s.Hex("#E3F0FF"), s.Hex("#173A5E")) // 选中底，更淡
+	cSelectionHover   = s.LightDark(s.Hex("#D6E8FF"), s.Hex("#1A4066")) // 选中行悬停/按下，不被悬停色盖掉
+	cBarTrack         = s.LightDark(s.Hex("#DDE1E7"), s.Hex("#3A3A3E")) // 占用条轨道，深一档看得清总长
+	cNoticeBg         = s.LightDark(s.Hex("#E2E6EC"), s.Hex("#343438")) // 提示条底
 	// 状态色小字也要达 4.5:1：浅色压深、深色提亮。
 	cGreen  = s.LightDark(s.Hex("#1F7A44"), s.Hex("#45B977"))
 	cOrange = s.LightDark(s.Hex("#9A5200"), s.Hex("#F0A13C"))
 	cRed    = s.LightDark(s.Hex("#B42318"), s.Hex("#FF8A80"))
 	// 危险按钮底单独一套：常态白字达标，悬停再深一档有变化。
-	cRedBtn    = s.LightDark(s.Hex("#C22F2F"), s.Hex("#C93A3A"))
-	cRedBtnHot = s.LightDark(s.Hex("#A81F1F"), s.Hex("#A82A2A"))
+	cRedBtn        = s.LightDark(s.Hex("#C22F2F"), s.Hex("#C93A3A"))
+	cRedBtnHot     = s.LightDark(s.Hex("#A81F1F"), s.Hex("#A82A2A"))
 	cRedBtnPressed = s.LightDark(s.Hex("#8F1A1A"), s.Hex("#8F2222"))
 	// 表头和文件表统一：次要灰字 + 浅灰底，不再满宽蓝条。
 	cTableHead = s.LightDark(s.Hex("#E6E8EC"), s.Hex("#2C2C2E"))
 	cFolder    = s.LightDark(s.Hex("#A96F18"), s.Hex("#D9A94E"))
-	// 占用条粉彩填充：按指标分色不分等级，≥90 才转粉红提醒。
+	// 占用条粉彩填充：全按等级分色，<70 绿、70–90 橙、≥90 红。
 	cBarCPU   = s.LightDark(s.Hex("#86EFAC"), s.Hex("#2F6B45"))
 	cBarMem   = s.LightDark(s.Hex("#FDBA74"), s.Hex("#8A5A2B"))
-	cBarSwap  = s.LightDark(s.Hex("#93C5FD"), s.Hex("#3D5A8A"))
 	cBarAlert = s.LightDark(s.Hex("#FCA5A5"), s.Hex("#8A3D3D"))
 	// 历史图曲线色：上行蓝、下行绿、延迟灰；图例圆点与面积填充同色，
 	// 填充取曲线色 14% 透明。数值文字另用深一档 token 保 4.5:1。
@@ -102,8 +101,8 @@ const (
 	space6       = 16
 	controlH     = 30
 	rowH         = 30
-	treeRowH     = 24 // 左紧：目录树行高（14px 字）
-	fileRowH     = 30 // 右松：文件表行高（14px 字）
+	treeRowH     = 24  // 左紧：目录树行高（14px 字）
+	fileRowH     = 30  // 右松：文件表行高（14px 字）
 	dlgS         = 360 // 单字段弹窗
 	dlgM         = 400 // 确认/权限弹窗
 	dlgL         = 460 // 表单/指纹/系统信息弹窗
@@ -123,12 +122,16 @@ var thinScrollbar = ui.ScrollbarStyle{
 // 主题切换时再刷一遍，二级窗口标题栏/边框才跟着变深色不留白。
 const windowBG = "light-dark(#ECEEF1, #1C1C1E)"
 
-// barColor 占用条填充：粉彩底色，≥90 转粉红。
-func barColor(base s.Color, pct float64) s.Color {
-	if pct >= 90 {
+// barColor 占用条填充：全按等级，<70 绿、70–90 橙、≥90 红。
+func barColor(pct float64) s.Color {
+	switch {
+	case pct >= 90:
 		return cBarAlert
+	case pct >= 70:
+		return cBarMem
+	default:
+		return cBarCPU
 	}
-	return base
 }
 
 // fileIconColor 文件图标按类别着色，未知类别用次要灰。
@@ -157,7 +160,7 @@ func fileIconColor(cat string) s.Color {
 	}
 }
 
-// 字号梯度：标题 15/13、正文 13、次要 12、监控强调数值 14；粗细全常规，数字路径等宽。
+// 字号梯度：次要 13、正文 14、强调 15、标题 16；粗细全常规，数字路径等宽。
 // 间距 2 的网格（常用 2/4/6/8/10/12），面板内边距 12，表格行高 28，圆角三档见 radiusControl 等，控件高 28。
 // 静态面板零阴影，阴影只给分段选中片、弹窗等浮层。
 var (
@@ -195,7 +198,7 @@ var (
 	inputStyle = s.Of(s.FontSize(textBody), s.Height(controlH), s.Padding(0, space4), s.Radius(radiusControl),
 		s.Background(cPanel), s.TextColor(cText),
 		s.BorderWidth(1), s.BorderColor(cBorderStrong),
-		)
+	)
 
 	// 列表行：标准行高、柔和选中、悬停反馈。
 	rowItem = s.Of(s.Direction(s.Horizontal), s.Padding(space3, space4), s.Gap(space4), s.Align(s.Center),
@@ -213,7 +216,7 @@ var (
 	tabChip = s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 2, 0, 10),
 		s.Gap(space2), s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 		s.TextColor(cMuted), s.FontSize(textBody), s.Hover(s.Background(cHover), s.TextColor(cText)),
-		s.Pressed(s.Background(cPressed)),
+		s.Pressed(s.Background(cPressed)), s.Focused(s.Background(cHover), s.TextColor(cText)),
 		s.BorderWidth(1), s.BorderColor(s.Transparent))
 	tabChipOn = s.Of(tabChip, s.Background(cPanel), s.TextColor(cAccent),
 		s.Hover(s.Background(cSelectionHover), s.TextColor(cAccent)),
@@ -245,7 +248,7 @@ var (
 		s.Cursor(s.CursorPointer), s.TextColor(cMuted), s.FontSize(textBody), s.Radius(radiusControl),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.TextColor(cText)),
-		s.Pressed(s.Background(cPressed)))
+		s.Pressed(s.Background(cPressed)), s.Focused(s.Background(cHover), s.TextColor(cText)))
 	bottomTabOn = s.Of(bottomTabItem, s.TextColor(cText),
 		s.Background(cSegSel), s.Shadow(s.BoxShadow{Blur: 4, Color: s.RGBA(0, 0, 0, 0.12)}),
 		s.Hover(s.Background(cSegSel)), s.Pressed(s.Background(cSegSel)))
@@ -265,7 +268,8 @@ var (
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.Background(cHover), s.TextColor(cText)),
 		s.Pressed(s.Background(cPressed), s.TextColor(cText)),
-		s.Disabled(s.Opacity(0.35), s.Cursor(s.CursorDefault)))
+		s.Focused(s.Background(cHover), s.TextColor(cText)),
+		s.Disabled(s.TextColor(cDisabled), s.Cursor(s.CursorDefault)))
 
 	// 危险主按钮：弹窗里删除类确定按钮，红底白字。
 	btnDanger = s.Of(btnPrimary, s.Background(cRedBtn), s.BorderColor(cRedBtn),
@@ -280,10 +284,10 @@ var (
 			ExitDuration: 150 * time.Millisecond}),
 		s.Enter(s.Opacity(0), s.Scale(0.98)), s.Exit(s.Opacity(0), s.Scale(0.99)))
 	dlgTitle = s.Of(s.FontSize(textTitle), s.TextColor(cText))
-	// 弹窗底部按钮统一：等宽、高 36、字号 emphasis。
-	dlgBtn        = s.Of(btn, s.Grow(1), s.Height(36), s.FontSize(textEmphasis))
-	dlgBtnPrimary = s.Of(btnPrimary, s.Grow(1), s.Height(36), s.FontSize(textEmphasis))
-	dlgBtnDanger  = s.Of(btnDanger, s.Grow(1), s.Height(36), s.FontSize(textEmphasis))
+	// 弹窗底部按钮：紧凑定宽，容器右对齐（取消左、确定右）。
+	dlgBtn        = s.Of(btn, s.MinWidth(88), s.Height(32), s.Padding(0, space6), s.FontSize(textEmphasis))
+	dlgBtnPrimary = s.Of(btnPrimary, s.MinWidth(88), s.Height(32), s.Padding(0, space6), s.FontSize(textEmphasis))
+	dlgBtnDanger  = s.Of(btnDanger, s.MinWidth(88), s.Height(32), s.Padding(0, space6), s.FontSize(textEmphasis))
 	// 浮层（历史/下拉/菜单面板）统一：圆角 10、边框、阴影、150ms 进 100ms 出。
 	popoverPanel = s.Of(s.Background(cPanel), s.Radius(radiusControl+2),
 		s.BorderWidth(1), s.BorderColor(cBorder),
@@ -345,7 +349,7 @@ var (
 		SurfaceHover: s.Hex("#E2E6EC"), SurfacePressed: s.Hex("#DFE3E9"),
 		Border: s.Hex("#DFE2E7"), BorderStrong: s.Hex("#7A7F87"),
 		Text: s.Hex("#1D1D1F"), TextMuted: s.Hex("#5F5F66"),
-		Accent: s.Hex("#0066D6"), AccentHover: s.Hex("#0055B8"), AccentPressed: s.Hex("#004A9E"),
+		Accent: s.Hex("#005FC4"), AccentHover: s.Hex("#0055B8"), AccentPressed: s.Hex("#004A9E"),
 		AccentText: s.Hex("#FFFFFF"), InactiveAccent: s.Hex("#8E8E93"),
 		Danger: s.Hex("#B42318"), Warning: s.Hex("#9A5200"), Success: s.Hex("#1F7A44"),
 		Selection: s.Hex("#E3F0FF"), Focus: s.Transparent, // 不显示焦点框：框架环（含复选框/开关局部环）一并关
@@ -360,7 +364,7 @@ var (
 		Border: s.Hex("#3A3A3C"), BorderStrong: s.Hex("#8A8F98"),
 		Text: s.Hex("#F5F5F7"), TextMuted: s.Hex("#B0B0B6"),
 		Accent: s.Hex("#0A6CFF"), AccentHover: s.Hex("#005FCC"), AccentPressed: s.Hex("#004FB0"),
-		AccentText: s.Hex("#FFFFFF"), InactiveAccent: s.Hex("#636366"),
+		AccentText: s.Hex("#FFFFFF"), InactiveAccent: s.Hex("#7A7A7E"),
 		Danger: s.Hex("#FF8A80"), Warning: s.Hex("#F0A13C"), Success: s.Hex("#45B977"),
 		Selection: s.Hex("#173A5E"), Focus: s.Transparent,
 		FocusRingWidth: 2, FocusRingOffset: 1,
@@ -402,7 +406,7 @@ func progressBar(frac float64, label string) {
 		})
 		return
 	}
-	ui.ProgressBar(frac).Label(label)
+	ui.ProgressBar(frac).Label(label).Style(s.Width(s.Fill))
 }
 
 // emptyState 空状态统一结构：居中图标+标题+一句说明+一个入口（action 可空）。

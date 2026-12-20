@@ -86,7 +86,8 @@ func (a *app) mon() *monView {
 }
 
 func (a *app) monitorPane() {
-	a.setVer.Get() // 密度变了重画行高
+	a.setVer.Get()              // 密度变了重画行高
+	a.monDraws = a.monDraws[:0] // 重建面板时清旧绘图引用，不只增不减
 	ui.Column().Style(pane, s.Padding(space3), s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
 		// 不设「监控」标题，IP 行直接顶上；状态说明有才占一行。
 		ui.Dynamic(func() {
@@ -102,7 +103,7 @@ func (a *app) monitorPane() {
 		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			// Height Fill 让内容至少撑满视口，磁盘区 Grow 吃掉剩余高度；
 			// 矮窗口内容超高时列自然变高、外层滚动，磁盘区保最小高。
-			ui.Column().Style(s.Gap(space2), s.Padding(space2, scrollGutter, space2, 0),
+			ui.Column().Style(s.Gap(space2), s.Padding(space2, scrollGutter+space3, space2, 0),
 				s.Height(s.Fill)).Children(func() {
 				a.monitorBody()
 			})
@@ -138,7 +139,7 @@ func (a *app) monitorBody() {
 						return h
 					}
 					return "未连接"
-				}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cText), s.MinWidth(0), s.MaxLines(1))
+				}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cText), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
 				a.iconBtn(iconCopy, "复制 IP", func() bool { return a.mon().host != "" }, func() {
 					if h := a.monData.Peek(); h != nil && h.host != "" {
 						mygo.Clipboard.WriteText(h.host)
@@ -148,7 +149,7 @@ func (a *app) monitorBody() {
 		})
 		ui.Row().Style(btn, s.Direction(s.Horizontal), s.Height(26), s.Padding(0, space4),
 			s.Gap(space2), s.Align(s.Center), s.Cursor(s.CursorPointer)).
-			Focusable().Role(ui.RoleButton).Label("系统信息详情").
+			Ref(&a.monitorEl).Focusable().Role(ui.RoleButton).Label("系统信息详情").
 			Disabled(func() bool { return !a.mon().hasData }).
 			OnClick(func() {
 				if a.mon().hasData {
@@ -166,15 +167,15 @@ func (a *app) monitorBody() {
 			return fmt.Sprintf("运行 %s · 负载 %.2f / %.2f / %.2f", v.uptime, v.load[0], v.load[1], v.load[2])
 		}
 		return "运行 — · 负载 —"
-	}).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.Ellipsis("…"))
+	}).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
 	// CPU / 内存 / 交换条
-	a.usageBar("CPU", cBarCPU, func(v *monView) (float64, bool, string) {
+	a.usageBar("CPU", func(v *monView) (float64, bool, string) {
 		return v.cpuPct, v.cpuKnown, ""
 	})
-	a.usageBar("内存", cBarMem, func(v *monView) (float64, bool, string) {
+	a.usageBar("内存", func(v *monView) (float64, bool, string) {
 		return v.memPct, v.hasData, v.memText
 	})
-	a.usageBar("交换", cBarSwap, func(v *monView) (float64, bool, string) {
+	a.usageBar("交换", func(v *monView) (float64, bool, string) {
 		return v.swapPct, v.hasData, v.swapText
 	})
 	// 端口转发状态：有规则才占位，失败红字一行一条。
@@ -338,8 +339,8 @@ func (a *app) monitorBody() {
 									Style(mono, s.FontSize(textCaption), s.TextColor(color), s.Width(114), s.MaxLines(1),
 										s.TextAlign(s.End))
 							})
-							var bar ui.Element
-							ui.Box().Ref(&bar).Style(s.Width(s.Fill), s.Height(3)).Draw(func(p *ui.Painter, r ui.Rect) {
+							// 磁盘行随数据重建自会重画，不登记 monDraws。
+							ui.Box().Style(s.Width(s.Fill), s.Height(3)).Draw(func(p *ui.Painter, r ui.Rect) {
 								p.Fill(r, cBarTrack, 1.5)
 								if pct > 0 {
 									w := r.W * float32(min(pct, 100)) / 100
@@ -349,7 +350,6 @@ func (a *app) monitorBody() {
 									p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, diskBarColor(pct), 1.5)
 								}
 							})
-							a.monDraws = append(a.monDraws, &bar)
 						})
 					}
 				})
@@ -449,8 +449,8 @@ func (a *app) monRow(alt bool) s.Attr {
 }
 
 // usageBar 一条占用条：标签左、百分比和已用/总量右，条压成 6px 细条，
-// 粉彩填充按占比，≥90 转粉红带「!」。
-func (a *app) usageBar(label string, fill s.Color, get func(*monView) (pct float64, known bool, right string)) {
+// 粉彩填充全按等级分色，≥90 带「!」。
+func (a *app) usageBar(label string, get func(*monView) (pct float64, known bool, right string)) {
 	ui.Column().Style(s.Gap(space2)).Children(func() {
 		// 百分比与已用/总量各定宽右对齐成列，三行数值右缘对齐；
 		// CPU 无已用/总量，该列留空占位不挪位。
@@ -490,7 +490,7 @@ func (a *app) usageBar(label string, fill s.Color, get func(*monView) (pct float
 				if w < 6 {
 					w = 6
 				}
-				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, barColor(fill, pct), 3)
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, barColor(pct), 3)
 			}
 		})
 		a.monDraws = append(a.monDraws, &box)
@@ -512,17 +512,8 @@ func latencyColor(v *monView) s.Color {
 	}
 }
 
-// diskBarColor 磁盘用量细条色：粉彩绿，≥85 粉彩橙，≥95 粉红，与文字告警同阈值。
-func diskBarColor(pct float64) s.Color {
-	switch {
-	case pct >= 95:
-		return cBarAlert
-	case pct >= 85:
-		return cBarMem
-	default:
-		return cBarCPU
-	}
-}
+// diskBarColor 磁盘用量细条色：与占用条同等级阈值。
+func diskBarColor(pct float64) s.Color { return barColor(pct) }
 
 // ifaceSelect 网卡下拉：默认 eth0，可手动切换，每行带速率。
 // 自绘触发框避开框架 Select 最小宽 140 把弹出层撑偏右的问题。
@@ -831,18 +822,11 @@ func (a *app) sysInfoDialog() {
 		panel.Style(dlgPanel, s.Width(dlgL))
 		ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
 			ui.Text("系统信息").Style(dlgTitle, s.Grow(1))
-			ui.Row().Style(btn, s.Direction(s.Horizontal), s.Gap(space3), s.Align(s.Center),
-				s.Cursor(s.CursorPointer)).
-				Focusable().Role(ui.RoleButton).Label("复制").
-				OnClick(func() {
-					if info := a.sysInfoData.Peek(); info != nil {
-						mygo.Clipboard.WriteText(info.Format())
-					}
-				}).
-				Children(func() {
-					ui.Icon(iconSized(iconCopy, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cMuted))
-					ui.Text("复制")
-				})
+			ui.Dynamic(func() {
+				if info := a.sysInfoData.Get(); info != nil {
+					copyBtn(info.Format())
+				}
+			})
 		})
 		// 行多时弹窗内滚动，右侧预留滚动条宽不压值。
 		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.MaxHeight(420)).Children(func() {
@@ -862,11 +846,21 @@ func (a *app) sysInfoDialog() {
 				})
 			})
 		})
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.PrimaryButton("关闭").Style(dlgBtnPrimary).AutoFocus().
+		ui.Row().Style(s.Gap(space4)).Children(func() {
+			ui.Spacer()
+			ui.Button("关闭").Style(dlgBtn).AutoFocus().
 				OnClick(func() { a.sysInfoOpen.Set(false) })
 		})
 	})
+}
+
+// prevStale 上次采样是否过期：切走太久不算期间平均速率。
+func prevStale(dt time.Duration, intervalSec int) bool {
+	limit := 3 * time.Duration(intervalSec) * time.Second
+	if limit < 10*time.Second {
+		limit = 10 * time.Second
+	}
+	return dt > limit
 }
 
 // monStaleAfter 连续失败几次才提示数据过期：偶发一两次静默保留上次
@@ -989,7 +983,9 @@ func (a *app) monitorLoop() {
 			v.swapText = "0/0"
 		}
 		var rates []monitor.IfaceRate
-		if st.hasPrev {
+		// 切走太久的上次采样过期：速率/CPU 先空一轮，不算期间平均。
+		hasPrev := st.hasPrev && !prevStale(now.Sub(st.prevAt), a.getSettings().MonitorIntervalSec)
+		if hasPrev {
 			dt := now.Sub(st.prevAt)
 			r := monitor.Rates(st.prev, cur, dt)
 			v.cpuPct, v.cpuKnown = r.CPUPercent, true
@@ -1005,7 +1001,7 @@ func (a *app) monitorLoop() {
 		v.iface = monitor.PickIface(rates, a.getSettings().MonitorIface)
 		v.ifaces = rates
 		for _, r := range rates {
-			if r.Name == v.iface && st.hasPrev {
+			if r.Name == v.iface && hasPrev {
 				v.rxRate, v.txRate, v.rateKnown = r.RxPerSec, r.TxPerSec, true
 			}
 		}
