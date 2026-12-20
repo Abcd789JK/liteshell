@@ -42,4 +42,12 @@ jobs:
         run: go vet ./...
 
       - name: go test
-        run: go test ./...
+        run: |
+          set +e
+          go test ./... > /tmp/gotest.log 2>&1
+          code=$?
+          cat /tmp/gotest.log
+          if [ $code -ne 0 ]; then
+            echo "::error::$(grep -E '^(--- FAIL|FAIL|.*_test.go:)' /tmp/gotest.log | head -20 | tr '\n' ';')"
+          fi
+          exit $code

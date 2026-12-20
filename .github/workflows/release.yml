@@ -75,7 +75,15 @@ jobs:
         run: go vet ./...
 
       - name: go test
-        run: go test ./...
+        run: |
+          set +e
+          go test ./... > /tmp/gotest.log 2>&1
+          code=$?
+          cat /tmp/gotest.log
+          if [ $code -ne 0 ]; then
+            echo "::error::$(grep -E '^(--- FAIL|FAIL|.*_test.go:)' /tmp/gotest.log | head -20 | tr '\n' ';')"
+          fi
+          exit $code
 
   # 解析版本、建 Tag、提取发布说明；构建与发布在后面两个 job
   prepare:
