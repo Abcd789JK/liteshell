@@ -189,6 +189,7 @@ type app struct {
 
 	// 连接表单
 	formOpen          *ui.Signal[bool]
+	formPage          *ui.Signal[int] // 表单左导航页：0 连接，1 代理，2 隧道
 	editingID         string
 	formNeedsPassword bool // 复制出来的连接没带密码，保存前必须填
 	fName             *ui.Signal[string]
@@ -404,8 +405,8 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		transferUndo:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
 		transferJobs:      map[int64]*transferJob{},
 		treeLoading:       map[string]bool{},
-		formOpen:          ui.NewSignal(false),
-		fName:             ui.NewSignal(""), fHost: ui.NewSignal(""),
+		formOpen:          ui.NewSignal(false), formPage: ui.NewSignal(0),
+		fName: ui.NewSignal(""), fHost: ui.NewSignal(""),
 		fGroupSel: ui.NewSignal(""), fGroupNew: ui.NewSignal(""),
 		formGroupOptions: ui.NewSignalFunc[[]string](nil, nil),
 		fPort:            ui.NewSignal("22"), fUser: ui.NewSignal("root"), fAuth: ui.NewSignal(0),
@@ -1482,6 +1483,7 @@ func (a *app) formJumpLabel(v string) string {
 func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.editingID = ""
 	a.formNeedsPassword = false
+	a.formPage.Set(0)
 	a.formErr.Set("")
 	a.fName.Set("")
 	a.fGroupSel.Set(presetGroup)
@@ -1589,130 +1591,184 @@ func (a *app) formKeyLabel(v string) string {
 	return "（已删除的密钥）"
 }
 
+// formDialog 新建/编辑连接：左导航三页（连接/代理/隧道），底部按钮固定。
 func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
-		// 面板限高、字段区滚动、底部按钮固定，小窗口和多转发时保存不被裁掉。
-		panel.Style(dlgPanel, s.Width(560), s.MaxHeight(s.Percent(90)))
+		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
+		panel.Style(dlgPanel, s.Width(780), s.MaxWidth(s.Percent(94)),
+			s.Height(620), s.MaxHeight(s.Percent(90)))
 		ui.Text(func() string {
 			if a.editingID == "" {
 				return "新建连接"
 			}
 			return "编辑连接"
 		}).Style(dlgTitle)
-		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
-			Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Gap(space5), s.Padding(0, scrollGutter, 0, 0)).Children(func() {
-				field := func(label string, build func()) {
-					ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-						ui.Text(label).Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
-						build()
-					})
-				}
-				input := func(label string, sig *ui.Signal[string], hint string) {
-					field(label, func() {
-						el := ui.TextInput(sig).Placeholder(hint).Label(label).Style(inputStyle, s.Grow(1))
-						a.formEls[label] = el
-					})
-				}
-				input("名称", a.fName, "比如 HK")
-				field("文件夹", func() {
-					a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
-						Style(inputStyle, s.Grow(1), s.MinWidth(0))
-				})
-				ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
-					input("新文件夹", a.fGroupNew, "文件夹名")
-				})
-				input("主机", a.fHost, "IP 或域名")
-				input("端口", a.fPort, "22")
-				input("用户名", a.fUser, "root")
-				input("备注", a.fNote, "可空，比如示例备注")
-				field("认证", func() {
-					segmented(a.fAuth, "认证方式", "密码", "密钥")
-				})
-				ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
-					hint := "存系统凭据库，不写文件"
-					if a.formNeedsPassword {
-						hint = "副本不带密码，填一下保存；留空则每次连接手输"
-					} else if a.editingID != "" {
-						hint = "留空不改已保存的密码"
-					}
-					field("密码", func() {
-						a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(hint).Label("密码").
-							Style(inputStyle, s.Grow(1))
-					})
-				}, func() {
-					field("私钥", func() {
-						a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
+
+		// 一行字段：标签右对齐定宽，控件在右。
+		field := func(label string, build func()) {
+			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Text(label).Style(s.Width(76), s.FontSize(textBody), s.TextColor(cMuted),
+					s.TextAlign(s.End), s.MaxLines(1), s.NoShrink(true))
+				build()
+			})
+		}
+		// 说明小字与输入框左缘对齐。
+		hint := func(text string) {
+			ui.Row().Style(s.Gap(10)).Children(func() {
+				ui.Box().Style(s.Width(72), s.MinWidth(0), s.NoShrink(true))
+				ui.Text(text).Style(smallText, s.Grow(1))
+			})
+		}
+		section := func(title string, build func()) {
+			ui.Column().Style(s.Gap(space4)).Children(func() {
+				ui.Text(title).Style(s.FontSize(textEmphasis), s.TextColor(cText))
+				build()
+			})
+		}
+		input := func(label, key string, sig *ui.Signal[string], ph string) {
+			field(label, func() {
+				a.formEls[key] = ui.TextInput(sig).Placeholder(ph).Label(key).
+					Style(inputStyle, s.Grow(1), s.MinWidth(0))
+			})
+		}
+
+		pageConn := func() {
+			ui.Column().Style(s.Gap(space6)).Children(func() {
+				section("常规", func() {
+					input("名称", "名称", a.fName, "可选，比如 HK")
+					field("文件夹", func() {
+						a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
 							Style(inputStyle, s.Grow(1), s.MinWidth(0))
-						ui.Button("密钥管理").Style(btn).OnClick(a.openKeyWindow)
 					})
-					ui.Show(func() bool { return a.fKeySel.Get() == "" }, func() {
-						field("路径", func() {
-							a.formEls["路径"] = ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
-								Style(inputStyle, s.Grow(1), mono)
-							ui.Button("选择…").Style(btn).OnClick(a.pickKey)
+					ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
+						input("新文件夹", "新文件夹", a.fGroupNew, "文件夹名")
+					})
+					input("主机", "主机", a.fHost, "IP 或域名")
+					field("端口", func() {
+						a.formEls["端口"] = ui.TextInput(a.fPort).Placeholder("22").Label("端口").
+							Style(inputStyle, s.Width(120), s.NoShrink(true), mono)
+					})
+					input("备注", "备注", a.fNote, "可空，比如示例备注")
+				})
+				section("认证", func() {
+					field("认证方法", func() {
+						segmented(a.fAuth, "认证方式", "密码", "密钥")
+					})
+					input("用户名", "用户名", a.fUser, "root")
+					ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
+						ph := "登录密码"
+						if a.formNeedsPassword {
+							ph = "副本不带密码，填一下保存；留空则每次连接手输"
+						} else if a.editingID != "" {
+							ph = "留空不改已保存的密码"
+						}
+						field("密码", func() {
+							a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(ph).Label("密码").
+								Style(inputStyle, s.Grow(1), s.MinWidth(0))
+						})
+						hint("保存在系统凭据库，不写入配置文件。")
+					}, func() {
+						field("私钥", func() {
+							a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
+								Style(inputStyle, s.Grow(1), s.MinWidth(0))
+							ui.Button("密钥管理").Style(btn).OnClick(a.openKeyWindow)
+						})
+						ui.Show(func() bool { return a.fKeySel.Get() == "" }, func() {
+							field("路径", func() {
+								a.formEls["路径"] = ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
+									Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
+								ui.Button("选择…").Style(btn).OnClick(a.pickKey)
+							})
 						})
 					})
 				})
-				field("跳板机", func() {
-					a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
-						Style(inputStyle, s.Grow(1), s.MinWidth(0))
+				section("高级", func() {
+					field("跳板机", func() {
+						a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
+							Style(inputStyle, s.Grow(1), s.MinWidth(0))
+					})
+					hint("先连跳板机，再经它连这台；不用跳板就直连。")
 				})
-				field("代理", func() {
-					segmented(a.fProxyType, "代理类型", "不使用", "SOCKS5", "HTTP")
-				})
-				ui.Show(func() bool { return a.fProxyType.Get() != 0 }, func() {
-					input("代理地址", a.fProxyHost, "比如 127.0.0.1")
-					input("代理端口", a.fProxyPort, "比如 7890")
-					input("代理用户", a.fProxyUser, "可空，无认证就不用填")
-					hint := "存系统凭据库，不写文件"
-					if a.formNeedsPassword {
-						hint = "副本不带代理密码，需要就填一下"
-					} else if a.editingID != "" {
-						hint = "留空不改已保存的代理密码"
-					}
-					field("代理密码", func() {
-						a.formEls["代理密码"] = ui.TextInput(a.fProxyPassword).Password(true).Placeholder(hint).Label("代理密码").
-							Style(inputStyle, s.Grow(1))
+			})
+		}
+
+		pageProxy := func() {
+			ui.Column().Style(s.Gap(space6)).Children(func() {
+				section("代理", func() {
+					field("类型", func() {
+						segmented(a.fProxyType, "代理类型", "不使用", "SOCKS5", "HTTP")
+					})
+					hint("经 SOCKS5 或 HTTP 代理连接这台服务器；和跳板机同时用时，代理在最外层。")
+					ui.Show(func() bool { return a.fProxyType.Get() != 0 }, func() {
+						input("地址", "代理地址", a.fProxyHost, "比如 127.0.0.1")
+						field("端口", func() {
+							a.formEls["代理端口"] = ui.TextInput(a.fProxyPort).Placeholder("比如 7890").Label("代理端口").
+								Style(inputStyle, s.Width(120), s.NoShrink(true), mono)
+						})
+						input("用户名", "代理用户", a.fProxyUser, "可空，无认证就不用填")
+						ph := "代理密码"
+						if a.formNeedsPassword {
+							ph = "副本不带代理密码，需要就填一下"
+						} else if a.editingID != "" {
+							ph = "留空不改已保存的代理密码"
+						}
+						field("密码", func() {
+							a.formEls["代理密码"] = ui.TextInput(a.fProxyPassword).Password(true).Placeholder(ph).Label("代理密码").
+								Style(inputStyle, s.Grow(1), s.MinWidth(0))
+						})
+						hint("保存在系统凭据库，不写入配置文件。")
 					})
 				})
+			})
+		}
+
+		pageTunnel := func() {
+			ui.Column().Style(s.Gap(space4)).Children(func() {
 				ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
-					ui.Text("端口转发").Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+					ui.Text("隧道").Style(s.FontSize(textEmphasis), s.TextColor(cText))
+					ui.Spacer()
 					ui.Button("＋ 添加转发").Style(btn).OnClick(func() {
 						a.fwdRows = append(a.fwdRows, newFwdRow(store.ForwardRule{Type: store.ForwardLocal}))
 						a.fwdVer.Set(a.fwdVer.Peek() + 1)
 					})
-					ui.Text("连接后自动启动").Style(smallText)
 				})
+				ui.Text("端口转发连接后自动启动，断开自动停止；启动失败只提醒，不拖垮连接。").Style(smallText)
 				ui.Dynamic(func() {
 					a.fwdVer.Get()
-					if len(a.fwdRows) > 0 {
-						// 列头小字：填上值后占位符消失，靠它分清监听和目标。
-						ui.Row().Style(s.Gap(space1), s.Align(s.Center)).Children(func() {
-							head := s.Of(smallText, s.MaxLines(1), s.NoShrink(true))
-							ui.Text("类型").Style(head, s.Width(68))
-							ui.Text("监听地址").Style(head, s.Width(92))
-							ui.Text("端口").Style(head, s.Width(52))
-							ui.Text("→ 目标地址").Style(head, s.Width(104))
-							ui.Text("端口").Style(head, s.Width(52))
-						})
+					if len(a.fwdRows) == 0 {
+						ui.Text("还没有转发规则。本地把本机端口转到服务器能到的地址，远程反过来，动态在本机开 SOCKS 代理。").
+							Style(smallText)
+						return
 					}
+					// 列头小字：填上值后占位符消失，靠它分清监听和目标。
+					ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+						head := s.Of(smallText, s.MaxLines(1), s.NoShrink(true))
+						ui.Text("类型").Style(head, s.Width(72))
+						ui.Text("监听地址").Style(head, s.Width(116))
+						ui.Text("端口").Style(head, s.Width(64))
+						ui.Box().Style(s.Width(14), s.NoShrink(true))
+						ui.Text("目标地址").Style(head, s.Width(116))
+						ui.Text("端口").Style(head, s.Width(64))
+						ui.Box().Style(s.Width(28), s.NoShrink(true))
+					})
 					for i := range a.fwdRows {
 						i := i
 						row := a.fwdRows[i]
-						ui.Row().Style(s.Gap(space1), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 							ui.SelectNamed(row.typ, fwdTypeOptions, fwdTypeLabel).Label("转发类型").
-								Style(inputStyle, s.Width(68), s.NoShrink(true))
+								Style(inputStyle, s.Width(72), s.MinWidth(0), s.NoShrink(true))
 							ui.TextInput(row.listenAddr).Placeholder("127.0.0.1").Label("监听地址").
-								Style(inputStyle, s.Width(92), s.NoShrink(true), mono)
+								Style(inputStyle, s.Width(116), s.MinWidth(0), s.NoShrink(true), mono)
 							row.listenPortEl = ui.TextInput(row.listenPort).Placeholder("1080").Label("监听端口").
-								Style(inputStyle, s.Width(52), s.NoShrink(true), mono)
+								Style(inputStyle, s.Width(64), s.MinWidth(0), s.NoShrink(true), mono)
 							ui.Show(func() bool { return row.typ.Get() != store.ForwardDynamic }, func() {
-								ui.Text("→").Style(smallText)
+								ui.Text("→").Style(smallText, s.Width(14), s.TextAlign(s.Center), s.NoShrink(true))
 								ui.TextInput(row.targetAddr).Placeholder("目标主机").Label("目标地址").
-									Style(inputStyle, s.Width(88), s.NoShrink(true), mono)
+									Style(inputStyle, s.Width(116), s.MinWidth(0), s.NoShrink(true), mono)
 								row.targetPortEl = ui.TextInput(row.targetPort).Placeholder("目标端口").Label("目标端口").
-									Style(inputStyle, s.Width(52), s.NoShrink(true), mono)
+									Style(inputStyle, s.Width(64), s.MinWidth(0), s.NoShrink(true), mono)
+							}, func() {
+								ui.Box().Style(s.Width(14+space3+116+space3+64), s.NoShrink(true))
 							})
 							ui.Button("×").Style(btnGhost, s.Width(28), s.Padding(0)).Label("删除转发").OnClick(func() {
 								a.fwdRows = append(a.fwdRows[:i], a.fwdRows[i+1:]...)
@@ -1720,6 +1776,75 @@ func (a *app) formDialog() {
 							})
 						})
 					}
+				})
+			})
+		}
+
+		pages := []struct {
+			name string
+			icon *ui.SVG
+		}{{"连接", iconServer}, {"代理", iconForward}, {"隧道", iconTransfer}}
+		ui.Row().Style(s.Gap(space6), s.Grow(1), s.MinHeight(0), s.Align(s.Start)).Children(func() {
+			// 左导航，样式跟设置窗口一致；已配置的页带提示。
+			ui.Column().Style(s.Width(148), s.NoShrink(true), s.Gap(space1), s.Height(s.Fill)).Children(func() {
+				for i, pg := range pages {
+					i, pg := i, pg
+					ui.Row().Style(s.Dynamic(func() s.Attr {
+						base := s.Of(s.Direction(s.Horizontal), s.Height(32), s.Padding(0, 12, 0, 10), s.Gap(space4),
+							s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
+							s.FontSize(textBody), s.TextColor(cText), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
+							s.BorderWidth(1), s.BorderColor(s.Transparent))
+						if a.formPage.Get() == i {
+							return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)), s.TextColor(cAccent))
+						}
+						return base
+					})).Focusable().Role(ui.RoleButton).Label(pg.name).
+						OnClick(func() { a.formPage.Set(i) }).
+						Children(func() {
+							ui.Box().Style(s.Width(2), s.Height(16), s.Radius(1), s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									if a.formPage.Get() == i {
+										return s.Background(cAccent)
+									}
+									return s.Background(s.Transparent)
+								}))
+							ui.Icon(iconSized(pg.icon, 15)).Style(s.FontSize(textTitle), s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									if a.formPage.Get() == i {
+										return s.TextColor(cAccent)
+									}
+									return s.TextColor(cMuted)
+								}))
+							ui.Text(pg.name).Style(s.MaxLines(1), s.NoShrink(true))
+							ui.Spacer()
+							// 已配置提示：代理用圆点，隧道用条数。
+							ui.Show(func() bool { return i == 1 && a.fProxyType.Get() != 0 }, func() {
+								ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
+									s.Background(cAccent))
+							})
+							ui.Show(func() bool { a.fwdVer.Get(); return i == 2 && len(a.fwdRows) > 0 }, func() {
+								ui.Text(func() string {
+									a.fwdVer.Get()
+									return strconv.Itoa(len(a.fwdRows))
+								}).Style(smallText, s.NoShrink(true))
+							})
+						})
+				}
+			})
+			// 右页滚动，底部按钮在滚动区外固定。
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
+				Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Height(s.Fill)).Children(func() {
+				ui.Column().Style(s.Padding(0, scrollGutter, 0, 0), s.Justify(s.Start)).Children(func() {
+					ui.DynamicOn(a.formPage.Get, func(page int) {
+						switch page {
+						case 1:
+							pageProxy()
+						case 2:
+							pageTunnel()
+						default:
+							pageConn()
+						}
+					})
 				})
 			})
 		})
@@ -1765,12 +1890,26 @@ func (a *app) connErrorRaw(title, body, raw string) {
 	errorDialogRaw(title, body, raw)
 }
 
-// formFail 表单校验失败：内联红字 + 聚焦出错字段，不弹窗打断。
+// formFail 表单校验失败：内联红字 + 切到出错字段所在页并聚焦，不弹窗打断。
 func (a *app) formFail(field, msg string) {
 	a.formErr.Set(msg)
-	if el, ok := a.formEls[field]; ok {
-		el.Focus()
+	page := 0
+	if strings.HasPrefix(field, "代理") {
+		page = 1
+	} else if strings.Contains(msg, "转发") {
+		page = 2
 	}
+	a.formFocusPage(page, func() ui.Element { return a.formEls[field] })
+}
+
+// formFocusPage 切到表单页并聚焦字段；换页后字段要下一帧才建好，延一帧聚焦。
+func (a *app) formFocusPage(page int, getEl func() ui.Element) {
+	if a.formPage.Peek() == page {
+		getEl().Focus()
+		return
+	}
+	a.formPage.Set(page)
+	ui.AfterFrame(func() { getEl().Focus() })
 }
 
 // saveForm 校验并保存连接，密码进系统凭据库，配置文件不存密码。
@@ -1822,12 +1961,12 @@ func (a *app) saveForm() {
 		tp, err2 := strconv.Atoi(strings.TrimSpace(row.targetPort.Peek()))
 		if err1 != nil {
 			a.formErr.Set("第 " + strconv.Itoa(i+1) + " 条转发：监听端口要填数字。")
-			row.listenPortEl.Focus()
+			a.formFocusPage(2, func() ui.Element { return a.fwdRows[i].listenPortEl })
 			return
 		}
 		if row.typ.Peek() != store.ForwardDynamic && err2 != nil {
 			a.formErr.Set("第 " + strconv.Itoa(i+1) + " 条转发：目标端口要填数字。")
-			row.targetPortEl.Focus()
+			a.formFocusPage(2, func() ui.Element { return a.fwdRows[i].targetPortEl })
 			return
 		}
 		c.Forwards = append(c.Forwards, store.ForwardRule{

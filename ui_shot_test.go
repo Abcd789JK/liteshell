@@ -242,7 +242,11 @@ func TestUIShots(t *testing.T) {
 			{Type: store.ForwardDynamic, ListenAddr: "127.0.0.1", ListenPort: 1080},
 		}
 		a.openForm(&c, "")
-		shot(t, "conn-form-jump", a.connWindowView, 980, 900, "跳板机", "代理", "SOCKS5", "代理地址", "代理端口", "代理用户", "代理密码", "端口转发", "添加转发", "本地", "动态", "保存")
+		shot(t, "conn-form", a.connWindowView, 980, 900, "连接", "代理", "隧道", "常规", "名称", "文件夹", "主机", "端口", "备注", "认证", "认证方法", "用户名", "密码", "保存在系统凭据库", "高级", "跳板机", "保存")
+		a.formPage.Set(1)
+		shot(t, "conn-form-proxy", a.connWindowView, 980, 900, "代理", "类型", "SOCKS5", "地址", "端口", "用户名", "密码", "保存")
+		a.formPage.Set(2)
+		shot(t, "conn-form-tunnel", a.connWindowView, 980, 900, "隧道", "添加转发", "监听地址", "目标地址", "本地", "动态", "保存")
 		a.formOpen.Set(false)
 	}
 	// 监控列转发状态：一运行中一失败。
