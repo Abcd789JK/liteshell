@@ -199,7 +199,8 @@ type app struct {
 	fPort             *ui.Signal[string]
 	fUser             *ui.Signal[string]
 	fNote             *ui.Signal[string]
-	fAuth             *ui.Signal[int] // 0 密码，1 密钥
+	fAuth             *ui.Signal[string] // password 密码，key 密钥
+	formAuthOptions   *ui.Signal[[]string]
 	fPassword         *ui.Signal[string]
 	fKeySel           *ui.Signal[string] // 登记密钥 ID，空为手动填路径
 	formKeyOptions    *ui.Signal[[]string]
@@ -407,8 +408,9 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		fName: ui.NewSignal(""), fHost: ui.NewSignal(""),
 		fGroupSel: ui.NewSignal(""), fGroupNew: ui.NewSignal(""),
 		formGroupOptions: ui.NewSignalFunc[[]string](nil, nil),
-		fPort:            ui.NewSignal("22"), fUser: ui.NewSignal("root"), fAuth: ui.NewSignal(0),
-		fNote: ui.NewSignal(""), fPassword: ui.NewSignal(""), fKeyPath: ui.NewSignal(""),
+		fPort:            ui.NewSignal("22"), fUser: ui.NewSignal("root"), fAuth: ui.NewSignal("password"),
+		formAuthOptions: ui.NewSignalFunc([]string{"password", "key"}, nil),
+		fNote:           ui.NewSignal(""), fPassword: ui.NewSignal(""), fKeyPath: ui.NewSignal(""),
 		fKeySel: ui.NewSignal(""), formKeyOptions: ui.NewSignalFunc[[]string](nil, nil),
 		fJumpSel: ui.NewSignal(""), formJumpOptions: ui.NewSignalFunc[[]string](nil, nil),
 		fProxyType: ui.NewSignal(0), fProxyHost: ui.NewSignal(""), fProxyPort: ui.NewSignal(""),
@@ -1565,7 +1567,7 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.fPort.Set("22")
 	a.fUser.Set("root")
 	a.fNote.Set("")
-	a.fAuth.Set(0)
+	a.fAuth.Set("password")
 	a.fPassword.Set("")
 	a.fKeySel.Set("")
 	a.fKeyPath.Set("")
@@ -1601,7 +1603,7 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 			}
 		}
 		if c.Auth == store.AuthKey {
-			a.fAuth.Set(1)
+			a.fAuth.Set("key")
 		}
 		a.fJumpSel.Set(c.JumpID)
 		switch c.ProxyType {
@@ -1751,12 +1753,18 @@ func (a *app) formDialog() {
 					})
 				})
 				section("认证", func() {
-					fieldCol("认证方法", s.Width(s.Fill), func() {
-						ui.Row().Children(func() {
-							segmented(a.fAuth, "认证方式", "密码", "密钥")
+					pair(func() {
+						fieldCol("认证方法", s.Grow(1), func() {
+							a.formEls["认证方法"] = ui.SelectNamed(a.fAuth, a.formAuthOptions, func(v string) string {
+								if v == "key" {
+									return "密钥"
+								}
+								return "密码"
+							}).Label("认证方法").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 						})
+						ui.Box().Style(s.Grow(1), s.MinWidth(0))
 					})
-					ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
+					ui.Show(func() bool { return a.fAuth.Get() == "password" }, func() {
 						ph := "登录密码"
 						if a.formNeedsPassword {
 							ph = "副本不带密码，填一下保存；留空则每次连接手输"
@@ -2090,7 +2098,7 @@ func (a *app) saveForm() {
 			TargetPort: tp,
 		})
 	}
-	if a.fAuth.Peek() == 1 {
+	if a.fAuth.Peek() == "key" {
 		c.Auth = store.AuthKey
 		if sel := a.fKeySel.Peek(); sel != "" {
 			if a.cfg.FindKey(sel) == nil {

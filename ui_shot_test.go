@@ -273,9 +273,9 @@ func TestUIShots(t *testing.T) {
 		a.formPage.Set(2)
 		shot(t, "conn-form-tunnel", a.connWindowView, 980, 900, "隧道", "添加转发", "监听地址", "目标地址", "本地", "动态", "保存")
 		a.formPage.Set(0)
-		a.fAuth.Set(1)
+		a.fAuth.Set("key")
 		shot(t, "conn-form-key", a.connWindowView, 980, 900, "常规", "名称", "文件夹", "主机", "端口", "备注", "认证", "用户名", "私钥", "密钥管理", "高级", "跳板机", "保存")
-		a.fAuth.Set(0)
+		a.fAuth.Set("password")
 		a.formOpen.Set(false)
 	}
 	// 监控列转发状态：一运行中一失败。
