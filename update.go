@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,10 +46,15 @@ func (a *app) checkUpdate() {
 	u.open.Set(true)
 	go func() {
 		defer recoverPanic("检查更新")
+		update.SetVersion(mygo.App.Version())
 		rel, err := update.FetchLatest(context.Background(), "")
 		if err != nil {
 			u.status.Set("error")
-			u.detail.Set("检查失败，网络可能不通，稍后再试。\n" + err.Error())
+			if errors.Is(err, update.ErrRateLimited) {
+				u.detail.Set("检查失败，GitHub 接口限额，稍后再试。\n" + err.Error())
+			} else {
+				u.detail.Set("检查失败，网络可能不通，稍后再试。\n" + err.Error())
+			}
 			return
 		}
 		u.rel = rel

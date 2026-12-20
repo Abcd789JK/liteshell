@@ -1,8 +1,12 @@
 package update
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -65,5 +69,73 @@ func TestVerifySHA256(t *testing.T) {
 	}
 	if err := VerifySHA256(path, "0000  pkg.zip"); err == nil {
 		t.Fatal("bad sha accepted")
+	}
+}
+
+func TestFetchLatestFallbackOnRateLimit(t *testing.T) {
+	for _, code := range []int{403, 429} {
+		var apiUA, webUA, apiAccept string
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) {
+			apiUA, apiAccept = r.UserAgent(), r.Header.Get("Accept")
+			w.WriteHeader(code)
+		})
+		mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+			webUA = r.UserAgent()
+			http.Redirect(w, r, "/releases/tag/v0.4.0", http.StatusFound)
+		})
+		srv := httptest.NewServer(mux)
+		SetVersion("0.3.0")
+		rel, err := FetchLatestWithFallback(context.Background(), srv.URL+"/api", srv.URL+"/releases/latest")
+		srv.Close()
+		if err != nil {
+			t.Fatalf("code %d: %v", code, err)
+		}
+		if rel.Tag != "v0.4.0" {
+			t.Fatalf("code %d tag=%q", code, rel.Tag)
+		}
+		if apiUA != "LiteShell/0.3.0" || webUA != "LiteShell/0.3.0" {
+			t.Fatalf("UA api=%q web=%q", apiUA, webUA)
+		}
+		if apiAccept != "application/vnd.github+json" {
+			t.Fatalf("Accept=%q", apiAccept)
+		}
+		win := PickAssets("windows", rel.Assets)
+		if len(win) != 2 || win[0].Name != "liteshell-0.4.0-windows-amd64.zip" {
+			t.Fatalf("fallback assets=%+v", rel.Assets)
+		}
+		wantURL := srv.URL + "/releases/download/v0.4.0/liteshell-0.4.0-windows-amd64.zip"
+		if win[0].URL != wantURL {
+			t.Fatalf("asset URL=%q want %q", win[0].URL, wantURL)
+		}
+		if sha, ok := SHAAsset(rel.Assets, win[0].Name); !ok || sha.URL != wantURL+".sha256" {
+			t.Fatalf("sha asset=%+v ok=%v", sha, ok)
+		}
+	}
+}
+
+func TestFetchLatestRateLimitFallbackFails(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) })
+	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	_, err := FetchLatestWithFallback(context.Background(), srv.URL+"/api", srv.URL+"/releases/latest")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("err=%v, want ErrRateLimited", err)
+	}
+}
+
+func TestTagFromLocation(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/Abcd789JK/liteshell/releases/tag/v0.4.0": "v0.4.0",
+		"/Abcd789JK/liteshell/releases/tag/v1.2.3":                    "v1.2.3",
+		"https://github.com/Abcd789JK/liteshell/releases":             "",
+		"": "",
+	}
+	for in, want := range cases {
+		if got := tagFromLocation(in); got != want {
+			t.Errorf("tagFromLocation(%q)=%q want %q", in, got, want)
+		}
 	}
 }

@@ -3,12 +3,14 @@ package update
 
 import (
 	"context"
+	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +19,19 @@ import (
 )
 
 const LatestURL = "https://api.github.com/repos/Abcd789JK/liteshell/releases/latest"
+const LatestWebURL = "https://github.com/Abcd789JK/liteshell/releases/latest"
+
+// ErrRateLimited GitHub API 未认证限额（403/429），与网络不通区分。
+var ErrRateLimited = errors.New("GitHub 接口限额")
+
+var userAgent = "LiteShell"
+
+// SetVersion 设置请求 User-Agent 里的版本号。
+func SetVersion(v string) {
+	if v != "" {
+		userAgent = "LiteShell/" + v
+	}
+}
 
 type Asset struct {
 	Name string `json:"name"`
@@ -124,21 +139,45 @@ func VerifySHA256(path, shaText string) error {
 func client() *http.Client { return &http.Client{Timeout: 30 * time.Second} }
 
 // FetchLatest 拉最新 Release；url 可注入便于测试替身，空用官方地址。
+// API 限额（403/429）时降级走网页重定向解析 tag，不占 API 限额。
 func FetchLatest(ctx context.Context, url string) (*Release, error) {
-	if url == "" {
-		url = LatestURL
+	return FetchLatestWithFallback(ctx, url, LatestWebURL)
+}
+
+// FetchLatestWithFallback 同 FetchLatest，webURL 可注入便于测试替身。
+func FetchLatestWithFallback(ctx context.Context, apiURL, webURL string) (*Release, error) {
+	if apiURL == "" {
+		apiURL = LatestURL
 	}
+	rel, err := fetchLatestAPI(ctx, apiURL)
+	if err == nil {
+		return rel, nil
+	}
+	if !errors.Is(err, ErrRateLimited) {
+		return nil, err
+	}
+	rel, ferr := fetchLatestWeb(ctx, webURL)
+	if ferr != nil {
+		return nil, fmt.Errorf("%w，降级检查也失败：%v", ErrRateLimited, ferr)
+	}
+	return rel, nil
+}
+
+func fetchLatestAPI(ctx context.Context, url string) (*Release, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "LiteShell")
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := client().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("%w（GitHub 返回 %s）", ErrRateLimited, resp.Status)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub 返回 %s", resp.Status)
 	}
@@ -147,6 +186,58 @@ func FetchLatest(ctx context.Context, url string) (*Release, error) {
 		return nil, err
 	}
 	return &rel, nil
+}
+
+// fetchLatestWeb 不跟随重定向，从 Location 解析最新 tag，资产按命名规律拼下载链接。
+func fetchLatestWeb(ctx context.Context, webURL string) (*Release, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, webURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	c := client()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	tag := tagFromLocation(resp.Header.Get("Location"))
+	if tag == "" {
+		return nil, fmt.Errorf("网页返回 %s，未解析到版本", resp.Status)
+	}
+	ver := strings.TrimPrefix(tag, "v")
+	base := strings.TrimSuffix(webURL, "/releases/latest")
+	names := []string{
+		"liteshell-" + ver + "-windows-amd64.zip",
+		"liteshell-" + ver + "-windows-amd64-setup.exe",
+		"liteshell-" + ver + "-macos-universal.dmg",
+		"liteshell-" + ver + "-linux-amd64.tar.gz",
+	}
+	rel := &Release{Tag: tag, Name: tag, Body: "更新说明见 GitHub Release 页面。"}
+	for _, name := range names {
+		dl := base + "/releases/download/" + tag + "/" + name
+		rel.Assets = append(rel.Assets,
+			Asset{Name: name, URL: dl},
+			Asset{Name: name + ".sha256", URL: dl + ".sha256"})
+	}
+	return rel, nil
+}
+
+// tagFromLocation 从 .../releases/tag/vX.Y.Z 形式的地址取 tag。
+func tagFromLocation(loc string) string {
+	u, err := url.Parse(loc)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for i := 0; i+2 < len(parts); i++ {
+		if parts[i] == "releases" && parts[i+1] == "tag" {
+			return parts[i+2]
+		}
+	}
+	return ""
 }
 
 // Download 下载到 dir/name，先写 .part，成功改名；progress 回调已下/总字节。
@@ -158,7 +249,7 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "LiteShell")
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
 		return "", err
@@ -213,7 +304,7 @@ func FetchText(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "LiteShell")
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := client().Do(req)
 	if err != nil {
 		return "", err
