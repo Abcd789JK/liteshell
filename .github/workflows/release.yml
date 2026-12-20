@@ -572,7 +572,7 @@ jobs:
 
       - name: 上传发布说明（供 publish job 使用）
         if: steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: ${{ steps.notes.outputs.notes }}
@@ -822,7 +822,7 @@ jobs:
           ls -lh
 
       - name: 上传构建资产
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.platform }}
           path: release-assets/
@@ -836,13 +836,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: 下载发布说明
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: notes
 
       - name: 下载三平台资产
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: release-assets
