@@ -218,13 +218,13 @@ func (a *app) monitorBody() {
 				return "↑" + monitor.Compact(v.txRate)
 			}
 			return "↑—"
-		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cChartTx), s.MaxLines(1), s.NoShrink(true))
+		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cChartTxText), s.MaxLines(1), s.NoShrink(true))
 		ui.Text(func() string {
 			if v := a.mon(); v.rateKnown {
 				return "↓" + monitor.Compact(v.rxRate)
 			}
 			return "↓—"
-		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cChartRx), s.MaxLines(1), s.NoShrink(true))
+		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cChartRxText), s.MaxLines(1), s.NoShrink(true))
 		ui.Row().Style(s.Grow(1))
 		a.ifaceSelect()
 	})
@@ -240,7 +240,7 @@ func (a *app) monitorBody() {
 		}
 		return ""
 	})
-	a.chartBox(32, a.drawNetChart, a.monHoverNet,
+	a.chartBox(42, a.drawNetChart, a.monHoverNet,
 		func() int { return len(a.mon().netRx) },
 		func(i int) []tipLine {
 			v := a.mon()
@@ -252,7 +252,7 @@ func (a *app) monitorBody() {
 				tipLine{cChartRx, "下行 " + monitor.Compact(v.netRx[i]) + "/s"},
 				tipLine{cChartTx, "上行 " + monitor.Compact(v.netTx[i]) + "/s"})
 			return lines
-		}) // 历史图收小，给磁盘表留高
+		})
 	a.monDivider()
 	a.chartCaption(func() {
 		ui.Text("延迟").Style(smallText, s.NoShrink(true), s.MaxLines(1))
@@ -269,7 +269,7 @@ func (a *app) monitorBody() {
 		}
 		return ""
 	})
-	a.chartBox(28, a.drawLatChart, a.monHoverLat,
+	a.chartBox(32, a.drawLatChart, a.monHoverLat,
 		func() int { return len(a.mon().latHist) },
 		func(i int) []tipLine {
 			v := a.mon()
@@ -479,7 +479,7 @@ func (a *app) usageBar(label string, fill s.Color, get func(*monView) (pct float
 // latencyColor 延迟状态色：<200 蓝灰，≥200 橙，≥500 红（小字对比度达标档）。
 func latencyColor(v *monView) s.Color {
 	if v == nil || !v.latKnown {
-		return cChartLat
+		return cChartLatText
 	}
 	switch {
 	case v.latencyMs >= 500:
@@ -487,7 +487,7 @@ func latencyColor(v *monView) s.Color {
 	case v.latencyMs >= 200:
 		return cOrange
 	default:
-		return cChartLat
+		return cChartLatText
 	}
 }
 
@@ -707,7 +707,7 @@ func drawAreaLine(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
 	p.StrokePolyline(pts, 1.5, c)
 }
 
-// drawNetChart 网络历史双线：上行蓝、下行灰绿，最新在右。
+// drawNetChart 网络历史双线：上行蓝、下行绿，最新在右。
 // 先铺两层填充再画两条线，线不被对方填充盖住。
 func (a *app) drawNetChart(p *ui.Painter, r ui.Rect) {
 	p.Line(r.X, r.Y+r.H-0.5, r.X+r.W, r.Y+r.H-0.5, 1, cBorder)
@@ -728,7 +728,7 @@ func (a *app) drawNetChart(p *ui.Painter, r ui.Rect) {
 	}
 }
 
-// drawLatChart 延迟历史蓝灰细线面积图。
+// drawLatChart 延迟历史灰色细线面积图。
 func (a *app) drawLatChart(p *ui.Painter, r ui.Rect) {
 	p.Line(r.X, r.Y+r.H-0.5, r.X+r.W, r.Y+r.H-0.5, 1, cBorder)
 	v := a.monData.Peek()

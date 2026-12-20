@@ -649,7 +649,7 @@ func (a *app) rightPane() {
 	})
 	_, bottom, _ := a.defaultLayout()
 	a.bottomSplit = ui.SplitVertical(a.sftpH, a.termPane, a.bottomPane).Second().
-		// 限值动态读收起状态：收起时下限同步降到页签条高 35 且锁死
+		// 限值动态读收起状态：收起时下限同步降到页签条高 39 且锁死
 		// （拖不动），不然分隔条把高度钳回 120、页签条下留空白带。
 		LimitsFunc(func(room float32) ui.SplitLimits {
 			if a.bottomHidden.Peek() {

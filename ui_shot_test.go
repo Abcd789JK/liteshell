@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/cmdhist"
+	"github.com/Abcd789JK/liteshell/internal/commands"
 	"github.com/Abcd789JK/liteshell/internal/dirtree"
 	"github.com/Abcd789JK/liteshell/internal/files"
 	"github.com/Abcd789JK/liteshell/internal/knownhosts"
@@ -396,7 +397,7 @@ func TestUIShots(t *testing.T) {
 	if send.X < 245 {
 		t.Errorf("命令框不应横跨监控栏 send.X=%v", send.X)
 	}
-	// 页签条收窄：页签高 24（点击区下限），整条 35，别再涨回去。
+	// 页签条：页签高 24（点击区下限），整条 39。
 	if fileTab.H < 24 || fileTab.H > 26 {
 		t.Errorf("底部页签高度应为 24 左右，实际 %v", fileTab.H)
 	}
@@ -505,6 +506,39 @@ func TestUIShots(t *testing.T) {
 	a.transferList.Set([]transfers.Record{{ID: 2, Dir: transfers.Upload, Name: "config.yaml", Local: "/tmp/config.yaml", Remote: "/root/config.yaml", Size: 8192, Done: 1024, Status: transfers.Failed, Err: "permission denied", Started: time.Now()}})
 	shot(t, "transfers-failed", a.transfersPane, 900, 420, "上传 config.yaml", "失败，点看原因")
 	a.transferList.Set(nil)
+	// 命令页两态：「全部」右侧保留分组标题，选单个分类不重复标题；
+	// 右上角不显示总数（左侧「全部」已带数量）。Texts 含行 Label，故计数多 1。
+	a.cmdGroupsSig.Set([]commands.Group{
+		{Name: "常用", Commands: []commands.Command{{Name: "清屏", Command: "clear"}, {Name: "磁盘", Command: "df -h"}}},
+		{Name: "系统", Commands: []commands.Command{{Name: "内存", Command: "free -m"}, {Name: "端口", Command: "ss -tlnp"}}},
+	})
+	countText := func(tt *ui.Tester, want string) int {
+		n := 0
+		for _, s := range tt.Texts() {
+			if s == want {
+				n++
+			}
+		}
+		return n
+	}
+	a.cmdSelGroup.Set("")
+	shot(t, "commands-all", a.commandsPane, 900, 420, "全部", "常用", "系统", "清屏", "内存")
+	ttCmdAll := ui.NewTester(a.commandsPane, 900, 420)
+	ttCmdAll.Frame()
+	if countText(ttCmdAll, "常用") != 3 || countText(ttCmdAll, "共 4 条") != 0 {
+		t.Errorf("全部视图应保留分组标题且无右侧总数，texts=%v", ttCmdAll.Texts())
+	}
+	ttCmdAll.Close()
+	a.cmdSelGroup.Set("常用")
+	shot(t, "commands-single", a.commandsPane, 900, 420, "全部", "常用", "清屏", "磁盘")
+	ttCmdSingle := ui.NewTester(a.commandsPane, 900, 420)
+	ttCmdSingle.Frame()
+	if countText(ttCmdSingle, "常用") != 2 || countText(ttCmdSingle, "共 4 条") != 0 {
+		t.Errorf("单分类视图不应重复分组标题或显示右侧总数，texts=%v", ttCmdSingle.Texts())
+	}
+	ttCmdSingle.Close()
+	a.cmdSelGroup.Set("")
+	a.cmdGroupsSig.Set(nil)
 	// 已删除连接行：次要色 + 后缀区分。
 	a.cfg.Connections = append(a.cfg.Connections, store.Connection{ID: "c9", Name: "old", Host: "192.0.2.40", Port: 22, User: "root", Auth: "password", Deleted: true})
 	a.refreshConns()
@@ -674,7 +708,7 @@ func TestBottomTabBarAboveContent(t *testing.T) {
 		t.Errorf("页签条应在内容区上方: tab=%+v head=%+v", tab, head)
 	}
 	tt.Close()
-	// 同一窗口里收起：高度真释放到 35，页签条在底边无空白带；展开恢复。
+	// 同一窗口里收起：高度真释放到 39，页签条在底边无空白带；展开恢复。
 	a.bottomHidden.Set(false)
 	a.sftpH.Set(h)
 	tt = ui.NewTester(a.view, 1440, 900)
@@ -687,9 +721,9 @@ func TestBottomTabBarAboveContent(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	if a.sftpH.Peek() != bottomBarH {
-		t.Errorf("收起后底栏高应 35，实测 %v", a.sftpH.Peek())
+		t.Errorf("收起后底栏高应 39，实测 %v", a.sftpH.Peek())
 	}
-	if tab, ok := tt.Find("文件"); !ok || tab.Y < 855 {
+	if tab, ok := tt.Find("文件"); !ok || tab.Y < 860 || tab.Y+tab.H > 900 {
 		t.Errorf("收起后页签条应在底边无空白: %+v ok=%v", tab, ok)
 	}
 	a.bottomHidden.Set(false)

@@ -22,7 +22,7 @@ const (
 )
 
 // bottomBarH 底栏收起后只剩页签条的高度。
-const bottomBarH = 35
+const bottomBarH = 39
 
 // toggleBottom 收起/展开底部面板：收起只留页签条，终端吃满；
 // 状态存 settings，重启保持。传输在后台队列里跑，隐藏不中断。
@@ -44,10 +44,10 @@ func (a *app) toggleBottom() {
 }
 
 // bottomPane 页签条在上、内容区在下。命令框在终端列底部。
-// 收起时只剩页签条 35，终端吃满、无空白带。
+// 收起时只剩页签条 39，终端吃满、无空白带。
 func (a *app) bottomPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(cPanel)).Children(func() {
-		ui.Row().Style(s.Padding(3, 8), s.Align(s.Center), s.NoShrink(true),
+		ui.Row().Style(s.Padding(4, 10), s.Align(s.Center), s.NoShrink(true),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder)).Children(func() {
 			ui.Row().Style(bottomTabTrack).Children(func() {
 				a.bottomTabBtn(bottomFiles, iconFolder, "文件", true)
@@ -425,14 +425,6 @@ func (a *app) commandsPane() {
 				ui.Button("＋ 新建命令").Style(btn).OnClick(func() {
 					a.openCmdForm(a.cmdSelGroup.Peek(), nil)
 				})
-				ui.Spacer()
-				ui.Text(func() string {
-					n := 0
-					for _, g := range a.cmdGroupsSig.Get() {
-						n += len(g.Commands)
-					}
-					return fmt.Sprintf("共 %d 条", n)
-				}).Style(smallText)
 			})
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(space5), s.PaddingRight(scrollGutter)).Children(func() {

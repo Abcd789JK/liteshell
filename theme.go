@@ -56,11 +56,14 @@ var (
 	cBarMem   = s.LightDark(s.Hex("#FDBA74"), s.Hex("#8A5A2B"))
 	cBarSwap  = s.LightDark(s.Hex("#93C5FD"), s.Hex("#3D5A8A"))
 	cBarAlert = s.LightDark(s.Hex("#FCA5A5"), s.Hex("#8A3D3D"))
-	// 历史图细线色：上行蓝、下行灰绿、延迟蓝灰；线和数值文字共用，
-	// 对侧栏底浅/深都达 4.5:1，面积填充取同色 14% 透明。
-	cChartTx  = s.LightDark(s.Hex("#2563C4"), s.Hex("#6FA8E8"))
-	cChartRx  = s.LightDark(s.Hex("#3E6B4F"), s.Hex("#7FB08D"))
-	cChartLat = s.LightDark(s.Hex("#4E6E8C"), s.Hex("#8FA9C4"))
+	// 历史图曲线色：上行蓝、下行绿、延迟灰；图例圆点与面积填充同色，
+	// 填充取曲线色 14% 透明。数值文字另用深一档 token 保 4.5:1。
+	cChartTx      = s.LightDark(s.Hex("#2563EB"), s.Hex("#60A5FA"))
+	cChartRx      = s.LightDark(s.Hex("#059669"), s.Hex("#34D399"))
+	cChartLat     = s.LightDark(s.Hex("#64748B"), s.Hex("#94A3B8"))
+	cChartTxText  = s.LightDark(s.Hex("#2563C4"), s.Hex("#6FA8E8"))
+	cChartRxText  = s.LightDark(s.Hex("#3E6B4F"), s.Hex("#7FB08D"))
+	cChartLatText = s.LightDark(s.Hex("#4E6E8C"), s.Hex("#8FA9C4"))
 	// 文件图标分类色：配置蓝、脚本绿、代码紫、压缩棕、图片粉、文档灰蓝、日志灰、密钥橙、可执行青。
 	cFileConfig  = s.LightDark(s.Hex("#2563EB"), s.Hex("#7FA8F0"))
 	cFileScript  = s.LightDark(s.Hex("#278A4E"), s.Hex("#5CC48A"))
@@ -237,7 +240,7 @@ var (
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder))
 
 	// 底部页签：分段胶囊，灰轨道 + 选中白片微阴影。页签高 24（点击区下限），
-	// 轨道 28，页签条整条 35（外层上下内边距 3 + 分隔线 1）。
+	// 轨道 28，页签条整条 39（收起按钮 30 + 外层上下内边距 4 + 分隔线 1）。
 	bottomTabTrack = s.Of(s.Direction(s.Horizontal), s.Padding(space1), s.Gap(space1),
 		s.Radius(radiusControl+2), s.Background(cTrack), s.NoShrink(true))
 	// MinHeight 24：页签高不随字体行高变，没中文字体的机器上也保持点击区。

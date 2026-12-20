@@ -26,7 +26,7 @@ func TestNearestChartIdx(t *testing.T) {
 
 // 延迟状态色阈值：<200 蓝灰、≥200 橙、≥500 红。
 func TestLatencyColor(t *testing.T) {
-	if latencyColor(&monView{latKnown: true, latencyMs: 42}) != cChartLat {
+	if latencyColor(&monView{latKnown: true, latencyMs: 42}) != cChartLatText {
 		t.Error("42ms 应蓝灰")
 	}
 	if latencyColor(&monView{latKnown: true, latencyMs: 310}) != cOrange {
@@ -35,7 +35,7 @@ func TestLatencyColor(t *testing.T) {
 	if latencyColor(&monView{latKnown: true, latencyMs: 640}) != cRed {
 		t.Error("640ms 应红")
 	}
-	if latencyColor(&monView{}) != cChartLat {
+	if latencyColor(&monView{}) != cChartLatText {
 		t.Error("未知应蓝灰")
 	}
 }
