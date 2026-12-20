@@ -74,7 +74,6 @@ var (
 	cFileKey     = s.LightDark(s.Hex("#C2610A"), s.Hex("#F0A13C"))
 	cFileExec    = s.LightDark(s.Hex("#0E8A8A"), s.Hex("#4FB8B8"))
 	cWhite       = s.Hex("#FFFFFF")
-	cDisconnectBg = s.LightDark(s.Hex("#8B2323"), s.Hex("#7F1D1D")) // 断线横幅深红底，白字达标
 )
 
 // 圆角三档全应用统一：控件/按钮/输入框/卡片 10，弹窗/大面板 14，小元素 6。
@@ -203,15 +202,11 @@ var (
 		s.Radius(radiusControl), s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)),
 		s.Pressed(s.Background(cPressed)),
 		s.BorderWidth(1), s.BorderColor(s.Transparent))
-	rowOn = s.Of(rowItem, s.Background(cSelection), s.TextColor(cText),
-		s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 	// 表格行 28 高，底部分隔线。
 	fileRow = s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, space4), s.Gap(space4),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
-	fileRowOn  = s.Of(fileRow, s.Background(cSelection), s.TextColor(cText),
-		s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 	fileRowAlt = s.Of(fileRow, s.Background(cZebra))
 
 	// 终端标签：激活白底描边，非激活透明灰字，关闭钮是文字。

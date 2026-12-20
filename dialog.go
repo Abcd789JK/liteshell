@@ -32,7 +32,6 @@ type alertReq struct {
 	title    string
 	body     string
 	detail   string
-	hostport string
 	fp       string
 	oldFP    string
 	buttons  []alertButton

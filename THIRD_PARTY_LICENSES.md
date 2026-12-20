@@ -15,7 +15,6 @@
 | `iconRefresh` | `refresh-cw` |
 | `iconHome` | `house` |
 | `iconUpload` | `upload` |
-| `iconUploadDir` | `folder-up` |
 | `iconDownload` | `download` |
 | `iconNewFile` | `file-plus` |
 | `iconNewDir` | `folder-plus` |
@@ -38,6 +37,8 @@
 | `iconConnect` | `play` |
 | `iconEnter` | `corner-down-left` |
 | `iconHistory` | `history` |
+| `iconPlug` | `plug` |
+| `iconUnplug` | `unplug` |
 
 Lucide 许可全文（取自官方仓库 `LICENSE`；其中部分图标源自 Feather 项目，
 附带 MIT 许可一并保留）：

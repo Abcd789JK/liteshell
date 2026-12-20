@@ -1,4 +1,4 @@
-// 断线横幅与手动/自动重连：都在原标签换新会话，不新开标签。
+// 连接/断开切换与手动/自动重连：都在原标签换新会话，不新开标签。
 package main
 
 import (
@@ -31,6 +31,9 @@ func (t *tab) ensureReconnectSignals() {
 	if t.reconnectErr == nil {
 		t.reconnectErr = ui.NewSignal("")
 	}
+	if t.manualDisc == nil {
+		t.manualDisc = ui.NewSignal(false)
+	}
 }
 
 func (t *tab) reconnectingNow() bool {
@@ -44,6 +47,10 @@ func (t *tab) autoAttemptNow() int {
 	return t.autoAttempt.Peek()
 }
 
+func (t *tab) manualDiscNow() bool {
+	return t.manualDisc != nil && t.manualDisc.Peek()
+}
+
 func (t *tab) reconnectErrNow() string {
 	if t.reconnectErr == nil {
 		return ""
@@ -51,21 +58,23 @@ func (t *tab) reconnectErrNow() string {
 	return t.reconnectErr.Peek()
 }
 
-// reconnectBannerText 横幅文案：自动重连报第几次，失败带原因。
-func reconnectBannerText(reconnecting bool, autoAttempt int, errText string) string {
+// reconnectStatusText 标签/按钮提示文案：自动重连报第几次，失败带原因。
+func reconnectStatusText(reconnecting bool, autoAttempt int, errText string, manual bool) string {
 	switch {
 	case autoAttempt > 0:
 		return fmt.Sprintf("连接已断开，正在自动重连（第 %d 次）", autoAttempt)
 	case reconnecting:
-		return "连接已断开，正在重新连接…"
+		return "正在重新连接…"
 	case errText != "":
 		return "连接已断开，重连失败：" + errText
+	case manual:
+		return "已断开连接"
 	default:
 		return "连接已断开"
 	}
 }
 
-// canReconnect 标签右键菜单与横幅按钮共用的可用判断。
+// canReconnect 标签右键菜单与切换按钮共用的可用判断。
 func (a *app) canReconnect(t *tab) bool {
 	if t == nil || t.connID == "" || t.exited == nil || !t.exited.Peek() || t.reconnectingNow() {
 		return false
@@ -82,13 +91,14 @@ func (a *app) beginReconnect(t *tab, attempt int) bool {
 	}
 	t.autoGen++
 	t.ensureReconnectSignals()
+	t.manualDisc.Set(false)
 	t.reconnecting.Set(true)
 	t.autoAttempt.Set(attempt)
 	t.reconnectErr.Set("")
 	return true
 }
 
-// finishReconnectFailure 重连失败：横幅保留可再点。
+// finishReconnectFailure 重连失败：记原因，可再点切换按钮重试。
 // 自动重连没到上限返回下一次次数，调用方排计时；手动失败不自动续。
 func (a *app) finishReconnectFailure(t *tab, errText string, attempt int) int {
 	t.ensureReconnectSignals()
@@ -102,7 +112,7 @@ func (a *app) finishReconnectFailure(t *tab, errText string, attempt int) int {
 	return 0
 }
 
-// reconnectTab 手动重连入口（横幅按钮/标签右键菜单），主线程调用。
+// reconnectTab 手动重连入口（切换按钮/标签右键菜单），主线程调用。
 func (a *app) reconnectTab(t *tab) { a.reconnectTabAttempt(t, 0) }
 
 func (a *app) reconnectTabAttempt(t *tab, attempt int) {
@@ -112,10 +122,12 @@ func (a *app) reconnectTabAttempt(t *tab, attempt int) {
 	conn := a.cfg.Find(t.connID)
 	if conn == nil || conn.Deleted {
 		a.finishReconnectFailure(t, "连接找不到了，编辑连接检查后重试。", 0)
+		errorDialog("重新连接失败", "连接找不到了，编辑连接检查后重试。")
 		return
 	}
 	if err := a.cfg.ValidateJump(conn.ID, conn.JumpID); err != nil {
 		a.finishReconnectFailure(t, err.Error()+"。", 0)
+		errorDialog("重新连接失败", err.Error()+"。")
 		return
 	}
 	c := *conn
@@ -130,9 +142,13 @@ func (a *app) reconnectTabAttempt(t *tab, attempt int) {
 				return
 			}
 			if err != nil {
-				next := a.finishReconnectFailure(t, reconnectErrorText(err, t.detail), attempt)
+				errText := reconnectErrorText(err, t.detail)
+				next := a.finishReconnectFailure(t, errText, attempt)
 				if next > 0 {
 					a.scheduleAutoReconnect(t, next)
+				} else {
+					// 手动失败或自动到上限才弹窗，自动重试中不打断。
+					errorDialog("重新连接失败", errText)
 				}
 				return
 			}
@@ -175,7 +191,7 @@ func (a *app) dialSession(dial sshconn.Config) (*sshconn.Session, error) {
 	return sshconn.Dial(dial)
 }
 
-// reconnectErrorText 重连失败给横幅的人话，不弹窗打断。
+// reconnectErrorText 重连失败弹窗的人话。
 func reconnectErrorText(err error, detail string) string {
 	if errors.Is(err, knownhosts.ErrRejected) {
 		return "已取消信任主机密钥。"
@@ -244,6 +260,7 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 	t.reconnecting.Set(false)
 	t.autoAttempt.Set(0)
 	t.reconnectErr.Set("")
+	t.manualDisc.Set(false)
 	t.exited.Set(false)
 	if a.termVer != nil {
 		a.termVer.Set(a.termVer.Peek() + 1) // 终端视图换新终端重建
@@ -262,7 +279,7 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 
 // scheduleAutoReconnect 排一轮自动重连；计时期间手动重连/关标签/关设置都作废。
 func (a *app) scheduleAutoReconnect(t *tab, attempt int) {
-	if attempt <= 0 || attempt > maxAutoReconnects {
+	if attempt <= 0 || attempt > maxAutoReconnects || t.manualDiscNow() {
 		return
 	}
 	t.ensureReconnectSignals()
@@ -284,14 +301,14 @@ func (a *app) scheduleAutoReconnect(t *tab, attempt int) {
 }
 
 func (a *app) autoReconnectValid(t *tab, gen int) bool {
-	return a.tabAlive(t) && t.autoGen == gen && t.exited.Peek() &&
+	return a.tabAlive(t) && t.autoGen == gen && t.exited.Peek() && !t.manualDiscNow() &&
 		!t.reconnectingNow() && a.getSettings().AutoReconnect
 }
 
 // maybeReconnect 断线自动重连入口：开启才排第 1 次（已试次数接着数）。
 func (a *app) maybeReconnect(t *tab) {
 	cur := a.getSettings()
-	if !cur.AutoReconnect || t.connID == "" || t.sess == nil || t.reconnects >= maxAutoReconnects {
+	if !cur.AutoReconnect || t.manualDiscNow() || t.connID == "" || t.sess == nil || t.reconnects >= maxAutoReconnects {
 		return
 	}
 	conn := a.cfg.Find(t.connID)
@@ -301,39 +318,106 @@ func (a *app) maybeReconnect(t *tab) {
 	a.scheduleAutoReconnect(t, t.reconnects+1)
 }
 
-// disconnectBanner 终端卡片上方的红色断线横幅，正常连接时不占位。
-func (a *app) disconnectBanner(t *tab) {
-	ui.Show(func() bool { return t.exited.Get() }, func() {
-		ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center),
-			s.Gap(space5), s.Padding(space3, space5), s.Radius(radiusControl),
-			s.Background(cDisconnectBg)).Role(ui.RoleStatus).Children(func() {
-			ui.Text(func() string {
-				auto := 0
-				if t.autoAttempt != nil {
-					auto = t.autoAttempt.Get()
-				}
-				reconnecting := t.reconnecting != nil && t.reconnecting.Get()
-				errText := ""
-				if t.reconnectErr != nil {
-					errText = t.reconnectErr.Get()
-				}
-				return reconnectBannerText(reconnecting, auto, errText)
-			}).Style(s.FontSize(textBody), s.TextColor(cWhite), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).
-				Tooltip(func() string { return t.reconnectErrNow() })
-			ui.Button(func() string {
-				if t.reconnecting != nil && t.reconnecting.Get() {
-					return "连接中…"
-				}
-				return "重新连接"
-			}).Style(s.FontSize(textBody), s.Height(30), s.Padding(0, space5),
-				s.Radius(radiusControl), s.NoShrink(true),
-				s.Background(cWhite), s.TextColor(cDisconnectBg),
-				s.BorderWidth(1), s.BorderColor(cWhite),
-				s.Hover(s.Opacity(0.88)), s.Pressed(s.Opacity(0.76)),
-				s.Disabled(s.Opacity(0.55), s.Cursor(s.CursorDefault))).
-				Disabled(func() bool {
-					return (t.reconnecting != nil && t.reconnecting.Get()) || !a.canReconnect(t)
-				}).OnClick(func() { a.reconnectTab(t) })
+// disconnectTab 主动断开当前会话：终端保留，不触发自动重连。
+func (a *app) disconnectTab(t *tab) bool {
+	if t == nil || t.connID == "" || t.exited == nil || t.exited.Peek() || t.reconnectingNow() {
+		return false
+	}
+	t.ensureReconnectSignals()
+	t.autoGen++ // 作废可能排着的自动重连计时
+	t.manualDisc.Set(true)
+	t.autoAttempt.Set(0)
+	t.reconnectErr.Set("")
+	t.reconnects = 0
+	t.exited.Set(true)
+	a.stopExtWatchers(t)
+	if t.files != nil {
+		t.files.Close()
+		t.files = nil
+	}
+	if t.sess != nil {
+		sess := t.sess
+		go sess.Close() // 关连接触发终端退出回调，manualDisc 挡住自动重连
+	}
+	if a.activeTab.Peek() == t.id {
+		a.showFiles()
+		a.showMonCache()
+	}
+	return true
+}
+
+// toggleConn 切换按钮：已连接点断开，已断开点重连，连接中不理。
+func (a *app) toggleConn(t *tab) {
+	if t == nil || t.reconnectingNow() {
+		return
+	}
+	if t.exited != nil && t.exited.Peek() {
+		a.reconnectTab(t)
+		return
+	}
+	a.disconnectTab(t)
+}
+
+// connToggleState 切换按钮三态，纯判断供单测。
+func connToggleState(t *tab) (label string, enabled bool) {
+	switch {
+	case t == nil || t.connID == "":
+		return "断开连接", false
+	case t.reconnectingNow():
+		return "连接中…", false
+	case t.exited != nil && t.exited.Peek():
+		return "重新连接", true
+	default:
+		return "断开连接", true
+	}
+}
+
+// connToggleBtn 标签条右侧连接/断开小按钮，作用于当前标签；无标签不显示。
+// 已连接绿插头（点断开）、已断开红拔插头（点重连）、连接中转圈禁用。
+func (a *app) connToggleBtn() {
+	ui.Dynamic(func() {
+		t := a.tabByID(a.activeTab.Get())
+		if t == nil {
+			return
+		}
+		// 订阅状态信号，断线/重连时图标跟着变。
+		exited := t.exited.Get()
+		reconnecting := t.reconnecting != nil && t.reconnecting.Get()
+		auto := 0
+		if t.autoAttempt != nil {
+			auto = t.autoAttempt.Get()
+		}
+		manual := t.manualDisc != nil && t.manualDisc.Get()
+		errText := ""
+		if t.reconnectErr != nil {
+			errText = t.reconnectErr.Get()
+		}
+		label, enabled := connToggleState(t)
+		tip := label
+		if exited && !reconnecting {
+			tip = reconnectStatusText(false, auto, errText, manual) + "，点此重新连接"
+		}
+		row := ui.Row().Style(toolBtn, s.Dynamic(func() s.Attr {
+			if reconnecting {
+				return s.TextColor(cAccent)
+			}
+			if exited {
+				return s.TextColor(cRed)
+			}
+			return s.TextColor(cGreen)
+		})).Focusable().Role(ui.RoleButton).Label(label).Tooltip(tip).
+			Disabled(func() bool { return !enabled }).
+			OnClick(func() { a.toggleConn(t) })
+		row.Children(func() {
+			if reconnecting {
+				spinner("连接中")
+				return
+			}
+			icon := iconPlug
+			if exited {
+				icon = iconUnplug
+			}
+			ui.Icon(iconSized(icon, 15)).Style(s.FontSize(textTitle))
 		})
 	})
 }
@@ -342,6 +426,8 @@ func (a *app) disconnectBanner(t *tab) {
 func (a *app) tabMenu(m *ui.Menu, t *tab) {
 	menuStyle(m)
 	menuAdd(m, "重新连接", a.canReconnect(t), func() { a.reconnectTab(t) })
+	_, canDisc := connToggleState(t)
+	menuAdd(m, "断开连接", canDisc && t.exited != nil && !t.exited.Peek(), func() { a.disconnectTab(t) })
 	m.Separator()
 	menuAdd(m, "关闭标签", true, func() { a.closeTabUI(t) })
 }

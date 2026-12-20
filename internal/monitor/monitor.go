@@ -72,15 +72,6 @@ type Sample struct {
 	PageSize                uint64
 }
 
-func pseudoMount(mount string) bool {
-	for _, p := range []string{"/proc", "/sys", "/dev", "/run"} {
-		if mount == p || strings.HasPrefix(mount, p+"/") {
-			return true
-		}
-	}
-	return false
-}
-
 // scanField 从 s[i:] 取下一个空白分隔字段，返回字段与下一位置；
 // 没有字段返回空串与 len(s)。手动扫避免 strings.Fields 每行分配切片，
 // 监控每 2 秒解析一次、进程多时几百行。

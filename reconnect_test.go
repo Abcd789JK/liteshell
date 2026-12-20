@@ -15,24 +15,70 @@ func fakeExitedTab() *tab {
 		sess: &sshconn.Session{}, exited: ui.NewSignal(true), sessionGen: 1}
 }
 
-func TestReconnectBannerText(t *testing.T) {
+func TestReconnectStatusText(t *testing.T) {
 	cases := []struct {
 		reconnecting bool
 		attempt      int
 		errText      string
+		manual       bool
 		want         string
 	}{
-		{false, 0, "", "连接已断开"},
-		{true, 0, "", "连接已断开，正在重新连接…"},
-		{false, 2, "", "连接已断开，正在自动重连（第 2 次）"},
-		{true, 3, "", "连接已断开，正在自动重连（第 3 次）"},
-		{false, 0, "对方拒绝连接", "连接已断开，重连失败：对方拒绝连接"},
+		{false, 0, "", false, "连接已断开"},
+		{false, 0, "", true, "已断开连接"},
+		{true, 0, "", false, "正在重新连接…"},
+		{false, 2, "", false, "连接已断开，正在自动重连（第 2 次）"},
+		{true, 3, "", false, "连接已断开，正在自动重连（第 3 次）"},
+		{false, 0, "对方拒绝连接", false, "连接已断开，重连失败：对方拒绝连接"},
 	}
 	for _, c := range cases {
-		if got := reconnectBannerText(c.reconnecting, c.attempt, c.errText); got != c.want {
-			t.Errorf("reconnectBannerText(%v,%d,%q) = %q, want %q",
-				c.reconnecting, c.attempt, c.errText, got, c.want)
+		if got := reconnectStatusText(c.reconnecting, c.attempt, c.errText, c.manual); got != c.want {
+			t.Errorf("reconnectStatusText(%v,%d,%q,%v) = %q, want %q",
+				c.reconnecting, c.attempt, c.errText, c.manual, got, c.want)
 		}
+	}
+}
+
+func TestConnToggleDisconnect(t *testing.T) {
+	a := fakeApp(t)
+	a.settings.AutoReconnect = true
+	tb := fakeExitedTab()
+	tb.exited.Set(false)
+	a.tabs.Set([]*tab{tb})
+	a.activeTab.Set(tb.id)
+	if label, enabled := connToggleState(tb); label != "断开连接" || !enabled {
+		t.Fatalf("已连接按钮 = %q/%v", label, enabled)
+	}
+	// 主动断开：进已断开态、标 manual、不排自动重连。
+	if !a.disconnectTab(tb) || !tb.exited.Peek() || !tb.manualDiscNow() {
+		t.Fatal("主动断开应进已断开态并标 manual")
+	}
+	if label, enabled := connToggleState(tb); label != "重新连接" || !enabled {
+		t.Fatalf("已断开按钮 = %q/%v", label, enabled)
+	}
+	a.scheduleAutoReconnect(tb, 1)
+	if a.autoReconnectValid(tb, tb.autoGen) {
+		t.Fatal("主动断开后自动重连应作废")
+	}
+	a.maybeReconnect(tb)
+	if tb.autoAttemptNow() != 0 {
+		t.Fatal("主动断开不应排自动重连")
+	}
+	// 再点重连：begin 清 manual，进连接中，按钮禁用。
+	if !a.beginReconnect(tb, 0) || tb.manualDiscNow() {
+		t.Fatal("重连开始应清 manual")
+	}
+	if label, enabled := connToggleState(tb); label != "连接中…" || enabled {
+		t.Fatalf("连接中按钮 = %q/%v", label, enabled)
+	}
+	a.finishReconnectFailure(tb, "对方拒绝连接", 0)
+	// 无连接 ID（快速连接）按钮禁用，断开也不生效。
+	tb.connID = ""
+	tb.exited.Set(false)
+	if _, enabled := connToggleState(tb); enabled || a.disconnectTab(tb) {
+		t.Fatal("快速连接标签切换按钮应禁用")
+	}
+	if label, enabled := connToggleState(nil); enabled || label == "" {
+		t.Fatal("无标签按钮应禁用")
 	}
 }
 
@@ -51,7 +97,7 @@ func TestReconnectStateMachine(t *testing.T) {
 	if a.beginReconnect(tb, 0) || a.canReconnect(tb) {
 		t.Fatal("连接中不应再发起重连")
 	}
-	// 手动失败：横幅保留原因，不自动续。
+	// 手动失败：记原因，不自动续。
 	if next := a.finishReconnectFailure(tb, "对方拒绝连接", 0); next != 0 {
 		t.Fatalf("手动失败不应排自动重连，next=%d", next)
 	}
@@ -67,14 +113,14 @@ func TestReconnectStateMachine(t *testing.T) {
 			t.Fatalf("自动第 %d 次失败后 next=%d, want %d", attempt, next, attempt+1)
 		}
 		if tb.autoAttemptNow() != attempt+1 {
-			t.Fatalf("横幅应显示下一次次数 %d", attempt+1)
+			t.Fatalf("状态应记下一次次数 %d", attempt+1)
 		}
 	}
 	if !a.beginReconnect(tb, maxAutoReconnects) {
 		t.Fatal("自动最后一次应能开始")
 	}
 	if next := a.finishReconnectFailure(tb, "超时", maxAutoReconnects); next != 0 || tb.autoAttemptNow() != 0 {
-		t.Fatal("自动到上限应停，横幅回手动重连")
+		t.Fatal("自动到上限应停，回手动重连")
 	}
 	// 没断线/连接已删不可重连。
 	tb.exited.Set(false)

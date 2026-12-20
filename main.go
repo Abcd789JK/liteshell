@@ -65,9 +65,10 @@ type tab struct {
 	shellPID      int                     // 认准的终端 shell 进程号
 	reconnects    int                     // 自动重连已试次数
 	forwards      []sshconn.ForwardStatus // 转发启动状态，监控列显示
-	reconnecting  *ui.Signal[bool]        // 正在重连（横幅按钮禁用）
+	reconnecting  *ui.Signal[bool]        // 正在重连（切换按钮禁用）
 	autoAttempt   *ui.Signal[int]         // 自动重连第几次，0 为无
-	reconnectErr  *ui.Signal[string]      // 上次重连失败原因，横幅显示
+	reconnectErr  *ui.Signal[string]      // 上次重连失败原因，弹窗与标签提示用
+	manualDisc    *ui.Signal[bool]        // 主动断开，不触发自动重连
 	autoGen       int                     // 自动重连计时作废计数
 	sessionGen    int                     // 会话代数，旧终端退出回调不误报
 }
@@ -286,24 +287,24 @@ type app struct {
 	focusZone     int        // F6 当前区：0 终端 1 命令框 2 底栏 3 工具栏
 
 	// 终端查找条（Ctrl+F）
-	findOpen     *ui.Signal[bool]
-	findQuery    *ui.Signal[string]
-	findStatus   *ui.Signal[string]
-	findTabID    string // 查找作用的标签，切标签时迁移
-	confirmOpen  *ui.Signal[bool]
-	pendingCmd   string
-	monData      *ui.Signal[*monView]
-	monIfaceSel  *ui.Signal[string]
-	monIfaceOpen *ui.Signal[bool]
-	monIfaces    *ui.Signal[[]string]
-	monDraws     []*ui.Element    // 占用条与历史图，数据变时 Repaint
-	monWake      chan struct{}    // 切标签唤醒监控立即采集，不等轮询
-	procSortCPU  *ui.Signal[bool] // 进程表按 CPU 排（默认按内存），不落盘
-	monHoverNet  *ui.Signal[int]  // 网络图悬停采样点下标，-1 为无
-	monHoverLat  *ui.Signal[int]  // 延迟图悬停采样点下标，-1 为无
-	tabScroll    *ui.ScrollState  // 标签区横向滚动位置
-	tabRevealed  string           // 上次滚入可见区的激活标签，避免每帧拉回
-	termVer      *ui.Signal[int]  // 重连换终端后递增，终端视图重建
+	findOpen      *ui.Signal[bool]
+	findQuery     *ui.Signal[string]
+	findStatus    *ui.Signal[string]
+	findTabID     string // 查找作用的标签，切标签时迁移
+	confirmOpen   *ui.Signal[bool]
+	pendingCmd    string
+	monData       *ui.Signal[*monView]
+	monIfaceSel   *ui.Signal[string]
+	monIfaceOpen  *ui.Signal[bool]
+	monIfaces     *ui.Signal[[]string]
+	monDraws      []*ui.Element                                                    // 占用条与历史图，数据变时 Repaint
+	monWake       chan struct{}                                                    // 切标签唤醒监控立即采集，不等轮询
+	procSortCPU   *ui.Signal[bool]                                                 // 进程表按 CPU 排（默认按内存），不落盘
+	monHoverNet   *ui.Signal[int]                                                  // 网络图悬停采样点下标，-1 为无
+	monHoverLat   *ui.Signal[int]                                                  // 延迟图悬停采样点下标，-1 为无
+	tabScroll     *ui.ScrollState                                                  // 标签区横向滚动位置
+	tabRevealed   string                                                           // 上次滚入可见区的激活标签，避免每帧拉回
+	termVer       *ui.Signal[int]                                                  // 重连换终端后递增，终端视图重建
 	reconnectDial func(store.Connection) (*sshconn.Session, sshconn.Config, error) // 单测注入，空为真拨号
 
 	upd *updateState
@@ -726,6 +727,18 @@ func (a *app) termPane() {
 						}).
 						OnClick(func() { a.setActive(t.id) }).
 						Children(func() {
+							// 状态圆点：绿已连接、红已断开、蓝连接中，不占额外行。
+							ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									switch {
+									case t.reconnecting != nil && t.reconnecting.Get():
+										return s.Background(cAccent)
+									case t.exited.Get():
+										return s.Background(cRed)
+									default:
+										return s.Background(cGreen)
+									}
+								}))
 							// 激活标签图标上苹果蓝，非激活灰（macOS 27 激活态上色）。
 							ui.Icon(iconSized(iconServer, 14)).Style(s.FontSize(textEmphasis), s.NoShrink(true),
 								s.Dynamic(func() s.Attr {
@@ -735,6 +748,9 @@ func (a *app) termPane() {
 									return s.TextColor(cMuted)
 								}))
 							ui.Text(func() string {
+								if t.reconnecting != nil && t.reconnecting.Get() {
+									return t.title + "（连接中…）"
+								}
 								if t.exited.Get() {
 									return t.title + "（已断开）"
 								}
@@ -790,6 +806,7 @@ func (a *app) termPane() {
 					}).Style(muted, s.FontSize(textCaption), s.MaxLines(1)).Role(ui.RoleStatus)
 				})
 			})
+			a.connToggleBtn()
 			a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
 		})
 		a.findBar()
@@ -815,14 +832,13 @@ func (a *app) termPane() {
 					return
 				}
 				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(space3)).Children(func() {
-					a.disconnectBanner(t)
 					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4),
 						s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
 						s.Dynamic(func() s.Attr {
 							a.setVer.Get() // 配色变了卡片底色跟着变
 							return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
 						})).Children(func() {
-							terminal.View(t.term).Style(fill).Ref(&a.termEl).Focus()
+						terminal.View(t.term).Style(fill).Ref(&a.termEl).Focus()
 					})
 				})
 			})
@@ -889,7 +905,9 @@ func (a *app) markExitedGen(t *tab, gen int) {
 			a.showFiles()
 			a.showMonCache()
 		}
-		a.maybeReconnect(t)
+		if !t.manualDiscNow() {
+			a.maybeReconnect(t)
+		}
 	})
 }
 
@@ -1179,7 +1197,7 @@ func recoverPanic(where string) {
 func (a *app) verifyHostKey(hostport, fingerprint string) error {
 	err := a.known.Verify(hostport, fingerprint, func(hostport, fingerprint string) bool {
 		return a.alertsMain.ask(&alertReq{
-			kind: alertHostKey, title: "首次连接", hostport: hostport, fp: fingerprint,
+			kind: alertHostKey, title: "首次连接", fp: fingerprint,
 			body:    hostport,
 			detail:  "和服务器上核对一致再信任，确认后保存，以后变了会拒绝连接。",
 			buttons: []alertButton{{label: "取消"}, {label: "信任并连接", primary: true}},
@@ -1188,7 +1206,7 @@ func (a *app) verifyHostKey(hostport, fingerprint string) error {
 	if errors.Is(err, knownhosts.ErrMismatch) {
 		oldFP, _ := a.known.Saved(hostport)
 		a.alertsMain.enqueue(&alertReq{
-			kind: alertMismatch, title: "主机密钥变了", hostport: hostport,
+			kind: alertMismatch, title: "主机密钥变了",
 			fp: fingerprint, oldFP: oldFP, body: hostport + " 的指纹和保存的对不上，已拒绝连接。",
 			detail:  "如果服务器确实重装过，删掉配置目录里的 known_hosts.json 里对应条目再连。",
 			buttons: []alertButton{{label: "知道了", primary: true}},

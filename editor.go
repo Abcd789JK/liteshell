@@ -116,13 +116,6 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 	}()
 }
 
-func endingLabel(ending string) string {
-	if ending == "" {
-		return ""
-	}
-	return "  ·  " + ending
-}
-
 type editorWin struct {
 	app    *app
 	tab    *tab
