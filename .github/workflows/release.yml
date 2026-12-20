@@ -164,9 +164,12 @@ jobs:
               exit 1
             else
               OLD="$(read_version "$BEFORE_SHA")" || exit 1
-              if [ "$VERSION" = "$OLD" ]; then
+              if [ "$VERSION" = "$OLD" ] && git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
                 ACTION="skip"
-                REASON="version 未变化（${OLD}），普通提交不发布"
+                REASON="version 未变化（${OLD}）且 Tag 已存在，普通提交不发布"
+              elif [ "$VERSION" = "$OLD" ]; then
+                # 升版那次发布失败没建 Tag，后续修复提交要能补发当前版
+                REASON="version 未变化（${OLD}）但 Tag 不存在，补发当前版"
               elif ver_gt "$VERSION" "$OLD"; then
                 # 一次 push 跨多个版本只会发最后一个，中间版本静默丢失：直接报错
                 for c in $(git rev-list --reverse "${BEFORE_SHA}..${GITHUB_SHA}"); do
