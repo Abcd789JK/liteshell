@@ -142,7 +142,6 @@ type app struct {
 	connShowDeleted  *ui.Signal[bool]
 	connGroupFilter  *ui.Signal[string] // all / none / g:文件夹名
 	connGroupOptions *ui.Signal[[]string]
-	connSortDesc     *ui.Signal[bool]
 	connCloseAfter   *ui.Signal[bool]
 	connSelGroup     *ui.Signal[string] // 选中的文件夹，空为没选
 	expandedGroups   map[string]bool
@@ -377,7 +376,6 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		connShowDeleted:   ui.NewSignal(false),
 		connGroupFilter:   ui.NewSignal("all"),
 		connGroupOptions:  ui.NewSignalFunc[[]string](nil, nil),
-		connSortDesc:      ui.NewSignal(false),
 		connCloseAfter:    ui.NewSignal(set.CloseConnAfterConnect()),
 		connSelGroup:      ui.NewSignal(""),
 		expandedGroups:    map[string]bool{},

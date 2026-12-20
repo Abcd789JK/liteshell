@@ -227,14 +227,11 @@ func (f Filter) visible(conn Connection) bool {
 	return MatchQuery(conn, f.Query)
 }
 
-func sortConns(conns []Connection, desc bool) {
+func sortConns(conns []Connection) {
 	sort.Slice(conns, func(i, j int) bool {
 		a, b := strings.ToLower(conns[i].Name), strings.ToLower(conns[j].Name)
 		if a == b {
 			return conns[i].ID < conns[j].ID
-		}
-		if desc {
-			return a > b
 		}
 		return a < b
 	})
@@ -250,7 +247,7 @@ type Row struct {
 
 // Rows 按过滤条件组装表格行：文件夹在前（可展开收起），未分组在后；
 // 搜索或只看某个文件夹/未分组时平铺连接。expanded 缺省视为展开。
-func (c *Config) Rows(f Filter, desc bool, expanded map[string]bool) []Row {
+func (c *Config) Rows(f Filter, expanded map[string]bool) []Row {
 	var visible []Connection
 	for _, conn := range c.Connections {
 		if f.visible(conn) {
@@ -258,7 +255,7 @@ func (c *Config) Rows(f Filter, desc bool, expanded map[string]bool) []Row {
 		}
 	}
 	flat := func(conns []Connection) []Row {
-		sortConns(conns, desc)
+		sortConns(conns)
 		rows := make([]Row, len(conns))
 		for i, conn := range conns {
 			rows[i] = Row{Group: conn.Group, Conn: conn}
@@ -285,9 +282,6 @@ func (c *Config) Rows(f Filter, desc bool, expanded map[string]bool) []Row {
 		}
 	}
 	groups := c.GroupNames()
-	if desc {
-		sort.Sort(sort.Reverse(sort.StringSlice(groups)))
-	}
 	var rows []Row
 	for _, g := range groups {
 		children := byGroup[g]

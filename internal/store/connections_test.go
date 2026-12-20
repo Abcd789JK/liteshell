@@ -20,11 +20,11 @@ func TestSoftDeleteRestorePurge(t *testing.T) {
 	if !cfg.Find("1").Deleted {
 		t.Fatal("软删除后应标记 Deleted")
 	}
-	rows := cfg.Rows(Filter{}, false, nil)
+	rows := cfg.Rows(Filter{}, nil)
 	if len(rows) != 1 || rows[0].Conn.ID != "2" {
 		t.Fatalf("默认应隐藏已删除: %+v", rows)
 	}
-	rows = cfg.Rows(Filter{ShowDeleted: true}, false, nil)
+	rows = cfg.Rows(Filter{ShowDeleted: true}, nil)
 	if len(rows) != 2 {
 		t.Fatalf("勾显示已删除应都列: %+v", rows)
 	}
@@ -46,7 +46,7 @@ func TestSearchFilter(t *testing.T) {
 	for q, want := range map[string]string{
 		"server-1": "1", "示例": "1", "192.0.2": "2", "ADMIN": "2", "servers": "1", "没有": "",
 	} {
-		rows := cfg.Rows(Filter{Query: q}, false, nil)
+		rows := cfg.Rows(Filter{Query: q}, nil)
 		if want == "" {
 			if len(rows) != 0 {
 				t.Fatalf("搜索 %q 应无结果: %+v", q, rows)
@@ -66,7 +66,7 @@ func TestGroupFilterAndRows(t *testing.T) {
 			conn("1", "b", "vps"), conn("2", "a", "vps"), conn("3", "c", ""),
 		},
 	}
-	rows := cfg.Rows(Filter{}, false, nil)
+	rows := cfg.Rows(Filter{}, nil)
 	// 文件夹在前（vps、空文件夹按名序），子连接缩进列，未分组最后
 	var kinds []string
 	for _, r := range rows {
@@ -83,23 +83,23 @@ func TestGroupFilterAndRows(t *testing.T) {
 		t.Fatalf("文件夹计数不对: %+v", rows[0])
 	}
 	// 收起 vps 只剩文件夹行
-	rows = cfg.Rows(Filter{}, false, map[string]bool{"vps": false})
+	rows = cfg.Rows(Filter{}, map[string]bool{"vps": false})
 	if len(rows) != 3 {
 		t.Fatalf("收起后应 3 行: %+v", rows)
 	}
 	// 只看 vps / 只看未分组
-	rows = cfg.Rows(Filter{GroupSet: true, Group: "vps"}, false, map[string]bool{"vps": false})
+	rows = cfg.Rows(Filter{GroupSet: true, Group: "vps"}, map[string]bool{"vps": false})
 	if len(rows) != 3 || !rows[0].Folder {
 		t.Fatalf("只看 vps 应文件夹行+2 连接: %+v", rows)
 	}
-	rows = cfg.Rows(Filter{GroupSet: true, Group: ""}, false, nil)
+	rows = cfg.Rows(Filter{GroupSet: true, Group: ""}, nil)
 	if len(rows) != 1 || rows[0].Conn.Name != "c" {
 		t.Fatalf("只看未分组不对: %+v", rows)
 	}
-	// 降序
-	rows = cfg.Rows(Filter{GroupSet: true, Group: "vps"}, true, nil)
-	if rows[1].Conn.Name != "b" || rows[2].Conn.Name != "a" {
-		t.Fatalf("降序不对: %+v", rows)
+	// 文件夹内按名称升序
+	rows = cfg.Rows(Filter{GroupSet: true, Group: "vps"}, nil)
+	if rows[1].Conn.Name != "a" || rows[2].Conn.Name != "b" {
+		t.Fatalf("升序不对: %+v", rows)
 	}
 }
 

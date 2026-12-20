@@ -113,7 +113,7 @@ func (a *app) connWindowView() {
 		return a.selected.Get() != "" || a.connSelGroup.Get() != ""
 	}
 	ui.Column().Style(fill, s.Background(cZebra), s.Padding(space5), s.Gap(10)).Children(func() {
-		// 工具栏一排：新建/文件夹/删除/排序/密钥 | 显示已删除/筛选/搜索
+		// 工具栏一排：新建/文件夹/删除/展开收起/密钥 | 显示已删除/筛选/搜索
 		ui.Row().Style(s.Gap(space1), s.Align(s.Center)).Children(func() {
 			always := func() bool { return true }
 			a.toolTextBtn(iconPlus, "新建连接", always, func() {
@@ -122,12 +122,23 @@ func (a *app) connWindowView() {
 			a.toolTextBtn(iconNewDir, "新建文件夹", always, func() { a.openFolderForm("") })
 			a.iconBtn(iconClose, "删除选中", hasSel, a.deleteSelected)
 			ui.Dynamic(func() {
-				icon, tip := iconSortAsc, "按名称升序，点切换降序"
-				if a.connSortDesc.Get() {
-					icon, tip = iconSortDesc, "按名称降序，点切换升序"
+				a.expandedVer.Get()
+				// 有收起的文件夹就一键展开，全部展开就一键收起。
+				expand := false
+				for _, g := range a.cfg.GroupNames() {
+					if v, ok := a.expandedGroups[g]; ok && !v {
+						expand = true
+					}
+				}
+				icon, tip := iconCollapseAll, "收起全部文件夹"
+				if expand {
+					icon, tip = iconExpandAll, "展开全部文件夹"
 				}
 				a.iconBtn(icon, tip, always, func() {
-					a.connSortDesc.Set(!a.connSortDesc.Peek())
+					for _, g := range a.cfg.GroupNames() {
+						a.expandedGroups[g] = expand
+					}
+					a.expandedVer.Set(a.expandedVer.Peek() + 1)
 				})
 			})
 			a.toolTextBtn(iconKey, "密钥管理", always, a.openKeyWindow)
@@ -284,7 +295,7 @@ func (a *app) connFilter() store.Filter {
 func (a *app) connRows() {
 	a.expandedVer.Get()
 	a.conns.Get() // 配置变化靠它触发重画
-	rows := a.cfg.Rows(a.connFilter(), a.connSortDesc.Get(), a.expandedGroups)
+	rows := a.cfg.Rows(a.connFilter(), a.expandedGroups)
 	if len(rows) == 0 {
 		if strings.TrimSpace(a.connSearch.Peek()) != "" {
 			emptyState(iconSearch, "没有匹配的连接", "换个关键词试试。", func() {
