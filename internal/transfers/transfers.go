@@ -1,0 +1,201 @@
+// Package transfers 是传输页签的记录模型，与界面解耦，可从后台 goroutine 调用。
+package transfers
+
+import (
+	"sync"
+	"time"
+)
+
+// Direction 传输方向。
+type Direction int
+
+const (
+	Upload Direction = iota
+	Download
+)
+
+// Status 传输状态。
+type Status int
+
+const (
+	Running Status = iota
+	Done
+	Failed
+	Queued // 排队中，还没轮到；放最后不改已有状态的数值
+)
+
+// Record 一条传输记录，文件夹递归传输算一条。
+type Record struct {
+	ID       int64
+	Dir      Direction
+	Name     string
+	Local    string
+	Remote   string
+	Size     int64 // 总字节，未知为 0，进度回调可后补
+	Done     int64
+	Status   Status
+	Err      string
+	Started  time.Time
+	Finished time.Time
+}
+
+// Percent 完成百分比；排队中未开始、总量未知且未完成时返回 -1（界面按 Status 显示排队中）。
+func (r Record) Percent() int {
+	if r.Status == Done {
+		return 100
+	}
+	if r.Status == Queued {
+		return -1
+	}
+	if r.Size <= 0 {
+		return -1
+	}
+	p := int(r.Done * 100 / r.Size)
+	if p > 100 {
+		return 100
+	}
+	return p
+}
+
+// Registry 传输记录登记处，最新在前。
+type Registry struct {
+	mu      sync.Mutex
+	seq     int64
+	records []*Record
+	now     func() time.Time
+}
+
+func New() *Registry { return &Registry{now: time.Now} }
+
+// Start 登记一条进行中的传输，返回记录 id。
+func (r *Registry) Start(dir Direction, name, local, remote string, size int64) int64 {
+	return r.add(dir, name, local, remote, size, Running)
+}
+
+// StartQueued 登记一条排队中的传输，轮到时用 MarkRunning 转进行中。
+func (r *Registry) StartQueued(dir Direction, name, local, remote string, size int64) int64 {
+	return r.add(dir, name, local, remote, size, Queued)
+}
+
+func (r *Registry) add(dir Direction, name, local, remote string, size int64, status Status) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	rec := &Record{ID: r.seq, Dir: dir, Name: name, Local: local,
+		Remote: remote, Size: size, Status: status, Started: r.now()}
+	r.records = append([]*Record{rec}, r.records...)
+	return rec.ID
+}
+
+// MarkRunning 把排队中的记录转进行中并刷新 Started；已是其他状态不动，返回是否转了。
+func (r *Registry) MarkRunning(id int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec := r.find(id)
+	if rec == nil || rec.Status != Queued {
+		return false
+	}
+	rec.Status = Running
+	rec.Started = r.now()
+	return true
+}
+
+func (r *Registry) find(id int64) *Record {
+	for _, rec := range r.records {
+		if rec.ID == id {
+			return rec
+		}
+	}
+	return nil
+}
+
+// Progress 更新进度，total 大于 0 时一并更新总量（文件夹传输总量后到）。
+func (r *Registry) Progress(id, done, total int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec := r.find(id)
+	if rec == nil || rec.Status != Running {
+		return
+	}
+	rec.Done = done
+	if total > 0 {
+		rec.Size = total
+	}
+}
+
+// Finish 收尾：err 为 nil 算完成并补满进度，否则记失败原因；排队中也可直接收尾（取消/未开始就失败）。
+func (r *Registry) Finish(id int64, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec := r.find(id)
+	if rec == nil || (rec.Status != Running && rec.Status != Queued) {
+		return
+	}
+	rec.Finished = r.now()
+	if err != nil {
+		rec.Status = Failed
+		rec.Err = err.Error()
+		return
+	}
+	rec.Status = Done
+	if rec.Size > 0 {
+		rec.Done = rec.Size
+	}
+}
+
+// List 全部记录的副本，最新在前。
+func (r *Registry) List() []Record {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Record, len(r.records))
+	for i, rec := range r.records {
+		out[i] = *rec
+	}
+	return out
+}
+
+// FinishedCount 已完成/失败的条数（清空按钮可用态）；排队和进行中的不算。
+func (r *Registry) FinishedCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, rec := range r.records {
+		if rec.Status == Done || rec.Status == Failed {
+			n++
+		}
+	}
+	return n
+}
+
+// ClearFinished 只清已完成和失败的，排队与进行中的保留；返回清掉的记录供撤销。
+func (r *Registry) ClearFinished() []Record {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kept := r.records[:0]
+	var removed []Record
+	for _, rec := range r.records {
+		if rec.Status == Running || rec.Status == Queued {
+			kept = append(kept, rec)
+		} else {
+			removed = append(removed, *rec)
+		}
+	}
+	r.records = kept
+	return removed
+}
+
+// Restore 把 ClearFinished 清掉的记录放回（撤销），已存在的 ID 不重复加。
+func (r *Registry) Restore(records []Record) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seen := map[int64]bool{}
+	for _, rec := range r.records {
+		seen[rec.ID] = true
+	}
+	for i := range records {
+		if !seen[records[i].ID] {
+			rec := records[i]
+			r.records = append(r.records, &rec)
+		}
+	}
+}

@@ -1,0 +1,914 @@
+package main
+
+// 无头 UI 截图测试：用 MyGo ui.NewTester 渲染各面板，断言画面非空、
+// 关键文案在场；设 LITESHELL_SHOT_DIR 时把 PNG 写到该目录人工看图。
+
+import (
+	"image/png"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Abcd789JK/liteshell/internal/cmdhist"
+	"github.com/Abcd789JK/liteshell/internal/dirtree"
+	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/Abcd789JK/liteshell/internal/knownhosts"
+	"github.com/Abcd789JK/liteshell/internal/monitor"
+	"github.com/Abcd789JK/liteshell/internal/settings"
+	"github.com/Abcd789JK/liteshell/internal/sshconn"
+	"github.com/Abcd789JK/liteshell/internal/store"
+	"github.com/Abcd789JK/liteshell/internal/transfers"
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+)
+
+// fakeHist 造一条起伏的历史序列（截图看细线密度），峰值正好 peak。
+func fakeHist(peak, phase float64, n int) []float64 {
+	vals := make([]float64, n)
+	for i := range vals {
+		f := 0.35 + 0.3*float64((i*7+int(phase*10))%10)/10
+		if i%9 == 4 {
+			f = 0.85
+		}
+		vals[i] = peak * f
+	}
+	vals[n/2] = peak
+	return vals
+}
+
+// fakeLatHist 延迟序列：40 上下小抖，一次 60 峰值，末值 42。
+func fakeLatHist() []float64 {
+	vals := make([]float64, 30)
+	for i := range vals {
+		vals[i] = 40 + float64((i*3)%7)
+	}
+	vals[17] = 60
+	vals[29] = 42
+	return vals
+}
+
+// fakeApp 造一份假数据 app：地址用保留段，不碰真实配置与钥匙串。
+func fakeApp(t *testing.T) *app {
+	t.Helper()
+	cfg := &store.Config{
+		Groups: []string{"servers"},
+		Connections: []store.Connection{
+			{ID: "c1", Name: "server-1", Group: "servers", Host: "192.0.2.10", Port: 22, User: "root", Auth: "password", Note: "示例一"},
+			{ID: "c2", Name: "server-2", Group: "servers", Host: "192.0.2.20", Port: 22, User: "root", Auth: "password"},
+			{ID: "c3", Name: "server-3", Host: "192.0.2.30", Port: 2200, User: "user", Auth: "key", Note: "示例三"},
+		},
+	}
+	set := settings.Default()
+	set.RecentConnections = []string{"c1", "c3"}
+	a := newApp(filepath.Join(t.TempDir(), "config.json"), cfg,
+		&knownhosts.Store{}, set, filepath.Join(t.TempDir(), "settings.json"), false)
+	a.expandedGroups["servers"] = true
+	a.monData.Set(&monView{
+		host: "192.0.2.10", uptime: "4 天", load: [3]float64{0.12, 0.08, 0.03}, hasData: true,
+		cpuPct: 23, cpuKnown: true, memPct: 41, memText: "193M/470M",
+		swapPct: 0, swapText: "0/0",
+		procs: []monitor.Proc{
+			{PID: 812, Name: "worker", RSSKB: 51200, CPU: 3.2},
+			{PID: 401, Name: "sshd", RSSKB: 9216, CPU: 0.4},
+			{PID: 1, Name: "systemd", RSSKB: 12288, CPU: 0.1},
+		},
+		iface: "eth0", ifaces: []monitor.IfaceRate{{Name: "lo", RxPerSec: 900000, TxPerSec: 900000}, {Name: "eth0", RxPerSec: 128000, TxPerSec: 64000}}, rxRate: 128000, txRate: 64000, rateKnown: true,
+		netRx: fakeHist(128000, 0.9, 30), netTx: fakeHist(64000, 2.1, 30),
+		netMax: 128000, latencyMs: 42, latKnown: true,
+		latHist: fakeLatHist(), latMax: 60,
+		disks: []monitor.Disk{
+			{Mount: "/", TotalKB: 5140000, UsedKB: 2600000, AvailKB: 2540000},
+			{Mount: "/dev", TotalKB: 228000, AvailKB: 228000},
+			{Mount: "/dev/shm", TotalKB: 8000000, AvailKB: 7900000},
+			{Mount: "/run", TotalKB: 46000, UsedKB: 1200, AvailKB: 44800},
+			{Mount: "/run/lock", TotalKB: 5120, AvailKB: 5120},
+			{Mount: "/sys/fs/cgroup", TotalKB: 8000000, AvailKB: 8000000},
+			{Mount: "/var/lib/docker/overlay2/abc/merged", TotalKB: 5140000, UsedKB: 2600000, AvailKB: 2540000},
+			{Mount: "/boot", TotalKB: 1000000, UsedKB: 200000, AvailKB: 800000},
+			{Mount: "/home", TotalKB: 20000000, UsedKB: 5000000, AvailKB: 15000000},
+			{Mount: "/tmp", TotalKB: 8000000, UsedKB: 100000, AvailKB: 7900000},
+			{Mount: "/mnt/data", TotalKB: 100000000, UsedKB: 90000000, AvailKB: 10000000},
+			{Mount: "/mnt/backup", TotalKB: 200000000, UsedKB: 50000000, AvailKB: 150000000},
+			{Mount: "/proc/sys/kernel/random/boot_id", TotalKB: 10240, AvailKB: 10240},
+			{Mount: "/dev/pts", TotalKB: 0, AvailKB: 0},
+			{Mount: "/run/user/1000", TotalKB: 1600000, AvailKB: 1600000},
+			{Mount: "/snap/core", TotalKB: 100000, UsedKB: 100000, AvailKB: 0},
+		},
+	})
+	a.monIfaces.Set([]string{"lo", "eth0"})
+	a.fileReady.Set(true)
+	a.filePath.Set("/root")
+	a.fileMsg.Set("")
+	a.fileList.Set([]files.Entry{
+		{Name: "app", IsDir: true, ModTime: time.Now(), Mode: 0o755 | os.ModeDir},
+		{Name: "config.yaml", Size: 8192, ModTime: time.Now(), Mode: 0o644},
+		{Name: "install.sh", Size: 45056, ModTime: time.Now(), Mode: 0o755},
+		{Name: "backup.tar.gz", Size: 1048576, ModTime: time.Now(), Mode: 0o600},
+		{Name: "photo.png", Size: 204800, ModTime: time.Now(), Mode: 0o644},
+		{Name: "notes.md", Size: 1024, ModTime: time.Now(), Mode: 0o644},
+	})
+	return a
+}
+
+// shot 渲染一帧、断言非空并按需存图。
+func shot(t *testing.T, name string, view func(), w, h float32, wantTexts ...string) {
+	shotDark(t, name, view, w, h, false, wantTexts...)
+}
+
+// shotDark 同 shot，可深色渲染（二级窗口深色自查）。
+func shotDark(t *testing.T, name string, view func(), w, h float32, dark bool, wantTexts ...string) {
+	t.Helper()
+	tt := ui.NewTesterWith(view, w, h, ui.TesterOptions{Dark: dark})
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame() // 第二帧让滚动/箭头显隐后的布局稳定下来
+	img := tt.Image()
+	if img == nil || img.Bounds().Dx() == 0 {
+		t.Fatalf("%s: 渲染结果为空", name)
+	}
+	colors := map[[4]uint8]bool{}
+	for y := 0; y < img.Bounds().Dy(); y += 7 {
+		for x := 0; x < img.Bounds().Dx(); x += 7 {
+			c := img.RGBAAt(x, y)
+			colors[[4]uint8{c.R, c.G, c.B, c.A}] = true
+		}
+	}
+	if len(colors) < 8 {
+		t.Fatalf("%s: 画面近乎纯色（%d 色），疑似没画出来", name, len(colors))
+	}
+	for _, s := range wantTexts {
+		if !tt.HasText(s) {
+			t.Errorf("%s: 缺文案 %q，现有 %v", name, s, tt.Texts())
+		}
+	}
+	if dir := os.Getenv("LITESHELL_SHOT_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// saveTesterShot 把已渲染的 Tester 画面存 PNG（右键菜单这类要先交互的场景）。
+func saveTesterShot(t *testing.T, name string, tt *ui.Tester) {
+	t.Helper()
+	dir := os.Getenv("LITESHELL_SHOT_DIR")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, name+".png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// menuHas 断言右键菜单里有这些项。
+func menuHas(t *testing.T, tt *ui.Tester, want ...string) {
+	t.Helper()
+	items := tt.Menu()
+	joined := strings.Join(items, "|")
+	for _, w := range want {
+		if !strings.Contains(joined, w) {
+			t.Errorf("菜单缺 %q，现有 %v", w, items)
+		}
+	}
+}
+
+func TestUIShots(t *testing.T) {
+	a := fakeApp(t)
+	// 五档窗口尺寸：三栏按默认比例公式摆，逐张看裁切/折行/遮挡。
+	for _, sz := range [][2]int{{900, 560}, {1280, 800}, {1440, 900}, {1920, 1080}, {2560, 1440}} {
+		left, bottom, tree := settings.DefaultLayout(sz[0], sz[1])
+		a.leftW.Set(left)
+		a.sftpH.Set(bottom)
+		a.treeW.Set(tree)
+		shot(t, "main-"+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), a.view,
+			float32(sz[0]), float32(sz[1]), "系统信息", "快速连接", "连接管理", "文件", "传输", "命令")
+	}
+	d := settings.Default().Window
+	a.leftW.Set(d.LeftW)
+	a.sftpH.Set(d.BottomH)
+	a.treeW.Set(d.TreeW)
+	shot(t, "main", a.view, 1280, 820, "系统信息", "快速连接", "文件", "传输", "命令")
+	// 保存布局 244+200 在 900 窗口：组合约束钳回，文件表全列可见。
+	a.leftW.Set(244)
+	a.treeW.Set(200)
+	a.clampLayoutFor(900)
+	shot(t, "main-narrow", a.view, 900, 600, "系统信息", "文件名", "大小", "类型", "修改时间", "权限", "用户组", "config.yaml")
+	if a.leftW.Peek()+a.treeW.Peek() > 900-504 {
+		t.Errorf("900 窗口监控+目录树应钳到 %v 内，实测 %v+%v", 900-504, a.leftW.Peek(), a.treeW.Peek())
+	}
+	shot(t, "connwin", a.connWindowView, 980, 640, "新建连接", "密钥管理", "名称", "主机")
+	shot(t, "monitor", a.monitorPane, 220, 820, "系统信息", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
+	// 最小宽 200：运行/负载分两行不截断，关键文案都在。
+	shot(t, "monitor-min", a.monitorPane, 200, 820, "系统信息", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "路径", "可用/大小")
+	// 高窗口：16 个挂载点应全展开（末行 /snap/core 在场），不内滚动、不留大片空白。
+	shot(t, "main-tall", a.view, 1280, 1000, "系统信息", "/snap/core")
+	shot(t, "monitor-tall", a.monitorPane, 220, 1200, "系统信息", "/snap/core")
+	// 矮窗口：上面内容不被挤没，磁盘区保最小高、靠滚动看全。
+	shot(t, "monitor-short", a.monitorPane, 220, 560, "系统信息", "路径")
+	// 网卡下拉展开：每行速率在场，面板左缘与触发框对齐。
+	a.monIfaceOpen.Set(true)
+	shot(t, "monitor-iface", a.view, 1280, 820, "eth0", "lo", "↑62.5K ↓125K")
+	a.monIfaceOpen.Set(false)
+	shot(t, "files", a.filesPane, 900, 420, "文件名", "大小", "类型", "修改时间", "权限", "用户组", "0/0", "文件夹", "YAML 文件", "搜索文件")
+	// 窄窗：工具栏一排、右侧按钮不裁（跟随 cd 在场）。
+	shot(t, "files-narrow", a.filesPane, 640, 420, "跟随 cd", "上一级", "上传文件", "搜索文件")
+	shot(t, "files-wide", a.filesPane, 1400, 420, "跟随 cd", "搜索文件", "文件名", "用户组")
+	{
+		tt := ui.NewTester(a.filesPane, 1400, 420)
+		tt.Frame()
+		tt.Frame()
+		name, ok1 := tt.Find("文件名")
+		size, ok2 := tt.Find("大小")
+		owner, ok3 := tt.Find("用户组")
+		if !ok1 || !ok2 || !ok3 {
+			t.Fatalf("宽窗文件表元素缺失 name=%v size=%v owner=%v", ok1, ok2, ok3)
+		}
+		if size.X-name.X > 420+24 {
+			t.Errorf("宽窗文件名列应封顶约 420，大小列 x 偏移 %v", size.X-name.X)
+		}
+		if owner.X+owner.W > 1400-120 {
+			t.Errorf("宽窗右列不应贴右缘，owner 右缘 %v", owner.X+owner.W)
+		}
+		tt.Close()
+	}
+	shot(t, "files-medium", a.filesPane, 1100, 420, "跟随 cd", "搜索文件")
+	// 目录打开失败提示条：浅底一行人话+关闭钮，列表不清空。
+	a.fileNotice.Set("没有权限打开 lost+found")
+	a.fileNoticeDetail.Set("permission denied")
+	shot(t, "files-notice", a.filesPane, 900, 420, "没有权限打开 lost+found", "关闭提示", "app")
+	a.fileNotice.Set("")
+	a.fileNoticeDetail.Set("")
+	// 密集文件表：40 项两档宽度数一屏行数（行高 22、表头 24）。
+	dense := make([]files.Entry, 0, 40)
+	for i := 1; i <= 40; i++ {
+		dense = append(dense, files.Entry{
+			Name: "file-" + strconv.Itoa(i) + ".txt", Size: int64(i * 1024),
+			ModTime: time.Now(), Mode: 0o644,
+		})
+	}
+	savedList := a.fileList.Peek()
+	a.fileList.Set(dense)
+	shot(t, "files-dense-wide", a.filesPane, 1400, 420, "file-1.txt", "大小", "修改时间")
+	shot(t, "files-dense-narrow", a.filesPane, 900, 420, "file-1.txt", "大小", "修改时间", "权限")
+	a.fileList.Set(savedList)
+	// 右键菜单三态：目录树、文件选中、空白未选中。假标签带 sess/files
+	// 占位让菜单可用态成立，菜单构建不发网络请求。
+	menuTab := &tab{id: "tm", title: "hk", host: "192.0.2.10",
+		sess: &sshconn.Session{}, files: &files.Client{},
+		fileDir: "/root", fileHome: "/root", exited: ui.NewSignal(false),
+		tree: dirtree.New()}
+	menuTab.tree.SetChildren("/", []string{"etc", "home", "root", "usr", "var"})
+	a.tabs.Set([]*tab{menuTab})
+	a.activeTab.Set("tm")
+	ttTree := ui.NewTester(a.filesPane, 1400, 560)
+	ttTree.Frame()
+	if err := ttTree.RightClick("/etc"); err != nil {
+		t.Fatalf("目录树右键失败: %v", err)
+	}
+	ttTree.Frame()
+	menuHas(t, ttTree, "刷新", "新建文件夹", "重命名", "删除", "快速删除", "复制路径", "下载", "上传", "修改权限")
+	saveTesterShot(t, "menu-tree", ttTree)
+	ttTree.Close()
+	ttFile := ui.NewTester(a.filesPane, 1400, 560)
+	ttFile.Frame()
+	if err := ttFile.RightClick("config.yaml"); err != nil {
+		t.Fatalf("文件右键失败: %v", err)
+	}
+	ttFile.Frame()
+	menuHas(t, ttFile, "刷新", "打开", "编辑", "复制", "粘贴",
+		"复制路径", "下载", "下载到", "上传文件", "打包传输", "新建文件",
+		"重命名", "删除", "快速删除", "修改权限")
+	saveTesterShot(t, "menu-file", ttFile)
+	ttFile.Close()
+	a.fileSel.Set("")
+	ttBlank := ui.NewTester(a.filesPane, 1400, 560)
+	ttBlank.Frame()
+	ttBlank.RightClickAt(ui.Point{X: 900, Y: 520})
+	ttBlank.Frame()
+	menuHas(t, ttBlank, "刷新", "后退", "前进", "复制当前目录路径", "打包传输", "新建文件夹")
+	saveTesterShot(t, "menu-blank", ttBlank)
+	ttBlank.Close()
+	a.tabs.Set(nil)
+	a.activeTab.Set("")
+	a.treeSel = ""
+	// 底栏收起/展开两态：收起只留页签条，展开恢复高度。
+	a.bottomHidden.Set(true)
+	a.sftpH.Set(bottomBarH)
+	shot(t, "main-bottom-hidden", a.view, 1440, 900, "文件", "传输", "命令", "展开底栏")
+	a.bottomHidden.Set(false)
+	_, bottomH, _ := a.defaultLayout()
+	a.sftpH.Set(bottomH)
+	shot(t, "main-bottom-shown", a.view, 1440, 900, "文件", "传输", "命令", "收起底栏")
+	// 监控数据过期标注：保留上次数据 + 次要色小字，不闪断开态。
+	stale := *a.monData.Peek()
+	stale.status, stale.stale = "数据更新失败，显示上次数据", true
+	a.monData.Set(&stale)
+	shot(t, "monitor-stale", a.monitorPane, 220, 820, "数据更新失败，显示上次数据", "运行 4 天")
+	fresh := stale
+	fresh.status, fresh.stale = "", false
+	a.monData.Set(&fresh)
+	// 搜索展开态：行内中等宽搜索框，窄窗先缩搜索框仍一排。
+	a.fileSearch.Set(true)
+	shot(t, "files-search", a.filesPane, 1400, 420, "关闭搜索", "跟随 cd")
+	shot(t, "files-search-narrow", a.filesPane, 900, 420, "关闭搜索", "跟随 cd")
+	a.fileSearch.Set(false)
+	// 查找条打开的样子。
+	a.findOpen.Set(true)
+	a.findQuery.Set("error")
+	a.findStatus.Set("2 / 5")
+	shot(t, "findbar", a.termPane, 900, 500, "2 / 5", "关闭查找")
+	a.findOpen.Set(false)
+	// 命令补全下拉：命令框在终端列底部，有标签才显示，先挂一个假标签。
+	shotTerm, err := terminal.New(a.termOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: shotTerm, exited: ui.NewSignal(false)}})
+	a.activeTab.Set("t1")
+	a.cmdInput.Set("docker p")
+	a.cmdSuggest.Set([]string{"docker ps", "docker ps -a", "docker pull"})
+	shot(t, "cmdsuggest", a.termPane, 900, 500, "docker ps", "Tab", "发送", "历史")
+	a.cmdSuggest.Set(nil)
+	a.cmdInput.Set("")
+	// 历史列表弹出：命令框上方，最近在前、重复只出一次。
+	hist, err := cmdhist.Load(filepath.Join(t.TempDir(), "history.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"ls -la /root", "systemctl status nginx", "docker ps -a",
+		"journalctl -u nginx -n 50", "ls -la /root", "df -h", "free -m", "ss -tlnp"} {
+		if err := hist.Add(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.cmdHist = hist
+	a.cmdHistOpen.Set(true)
+	shot(t, "cmdhistory", a.view, 1440, 900, "历史", "ss -tlnp", "ls -la /root", "systemctl status nginx")
+	a.cmdHistOpen.Set(false)
+	// 命令框位置：贴终端列底部、在底部面板页签上方，左缘不进监控栏。
+	ttCmd := ui.NewTester(a.view, 1440, 900)
+	ttCmd.Frame()
+	send, ok1 := ttCmd.Find("发送")
+	fileTab, ok2 := ttCmd.Find("文件")
+	if !ok1 || !ok2 {
+		t.Fatalf("命令框/文件页签缺失 send=%v file=%v", ok1, ok2)
+	}
+	if send.Y >= fileTab.Y {
+		t.Errorf("命令框应在底部面板上方 send.Y=%v file.Y=%v", send.Y, fileTab.Y)
+	}
+	if send.X < 245 {
+		t.Errorf("命令框不应横跨监控栏 send.X=%v", send.X)
+	}
+	// 页签条收窄：页签高 24（点击区下限），整条 35，别再涨回去。
+	if fileTab.H < 24 || fileTab.H > 26 {
+		t.Errorf("底部页签高度应为 24 左右，实际 %v", fileTab.H)
+	}
+	ttCmd.Close()
+	a.tabs.Set(nil)
+	a.activeTab.Set("")
+	// 空连接列表：中间大号新增按钮；旧的底部行和双击提示不在了。
+	empty := fakeApp(t)
+	empty.conns.Set(nil)
+	empty.recent.Set(nil)
+	shot(t, "main-empty", empty.view, 1440, 900, "还没有连接", "＋ 新建连接", "连接管理")
+	// 有终端标签：连接管理缩成图标按钮，文字按钮不在场。
+	withTab := fakeApp(t)
+	term, err := terminal.New(withTab.termOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	withTab.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: term, exited: ui.NewSignal(false)}})
+	withTab.activeTab.Set("t1")
+	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "发送", "历史")
+	ttTab := ui.NewTester(withTab.view, 1440, 900)
+	ttTab.Frame()
+	// 图标按钮的无障碍 Label 是「连接管理」，HasText 能查到它；
+	// 画面上是文件夹图标不是文字按钮，靠 main-tab 截图人工确认。
+	if !ttTab.HasText("连接管理") {
+		t.Error("有标签时连接管理图标按钮的 Label 不在场")
+	}
+	ttTab.Close()
+	// 多标签溢出：14 个标签在 900×560 窄窗横向滚动，左右按钮固定，
+	// 激活的最后一个滚入可见区。
+	many := fakeApp(t)
+	manyTabs := make([]*tab, 0, 14)
+	for i := 1; i <= 14; i++ {
+		manyTabs = append(manyTabs, &tab{
+			id: "t" + strconv.Itoa(i), title: "server-" + strconv.Itoa(i),
+			host: "192.0.2.10", term: term, exited: ui.NewSignal(false),
+		})
+	}
+	many.tabs.Set(manyTabs)
+	many.activeTab.Set("t14")
+	left, bottom, tree := settings.DefaultLayout(900, 560)
+	many.leftW.Set(left)
+	many.sftpH.Set(bottom)
+	many.treeW.Set(tree)
+	shot(t, "main-many-tabs", many.view, 900, 560, "server-14", "向左滚标签")
+	// 进程表头排序两态：默认内存带 ↓，切 CPU 后箭头跟过去且立即重排
+	// （把 systemd 的 CPU 抬到最高，两种排序首行不同才看得出）。
+	shot(t, "monitor-sort-mem", a.monitorPane, 244, 820, "内存 ↓", "CPU", "worker")
+	procs := append([]monitor.Proc(nil), a.monData.Peek().procs...)
+	procs[2].CPU = 9.9
+	nv := *a.monData.Peek()
+	nv.procs = procs
+	a.monData.Set(&nv)
+	a.setProcSort(true)
+	if got := a.monData.Peek().procs[0].Name; got != "systemd" {
+		t.Errorf("按 CPU 排序后首行 = %s, want systemd（9.9 最高）", got)
+	}
+	shot(t, "monitor-sort-cpu", a.monitorPane, 244, 820, "内存", "CPU ↓", "systemd")
+	a.setProcSort(false)
+	if got := a.monData.Peek().procs[0].Name; got != "worker" {
+		t.Errorf("切回内存排序首行 = %s, want worker", got)
+	}
+	tt := ui.NewTester(a.view, 1440, 900)
+	tt.Frame()
+	if tt.HasText("双击直接连接") {
+		t.Error("双击直接连接提示还在")
+	}
+	tt.Close()
+	a.syncSettingSignals()
+	shot(t, "settings", a.settingsWindowView, 760, 560, "外观", "终端", "连接", "监控", "文件", "命令", "关于", "主题", "默认布局", "恢复默认布局")
+	shotDark(t, "settings-dark", a.settingsWindowView, 760, 560, true, "外观", "主题", "深色")
+	shotDark(t, "main-dark", a.view, 1440, 900, true, "系统信息", "快速连接", "名称", "文件夹", "用户名")
+	shotDark(t, "connwin-dark", a.connWindowView, 980, 640, true, "新建连接", "名称")
+	shotDark(t, "keywin-dark", a.keyWindowView, 760, 480, true, "新建密钥", "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。")
+	shot(t, "keywin-empty", a.keyWindowView, 760, 480, "新建密钥", "还没有登记的密钥")
+	for page, want := range map[int][]string{
+		1: {"字号", "字体", "光标样式", "滚动回溯", "选中自动复制", "右键粘贴", "配色方案", "默认深灰", "配色跟随外观"},
+		2: {"连接超时", "Keepalive", "断线自动重连", "连接后关闭连接管理", "自动选中新标签"},
+		3: {"刷新间隔", "进程表行数", "历史图点数"},
+		4: {"跟随终端 cd", "显示隐藏文件", "下载默认目录", "传输完成提示", "并行传输数"},
+		5: {"危险命令确认", "关闭窗口确认", "关闭标签确认"},
+		6: {"版本", "打开配置目录"},
+	} {
+		a.setPage.Set(page)
+		shot(t, "settings-"+setPages[page], a.settingsWindowView, 760, 560, want...)
+	}
+	a.setPage.Set(0)
+	// 连接中：工具栏转圈 + 名字，拨号期间不像没反应。
+	a.connecting.Set([]string{"hk"})
+	shot(t, "main-connecting", a.view, 1280, 820, "正在连接 hk…", "快速连接")
+	a.connecting.Set(nil)
+	// 清空撤销：清完原地出已清空 + 撤销。
+	a.recent.Set(nil)
+	a.recentOff.Set(true)
+	a.recentUndo.Set([]string{"c1", "c3"})
+	shot(t, "quick-undo", a.view, 1280, 820, "快速连接", "已清空", "撤销")
+	a.recentUndo.Set(nil)
+	a.recent.Set([]string{"c1", "c3"})
+	a.recentOff.Set(false)
+	// 传输页签三态：空、进行中、失败。
+	a.transferList.Set(nil)
+	shot(t, "transfers-empty", a.transfersPane, 900, 420, "传输记录", "还没有传输记录")
+	a.transferList.Set([]transfers.Record{{ID: 1, Dir: transfers.Download, Name: "backup.tar.gz", Local: "/tmp/backup.tar.gz", Remote: "/root/backup.tar.gz", Size: 1048576, Done: 524288, Status: transfers.Running, Started: time.Now()}})
+	shot(t, "transfers-running", a.transfersPane, 900, 420, "下载 backup.tar.gz", "传输中 50%")
+	a.transferList.Set([]transfers.Record{{ID: 2, Dir: transfers.Upload, Name: "config.yaml", Local: "/tmp/config.yaml", Remote: "/root/config.yaml", Size: 8192, Done: 1024, Status: transfers.Failed, Err: "permission denied", Started: time.Now()}})
+	shot(t, "transfers-failed", a.transfersPane, 900, 420, "上传 config.yaml", "失败，点看原因")
+	a.transferList.Set(nil)
+	// 已删除连接行：次要色 + 后缀区分。
+	a.cfg.Connections = append(a.cfg.Connections, store.Connection{ID: "c9", Name: "old", Host: "192.0.2.40", Port: 22, User: "root", Auth: "password", Deleted: true})
+	a.refreshConns()
+	a.connShowDeleted.Set(true)
+	shot(t, "connwin-deleted", a.connWindowView, 980, 640, "old（已删除）", "显示已删除")
+	a.connShowDeleted.Set(false)
+	a.cfg.Connections = a.cfg.Connections[:len(a.cfg.Connections)-1]
+	a.refreshConns()
+	// 系统信息弹窗：硬盘只剩物理盘一行（dm-* 已在解析层过滤）。
+	info, err := monitor.ParseSysInfo("===HOST===\nalpine-host\n" +
+		"===OS===\nPRETTY_NAME=\"Alpine Linux v3.25\"\n===KERNEL===\n6.6.0-generic\n" +
+		"===ARCH===\nx86_64\n===CPU===\nmodel name\t: Example CPU @ 2.00GHz\n4\n" +
+		"===MEM===\nMemTotal:        8388608 kB\n===UPTIME===\n172800.00 600000.00\n" +
+		"===IP===\n2: eth0    inet 192.0.2.170/24 scope global eth0\n" +
+		"===DISK===\nSYS dm-0 16777216\nSYS dm-1 142163968\n" +
+		"SYS nvme0n1 488397168 EXAMPLE NVMe 250GB\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.sysInfoData.Set(&info)
+	a.sysInfoOpen.Set(true)
+	shot(t, "sysinfo", a.view, 900, 700, "系统信息", "2 天", "硬盘", "nvme0n1  232.9 GB  EXAMPLE NVMe 250GB")
+	a.sysInfoOpen.Set(false)
+	// 修改权限弹窗：简洁版三组勾选，文件夹默认递归，无八进制/特殊位/递归勾选。
+	a.openChmodIn(files.Entry{Name: "app", IsDir: true, Mode: 0o755 | os.ModeDir}, "/root")
+	a.chmodCount.Set(12)
+	shot(t, "chmod", a.view, 900, 700, "修改文件权限", "app", "所有者", "组", "其他", "读取", "写入", "执行", "应用权限", "取消")
+	a.chmodOpen.Set(false)
+	// 主机密钥弹窗：指纹完整显示不截断，苹果风格自定义弹窗。
+	fp := "SHA256:vmj5rxibyv9ui485dp5bN83ymoP3VgPgWj0123456789abcd"
+	a.alertsMain.current = &alertReq{kind: alertHostKey, title: "首次连接",
+		body: "192.0.2.10:22", fp: fp,
+		detail:  "和服务器上核对一致再信任，确认后保存，以后变了会拒绝连接。",
+		buttons: []alertButton{{label: "取消"}, {label: "信任并连接", primary: true}}}
+	a.alertsMain.open.Set(true)
+	shot(t, "hostkey", a.view, 900, 700, "首次连接", "192.0.2.10:22", "主机密钥指纹", fp, "复制", "取消", "信任并连接")
+	a.alertsMain.open.Set(false)
+	a.alertsMain.current = &alertReq{kind: alertMismatch, title: "主机密钥变了",
+		body: "192.0.2.10:22 的指纹和保存的对不上，已拒绝连接。", fp: fp,
+		oldFP:   "SHA256:oldoldoldoldoldoldoldoldoldoldoldoldold00",
+		detail:  "如果服务器确实重装过，删掉配置目录里的 known_hosts.json 里对应条目再连。",
+		buttons: []alertButton{{label: "知道了", primary: true}}}
+	a.alertsMain.open.Set(true)
+	shot(t, "hostkey-mismatch", a.view, 900, 700, "主机密钥变了", "保存的指纹", "现在的指纹", fp, "知道了")
+	a.alertsMain.open.Set(false)
+	// 错误弹窗：人话正文 + 原始错误块 + 复制。
+	a.alertsMain.current = &alertReq{kind: alertError, title: "连不上 192.0.2.10:22",
+		body:    "操作没完成，可以重试一次；还不行，复制下面的原始错误排查。",
+		detail:  "dial tcp 192.0.2.10:22: connect: connection refused",
+		buttons: []alertButton{{label: "知道了", primary: true}}}
+	a.alertsMain.open.Set(true)
+	shot(t, "error-dialog", a.view, 900, 700, "连不上 192.0.2.10:22", "原始错误", "复制", "知道了",
+		"dial tcp 192.0.2.10:22: connect: connection refused")
+	a.alertsMain.open.Set(false)
+	a.alertsMain.current = nil
+}
+
+// TestMonitorDiskFillsHeight 磁盘表撑满剩余高度：高窗 16 行全在视口内；
+// 矮窗上面内容完整，滚动后能看到磁盘末行。
+func TestMonitorDiskFillsHeight(t *testing.T) {
+	a := fakeApp(t)
+	tt := ui.NewTester(a.monitorPane, 220, 1200)
+	defer tt.Close()
+	tt.Frame()
+	r, ok := tt.Find("/snap/core")
+	if !ok || r.Y+r.H > 1200 {
+		t.Fatalf("高窗末行不在视口内: %+v ok=%v", r, ok)
+	}
+	ts := ui.NewTester(a.monitorPane, 220, 560)
+	defer ts.Close()
+	ts.Frame()
+	if _, ok := ts.Find("系统信息"); !ok {
+		t.Fatal("矮窗上面内容被挤没")
+	}
+	for i := 0; i < 10; i++ {
+		ts.Scroll(ui.Point{X: 150, Y: 300}, 0, 600)
+		ts.Frame()
+	}
+	r, ok = ts.Find("/snap/core")
+	if !ok || r.Y < 0 || r.Y+r.H > 560 {
+		t.Fatalf("矮窗滚动后末行不可见: %+v ok=%v", r, ok)
+	}
+}
+
+// TestFilesToolbarOneRow 搜索展开时宽/中/窄三档工具栏保持一排：
+// 地址框通栏顶最左（横跨目录树上方）、搜索框在其右、跟随 cd 与
+// 上一级同行且不超出右缘；工具栏无后退/新建等已精简图标；无状态栏计数。
+func TestFilesToolbarOneRow(t *testing.T) {
+	a := fakeApp(t)
+	a.fileSearch.Set(true)
+	for _, w := range []float32{1400, 1100, 900} {
+		tt := ui.NewTester(a.filesPane, w, 420)
+		tt.Frame()
+		back, ok1 := tt.Find("上一级")
+		follow, ok2 := tt.Find("跟随 cd")
+		// 地址框是输入框、值不在文案里；用搜索框关闭钮位置验顺序：
+		// 关闭钮在搜索框右端，应在上一级图标左侧，且与其同行。
+		closeBtn, ok3 := tt.Find("关闭搜索")
+		if !ok1 || !ok2 || !ok3 {
+			t.Fatalf("宽 %v: 工具栏元素缺失 back=%v follow=%v close=%v", w, ok1, ok2, ok3)
+		}
+		if closeBtn.X >= back.X {
+			t.Errorf("宽 %v: 顺序应为地址→搜索→图标 close.X=%v up.X=%v", w, closeBtn.X, back.X)
+		}
+		if follow.Y-back.Y > 14 || back.Y-follow.Y > 14 { // 同行内基线差几像素
+			t.Errorf("宽 %v: 工具栏折行了 back.Y=%v follow.Y=%v", w, back.Y, follow.Y)
+		}
+		if follow.X+follow.W > w {
+			t.Errorf("宽 %v: 跟随 cd 被裁 right=%v", w, follow.X+follow.W)
+		}
+		for _, gone := range []string{"后退", "前进", "新建文件", "新建文件夹", "重命名", "删除", "复制当前目录路径", "上传文件夹"} {
+			if tt.HasText(gone) {
+				t.Errorf("宽 %v: 工具栏还留着已精简的 %q", w, gone)
+			}
+		}
+		// 地址框通栏：左缘在目录树上方（树宽至少 110，地址框 X 应远小于它），
+		// 且工具栏在目录树/文件表上方。
+		if addr, ok := tt.Find("/root"); ok && addr.X > 40 {
+			t.Errorf("宽 %v: 地址框没通栏顶左 addr.X=%v", w, addr.X)
+		}
+		if tt.HasText("共 6 项") {
+			t.Errorf("宽 %v: 状态栏计数还在", w)
+		}
+		tt.Close()
+	}
+}
+
+// TestFileTableCompact 文件表收紧：表头 24（局部主题 Spacing 3）、
+// 行高 24（13px 字）；窄宽大小/修改时间列仍在画面内。
+func TestFileTableCompact(t *testing.T) {
+	a := fakeApp(t)
+	tt := ui.NewTester(a.filesPane, 900, 420)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame() // 第二帧文件名列按面板宽定宽
+	head, ok1 := tt.Find("文件名")
+	r0, ok2 := tt.Find("app")
+	r1, ok3 := tt.Find("backup.tar.gz") // 目录在前、其余按名排，这是第二行
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("文件表元素缺失 head=%v r0=%v r1=%v texts=%v", ok1, ok2, ok3, tt.Texts())
+	}
+	if d := r1.Y - r0.Y; d != 24 {
+		t.Errorf("文件行距应 24，实测 %v（r0=%+v r1=%+v）", d, r0, r1)
+	}
+	// 表头文字居中于 24 高表头、首行文字居中于 24 高行：中心距约 24。
+	if d := (r0.Y + r0.H/2) - (head.Y + head.H/2); d > 25 {
+		t.Errorf("表头应压到 24，表头到首行中心距 %v（head=%+v r0=%+v）", d, head, r0)
+	}
+	// 900 宽文件面板全列可见：用户组表头不省略、右缘不超出画面。
+	if owner, ok := tt.Find("用户组"); !ok || owner.X+owner.W > 900 {
+		t.Errorf("900 宽用户组列应全露: %+v ok=%v", owner, ok)
+	}
+}
+
+// TestBottomTabBarAboveContent 页签条在内容区上方；收起只剩页签条贴底无空白。
+func TestBottomTabBarAboveContent(t *testing.T) {
+	a := fakeApp(t)
+	a.bottomHidden.Set(false)
+	_, h, _ := a.defaultLayout()
+	a.sftpH.Set(h)
+	tt := ui.NewTester(a.view, 1440, 900)
+	tt.Frame()
+	tt.Frame()
+	tab, okTab := tt.Find("文件")
+	head, okHead := tt.Find("文件名")
+	if !okTab || !okHead || tab.Y >= head.Y {
+		t.Errorf("页签条应在内容区上方: tab=%+v head=%+v", tab, head)
+	}
+	tt.Close()
+	// 同一窗口里收起：高度真释放到 35，页签条在底边无空白带；展开恢复。
+	a.bottomHidden.Set(false)
+	a.sftpH.Set(h)
+	tt = ui.NewTester(a.view, 1440, 900)
+	defer tt.Close()
+	tt.Frame()
+	// toggleBottom 本体要写 settings/切主题，无头测不了；这里照它的状态变化走。
+	a.bottomHPrev = a.sftpH.Peek()
+	a.bottomHidden.Set(true)
+	a.sftpH.Set(bottomBarH)
+	tt.Frame()
+	tt.Frame()
+	if a.sftpH.Peek() != bottomBarH {
+		t.Errorf("收起后底栏高应 35，实测 %v", a.sftpH.Peek())
+	}
+	if tab, ok := tt.Find("文件"); !ok || tab.Y < 855 {
+		t.Errorf("收起后页签条应在底边无空白: %+v ok=%v", tab, ok)
+	}
+	a.bottomHidden.Set(false)
+	a.sftpH.Set(a.bottomHPrev)
+	tt.Frame()
+	if a.sftpH.Peek() != h {
+		t.Errorf("展开应恢复原高 %v，实测 %v", h, a.sftpH.Peek())
+	}
+}
+
+// TestFileBlankMenu 空白处右键出未选中态菜单（作用于选中项的操作置灰，
+// 刷新/后退前进/复制当前目录路径/上传/打包传输/新建可用），行上右键是选中态。
+func TestFileBlankMenu(t *testing.T) {
+	a := fakeApp(t)
+	tt := ui.NewTester(a.filesPane, 900, 420)
+	defer tt.Close()
+	tt.Frame()
+	tt.RightClickAt(ui.Point{X: 450, Y: 380}) // 列表下方空白
+	tt.Frame()
+	menu := tt.Menu()
+	for _, want := range []string{"刷新", "后退", "前进", "打开", "编辑", "复制", "粘贴", "复制当前目录路径", "下载", "下载到…", "上传文件…", "上传文件夹…", "打包传输", "新建文件", "新建文件夹", "重命名", "删除", "快速删除（rm 命令）", "修改权限"} {
+		found := false
+		for _, item := range menu {
+			if item == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("空白菜单缺 %q，现有 %v", want, menu)
+		}
+	}
+}
+
+// TestMonitorTableHeadAlign 表头与列对齐：磁盘「可用/大小」右对齐压数字列、
+// 「路径」左对齐；进程表头三列与表体同 x。
+func TestMonitorTableHeadAlign(t *testing.T) {
+	a := fakeApp(t)
+	tt := ui.NewTester(a.monitorPane, 180, 820)
+	defer tt.Close()
+	tt.Frame()
+	path, ok1 := tt.Find("路径")
+	avail, ok2 := tt.Find("可用/大小")
+	size, ok3 := tt.Find("2.4G/4.9G")
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("磁盘表元素缺失 path=%v avail=%v size=%v texts=%v", ok1, ok2, ok3, tt.Texts())
+	}
+	if path.X > 20 {
+		t.Errorf("路径应左对齐 x=%v", path.X)
+	}
+	if d := (avail.X + avail.W) - (size.X + size.W); d > 2 || d < -2 {
+		t.Errorf("可用/大小右缘应压数字列右缘 head=%+v size=%+v", avail, size)
+	}
+	// 进程表头「命令」与表体命令同 x（内存/CPU 与占用条标签同名，不查）。
+	cmd, ok3 := tt.Find("命令")
+	proc, ok4 := tt.Find("worker")
+	if !ok3 || !ok4 {
+		t.Fatalf("进程表元素缺失 cmd=%v proc=%v", ok3, ok4)
+	}
+	if cmd.X != proc.X {
+		t.Errorf("命令表头应与表体同 x head=%v body=%v", cmd.X, proc.X)
+	}
+}
+
+// TestFileTableFillsHeight 文件行填满到最底边（像目录树那样最后一行
+// 半截露着）：多条目时末行下空白不超过 6，底边 6px 条带里有行内容
+// （文字/图标/行分隔线）而不是纯背景；底栏拖高后两帧内同样填满。
+// 目录树同查（树行不提前截断）。
+func TestFileTableFillsHeight(t *testing.T) {
+	a := fakeApp(t)
+	dense := make([]files.Entry, 0, 40)
+	for i := 1; i <= 40; i++ {
+		dense = append(dense, files.Entry{
+			Name: "file-" + strconv.Itoa(i) + ".txt", Size: int64(i * 1024),
+			ModTime: time.Now(), Mode: 0o644,
+		})
+	}
+	a.fileList.Set(dense)
+	// 目录树塞 40 个子目录，行填满与否一起量。
+	ft := &tab{id: "tf", title: "hk", host: "192.0.2.10",
+		sess: &sshconn.Session{}, files: &files.Client{},
+		fileDir: "/", fileHome: "/root", exited: ui.NewSignal(false),
+		tree: dirtree.New()}
+	dirs := make([]string, 0, 40)
+	for i := 1; i <= 40; i++ {
+		dirs = append(dirs, "dir-"+strconv.Itoa(i))
+	}
+	ft.tree.SetChildren("/", dirs)
+	ft.tree.EnsureAncestors("/dir-1")
+
+	check := func(tt *ui.Tester, label string, winH float32, withTree bool) {
+		t.Helper()
+		head, ok := tt.Find("文件名")
+		if !ok {
+			t.Fatalf("%s: 表头缺失", label)
+		}
+		contentBottom := winH // sftpPane 底部不留内边距，行填满到最底边
+		want := int((contentBottom - (head.Y + head.H)) / 24)
+		vis := 0
+		lastBottom := float32(0)
+		for i := 1; i <= 40; i++ {
+			if r, ok := tt.Find("file-" + strconv.Itoa(i) + ".txt"); ok && r.Y < contentBottom {
+				vis++
+				if r.Y+24 > lastBottom {
+					lastBottom = r.Y + 24
+				}
+			}
+		}
+		if vis < want-1 {
+			t.Errorf("%s: 可见行 %d，应约 %d（表头底 %.0f 内容底 %.0f）",
+				label, vis, want, head.Y+head.H, contentBottom)
+		}
+		if blank := contentBottom - lastBottom; blank > 6 {
+			t.Errorf("%s: 末行下空白 %.0f，超过 6", label, blank)
+		}
+		// 底边 6px 条带像素查：Find 能找到视口外预挂的行，量位置
+		// 查不出底部内边距留的空白带，像素能。条带里应有行内容
+		// （非背景像素），纯背景说明行没填到最底边。
+		img := tt.Image()
+		nonBg := 0
+		for y := img.Bounds().Dy() - 6; y < img.Bounds().Dy(); y++ {
+			for x := int(head.X); x < img.Bounds().Dx() && x < int(head.X)+500; x++ {
+				if c := img.RGBAAt(x, y); c.R < 245 || c.G < 245 || c.B < 245 {
+					nonBg++
+				}
+			}
+		}
+		if nonBg == 0 {
+			t.Errorf("%s: 底边 6px 条带纯背景，文件行没填满到最底边", label)
+		}
+		if !withTree {
+			return
+		}
+		// 目录树：可见树行同样贴到内容底附近（树区下内边距 4）。
+		treeVis := 0
+		treeBottom := float32(0)
+		for i := 1; i <= 40; i++ {
+			if r, ok := tt.Find("dir-" + strconv.Itoa(i)); ok && r.Y < winH {
+				treeVis++
+				if r.Y+24 > treeBottom {
+					treeBottom = r.Y + 24
+				}
+			}
+		}
+		if treeVis == 0 || winH-treeBottom > 6 {
+			t.Errorf("%s: 目录树可见行 %d，末行底 %.0f，距窗底 %.0f",
+				label, treeVis, treeBottom, winH-treeBottom)
+		}
+	}
+
+	for _, sz := range [][2]int{{1440, 900}, {1280, 820}, {900, 600}} {
+		left, bottom, tree := settings.DefaultLayout(sz[0], sz[1])
+		a.leftW.Set(left)
+		a.sftpH.Set(bottom)
+		a.treeW.Set(tree)
+		tt := ui.NewTester(a.view, float32(sz[0]), float32(sz[1]))
+		tt.Frame()
+		tt.Frame()
+		check(tt, "main-"+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), float32(sz[1]), false)
+		tt.Close()
+	}
+	// 底栏拖高：高度信号变化后两帧内行按新高度填满（真机靠
+	// invalidateMain 补帧，这里手动跑两帧等价验证）。
+	left, _, tree := settings.DefaultLayout(1440, 900)
+	a.leftW.Set(left)
+	a.treeW.Set(tree)
+	a.sftpH.Set(279)
+	tt := ui.NewTester(a.view, 1440, 900)
+	tt.Frame()
+	tt.Frame()
+	a.sftpH.Set(500)
+	tt.Frame()
+	tt.Frame()
+	check(tt, "bottom-drag-500", 900, false)
+	a.sftpH.Set(200)
+	tt.Frame()
+	tt.Frame()
+	check(tt, "bottom-drag-200", 900, false)
+	tt.Close()
+	// 目录树在 filesPane 里单独量（主视图活动标签要终端，假标签没有）。
+	a.tabs.Set([]*tab{ft})
+	a.activeTab.Set("tf")
+	for _, h := range []float32{420, 317, 300} {
+		tp := ui.NewTester(a.filesPane, 1400, h)
+		tp.Frame()
+		tp.Frame()
+		check(tp, "filesPane-1400x"+strconv.Itoa(int(h)), h, true)
+		tp.Close()
+	}
+}
+
+// TestLayoutStableAcrossMinimize 最小化恢复布局不变：过渡小宽不钳
+// 分区，resize 序列前后列宽与分区尺寸一致，文件名列封顶 420。
+func TestLayoutStableAcrossMinimize(t *testing.T) {
+	a := fakeApp(t)
+	a.leftW.Set(244)
+	a.treeW.Set(200)
+	a.sftpH.Set(279)
+	// 最小化过渡宽（160/0/600）不许改分区。
+	for _, w := range []int{0, 160, 600, 899} {
+		a.clampLayoutFor(w)
+		if a.leftW.Peek() != 244 || a.treeW.Peek() != 200 {
+			t.Fatalf("过渡宽 %d 不应改分区，实测 left=%v tree=%v", w, a.leftW.Peek(), a.treeW.Peek())
+		}
+	}
+	// 正常宽窗不钳、900 窄窗仍钳到组合约束内。
+	a.clampLayoutFor(1440)
+	if a.leftW.Peek() != 244 || a.treeW.Peek() != 200 {
+		t.Fatalf("1440 不应改分区，实测 left=%v tree=%v", a.leftW.Peek(), a.treeW.Peek())
+	}
+	a.clampLayoutFor(900)
+	if a.leftW.Peek()+a.treeW.Peek() > 900-504 {
+		t.Fatalf("900 应钳到 %v 内，实测 %v+%v", 900-504, a.leftW.Peek(), a.treeW.Peek())
+	}
+	// 列宽：宽窗启动与 resize 后文件名列都封顶 420 不漂移。
+	a.leftW.Set(244)
+	a.treeW.Set(200)
+	tt := ui.NewTester(a.filesPane, 1400, 420)
+	tt.Frame()
+	tt.Frame()
+	name, ok1 := tt.Find("文件名")
+	size, ok2 := tt.Find("大小")
+	if !ok1 || !ok2 {
+		t.Fatalf("文件表元素缺失 name=%v size=%v", ok1, ok2)
+	}
+	if size.X-name.X > 420+24 {
+		t.Errorf("宽窗文件名列应封顶约 420，大小列 x 偏移 %v", size.X-name.X)
+	}
+	off := size.X - name.X
+	tt.Resize(900, 420)
+	tt.Frame()
+	tt.Frame()
+	tt.Resize(1400, 420)
+	tt.Frame()
+	tt.Frame()
+	name2, _ := tt.Find("文件名")
+	size2, _ := tt.Find("大小")
+	if size2.X-name2.X != off {
+		t.Errorf("resize 往返后文件名列宽应不变，改前偏移 %v 改后 %v", off, size2.X-name2.X)
+	}
+	tt.Close()
+}

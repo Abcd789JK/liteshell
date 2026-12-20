@@ -1,0 +1,273 @@
+// 密钥管理：登记私钥（只存路径，口令进系统钥匙串），连接表单里从这里选。
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/Abcd789JK/liteshell/internal/credstore"
+	"github.com/Abcd789JK/liteshell/internal/keyfile"
+	"github.com/Abcd789JK/liteshell/internal/store"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// openKeyWindow 打开（或聚焦）密钥管理窗口，主线程调用。
+func (a *app) openKeyWindow() {
+	if a.keyWin != nil && !a.keyWin.IsDestroyed() {
+		a.keyWin.Focus()
+		return
+	}
+	win := mygo.NewWindow(mygo.WindowOptions{
+		BackgroundColor: windowBG,
+		Title:           "密钥管理", Width: 760, Height: 480,
+		MinWidth: 620, MinHeight: 360,
+		Content: ui.View(a.keyWindowView),
+	})
+	setWindowIcon(win)
+	a.keyWin = win
+	win.OnClosed(func() {
+		if a.keyWin == win {
+			a.keyWin = nil
+		}
+	})
+}
+
+// keyInfoCache 缓存私钥解析结果（类型/指纹），文件变了靠路径+登记 ID 区分，
+// 登记增删时 refreshConns 会 bump keyVer 触发重画，缓存条目按 ID 复用。
+var keyInfoCache = map[string]string{}
+
+func keyInfoText(e store.KeyEntry) string {
+	if v, ok := keyInfoCache[e.ID+"|"+e.Path]; ok {
+		return v
+	}
+	info, err := keyfile.Parse(e.Path, "")
+	text := ""
+	switch {
+	case err == nil:
+		text = info.Type + " · " + info.Fingerprint
+	case err == keyfile.ErrPassphraseNeeded:
+		text = "加密私钥（口令在钥匙串里）"
+	default:
+		text = "读不了：" + err.Error()
+	}
+	keyInfoCache[e.ID+"|"+e.Path] = text
+	return text
+}
+
+func (a *app) keyWindowView() {
+	installThemes()
+	ui.Column().Style(fill, s.Background(cWindow), s.Padding(space5), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Gap(space1), s.Align(s.Center)).Children(func() {
+			always := func() bool { return true }
+			a.toolTextBtn(iconPlus, "新建密钥", always, func() {
+				a.fKeyName.Set("")
+				a.fKeyFile.Set("")
+				a.fKeyPass.Set("")
+				a.keyFormOpen.Set(true)
+			})
+			a.toolTextBtn(iconTrash, "删除登记",
+				func() bool { return a.keySel.Get() != "" },
+				func() {
+					a.keyDelID = a.keySel.Peek()
+					a.keyDelOpen.Set(true)
+				})
+			ui.Spacer()
+			ui.Text("只登记路径，私钥内容不进配置；口令存系统钥匙串").
+				Style(muted, s.FontSize(textCaption))
+		})
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
+			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
+			// 整表空时藏表头，和连接管理一致；有数据才出列名。
+			ui.Show(func() bool { a.keyVer.Get(); return len(a.cfg.Keys) > 0 }, func() {
+				ui.Row().Style(s.Height(28), s.Padding(0, 12+scrollGutter, 0, 12), s.Gap(space4), s.Align(s.Center),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
+					ui.Text("名称").Style(head, s.Width(160), s.Padding(0, 0, 0, 24))
+					ui.Text("类型 / 指纹").Style(head, s.Grow(1), s.MinWidth(200))
+					ui.Text("路径").Style(head, s.Grow(1), s.MinWidth(160))
+				})
+			})
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Gap(0), s.Padding(4, scrollGutter, 4, 0)).Children(func() {
+					ui.Dynamic(a.keyRows)
+				})
+			})
+		})
+	})
+	a.keyFormDialog()
+	a.alertsKey.mount()
+	alertDialog(a.keyDelOpen, "删除这个密钥登记？",
+		func() string {
+			e := a.cfg.FindKey(a.keyDelID)
+			if e == nil {
+				return ""
+			}
+			used := 0
+			for _, c := range a.cfg.Connections {
+				if c.KeyID == e.ID {
+					used++
+				}
+			}
+			msg := "只删登记和钥匙串里的口令，不删私钥文件「" + e.Path + "」。"
+			if used > 0 {
+				msg += fmt.Sprintf("\n有 %d 条连接在用它，删后它们连不上，要重新选密钥。", used)
+			}
+			return msg
+		},
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "删除登记", Destructive: true, OnClick: a.doDeleteKey})
+}
+
+func (a *app) keyRows() {
+	a.keyVer.Get()
+	if len(a.cfg.Keys) == 0 {
+		emptyState(iconKey, "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。", nil)
+		return
+	}
+	for i, e := range a.cfg.Keys {
+		e := e
+		alt := i%2 == 1
+		ui.Row().Style(s.Dynamic(func() s.Attr {
+			base := s.Of(s.Direction(s.Horizontal), s.Height(a.rowH()), s.Padding(0, space5),
+				s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
+				s.BorderWidth(1), s.BorderColor(s.Transparent),
+				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
+			if alt {
+				base = s.Of(base, s.Background(cZebra))
+			}
+			if a.keySel.Get() == e.ID {
+				return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
+			}
+			return base
+		})).Focusable().Role(ui.RoleButton).Label(e.Name).Checked(a.keySel.Get() == e.ID).
+			OnClick(func() { a.keySel.Set(e.ID) }).
+			ContextMenu(func(m *ui.Menu) {
+				menuStyle(m)
+				m.Item("删除登记").Icon(miTrash).Danger().OnClick(func() {
+					a.keyDelID = e.ID
+					a.keyDelOpen.Set(true)
+				})
+			}).
+			Children(func() {
+				ui.Icon(iconSized(iconKey, 15)).Style(s.FontSize(textTitle), s.TextColor(cMuted))
+				ui.Text(e.Name).Style(s.FontSize(textBody),
+					s.TextColor(cText), s.Width(160), s.MaxLines(1)).TooltipTruncated().Description(e.Name)
+				ui.Text(keyInfoText(e)).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted),
+					s.Grow(1), s.MinWidth(200), s.MaxLines(1)).TooltipTruncated().Description(keyInfoText(e))
+				ui.Text(e.Path).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted),
+					s.Grow(1), s.MinWidth(160), s.MaxLines(1)).TooltipTruncated().Description(e.Path)
+			})
+	}
+}
+
+func (a *app) keyFormDialog() {
+	ui.Dialog(a.keyFormOpen, func(panel ui.Element) {
+		panel.Style(dlgPanel, s.Width(dlgL))
+		ui.Text("新建密钥").Style(dlgTitle)
+		field := func(label string, build func()) {
+			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Text(label).Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+				build()
+			})
+		}
+		field("名称", func() {
+			ui.TextInput(a.fKeyName).Placeholder("比如 主密钥").Label("密钥名称").
+				Style(inputStyle, s.Grow(1))
+		})
+		field("私钥文件", func() {
+			ui.TextInput(a.fKeyFile).Placeholder("私钥文件路径").Label("私钥文件").
+				Style(inputStyle, s.Grow(1), mono)
+			ui.Button("选择…").Style(btn).OnClick(func() {
+				parent := a.keyWin
+				if parent == nil {
+					parent = a.win
+				}
+				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+					Parent: parent, Title: "选私钥文件"})
+				if err == nil && len(paths) > 0 {
+					a.fKeyFile.Set(paths[0])
+					if strings.TrimSpace(a.fKeyName.Peek()) == "" {
+						a.fKeyName.Set(filepath.Base(paths[0]))
+					}
+				}
+			})
+		})
+		field("口令", func() {
+			ui.TextInput(a.fKeyPass).Password(true).
+				Placeholder("私钥没口令就留空；有口令存系统钥匙串").Label("私钥口令").
+				Style(inputStyle, s.Grow(1))
+		})
+		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.keyFormOpen.Set(false) })
+			ui.PrimaryButton("登记").Style(dlgBtnPrimary).OnClick(a.saveKeyForm)
+		})
+	})
+}
+
+// saveKeyForm 先解析验证私钥（口令错/不是私钥直接报错），再登记。
+func (a *app) saveKeyForm() {
+	name := strings.TrimSpace(a.fKeyName.Peek())
+	path := strings.TrimSpace(a.fKeyFile.Peek())
+	pass := a.fKeyPass.Peek()
+	if name == "" {
+		name = filepath.Base(path)
+	}
+	if path == "" {
+		a.alertsKey.error("还没选私钥文件", "选一个私钥文件再登记。")
+		return
+	}
+	if _, err := keyfile.Parse(path, pass); err != nil {
+		a.alertsKey.error("这把私钥登记不了", err.Error()+"。")
+		return
+	}
+	id, err := store.NewID()
+	if err != nil {
+		a.alertsKey.errorRaw("生成 ID 失败", errHuman, err.Error())
+		return
+	}
+	entry := store.KeyEntry{ID: id, Name: name, Path: path}
+	if err := a.cfg.AddKey(entry); err != nil {
+		a.alertsKey.error("登记不了", err.Error()+"。")
+		return
+	}
+	if pass != "" {
+		if err := credstore.SetKeyPassphrase(id, pass); err != nil {
+			a.cfg.DeleteKey(id)
+			a.alertsKey.errorRaw("钥匙串不可用", "口令没有保存，也不会改存到文件里。", err.Error())
+			return
+		}
+	}
+	if !a.saveCfg() {
+		a.cfg.DeleteKey(id)
+		_ = credstore.DeleteKeyPassphrase(id)
+		return
+	}
+	a.keySel.Set(id)
+	a.fKeyPass.Set("")
+	a.keyFormOpen.Set(false)
+}
+
+// doDeleteKey 只删登记和口令条目，不动私钥文件。
+func (a *app) doDeleteKey() {
+	id := a.keyDelID
+	a.keyDelID = ""
+	if id == "" {
+		return
+	}
+	if _, ok := a.cfg.DeleteKey(id); !ok {
+		return
+	}
+	if !a.saveCfg() {
+		return
+	}
+	if err := credstore.DeleteKeyPassphrase(id); err != nil {
+		a.alertsKey.errorRaw("钥匙串口令条目没删掉", errHuman, err.Error())
+	}
+	delete(keyInfoCache, id)
+	if a.keySel.Peek() == id {
+		a.keySel.Set("")
+	}
+}

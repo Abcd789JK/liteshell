@@ -1,0 +1,585 @@
+// 底部面板：命令输入框 + 文件/传输/命令三页签，布局参考 FinalShell。
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/Abcd789JK/liteshell/internal/commands"
+	"github.com/Abcd789JK/liteshell/internal/dirtree"
+	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/Abcd789JK/liteshell/internal/settings"
+	"github.com/Abcd789JK/liteshell/internal/transfers"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	bottomFiles = iota
+	bottomTransfers
+	bottomCommands
+)
+
+// bottomBarH 底栏收起后只剩页签条的高度。
+const bottomBarH = 35
+
+// toggleBottom 收起/展开底部面板：收起只留页签条，终端吃满；
+// 状态存 settings，重启保持。传输在后台队列里跑，隐藏不中断。
+func (a *app) toggleBottom() {
+	if a.bottomHidden.Peek() {
+		a.bottomHidden.Set(false)
+		h := a.bottomHPrev
+		if h < 120 {
+			_, h, _ = a.defaultLayout()
+		}
+		a.sftpH.Set(h)
+	} else {
+		a.bottomHPrev = a.sftpH.Peek()
+		a.bottomHidden.Set(true)
+		a.sftpH.Set(bottomBarH)
+	}
+	hidden := a.bottomHidden.Peek()
+	a.updateSettings(func(s *settings.Settings) { s.BottomHidden = hidden })
+}
+
+// bottomPane 页签条在上、内容区在下。命令框在终端列底部。
+// 收起时只剩页签条 35，终端吃满、无空白带。
+func (a *app) bottomPane() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(cPanel)).Children(func() {
+		ui.Row().Style(s.Padding(3, 8), s.Align(s.Center), s.NoShrink(true),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder)).Children(func() {
+			ui.Row().Style(bottomTabTrack).Children(func() {
+				a.bottomTabBtn(bottomFiles, iconFolder, "文件", true)
+				a.bottomTabBtn(bottomTransfers, iconTransfer, "传输", false)
+				a.bottomTabBtn(bottomCommands, iconCommand, "命令", false)
+			})
+			ui.Spacer()
+			ui.Dynamic(func() {
+				icon, label := iconChevD, "收起底栏"
+				if a.bottomHidden.Get() {
+					icon, label = iconChevU, "展开底栏"
+				}
+				a.iconBtn(icon, label, func() bool { return true }, a.toggleBottom)
+			})
+		})
+		ui.Show(func() bool { return !a.bottomHidden.Get() }, func() {
+			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.DynamicOn(a.bottomTab.Get, func(tab int) {
+					switch tab {
+					case bottomTransfers:
+						a.transfersPane()
+					case bottomCommands:
+						a.commandsPane()
+					default:
+						a.filesPane()
+					}
+				})
+			})
+		})
+	})
+}
+
+func (a *app) bottomTabBtn(tab int, icon *ui.SVG, label string, first bool) {
+	row := ui.Row()
+	if first {
+		row.Ref(&a.bottomTabEl)
+	}
+	row.Style(s.Dynamic(func() s.Attr {
+		if a.bottomTab.Get() == tab {
+			return bottomTabOn
+		}
+		return bottomTabItem
+	})).Focusable().Role(ui.RoleButton).Label(label).
+		OnClick(func() {
+			a.bottomTab.Set(tab)
+			if a.bottomHidden.Peek() {
+				a.toggleBottom()
+			}
+		}).
+		Children(func() {
+			// 选中页签图标上苹果蓝，非选中灰。
+			ui.Icon(iconSized(icon, 14)).Style(s.FontSize(textEmphasis), s.NoShrink(true),
+				s.Dynamic(func() s.Attr {
+					if a.bottomTab.Get() == tab {
+						return s.TextColor(cAccent)
+					}
+					return s.TextColor(cMuted)
+				}))
+			ui.Text(label).Style(s.MaxLines(1), s.NoShrink(true))
+		})
+}
+
+// filesPane 文件页签：地址框通栏在上（横跨目录树），下方左侧目录树 +
+// 右侧文件列表，分隔可拖。拖放上传挂在整页上。
+func (a *app) filesPane() {
+	pane := ui.Column().Style(fill, s.Dynamic(func() s.Attr {
+		if a.dropOver.Get() && a.fileReady.Get() {
+			return s.Of(s.Background(cSelection),
+				s.BorderWidth(2), s.BorderColor(cAccent), s.Radius(radiusControl))
+		}
+		return s.Background(cPanel)
+	}))
+	// 从资源管理器拖文件/文件夹进来上传到当前目录。
+	pane.OnFileDragOver(func(over bool) { a.dropOver.Set(over) })
+	pane.OnFileDrop(func(paths []string) {
+		a.dropOver.Set(false)
+		t := a.active()
+		if t == nil || t.files == nil || len(paths) == 0 {
+			return
+		}
+		dir := t.fileDir
+		go func() {
+			defer recoverPanic("上传")
+			a.uploadPaths(t, dir, paths)
+		}()
+	})
+	pane.Children(func() {
+		ui.Show(func() bool { return a.dropOver.Get() && a.fileReady.Get() }, func() {
+			ui.Text(func() string { return "松开上传到 " + a.filePath.Get() }).
+				Style(s.Padding(space4, space5, 0), s.FontSize(textBody),
+					s.TextColor(cAccent), s.TextAlign(s.Center))
+		})
+		a.fileToolbar()
+		_, _, tree := a.defaultLayout()
+		a.treeSplit = ui.Split(a.treeW, a.treePane, a.sftpPane).Reset(tree).
+			LimitsFunc(func(room float32) ui.SplitLimits { return ui.SplitLimits{FirstMin: 110, FirstMax: 420, SecondMin: 504} })
+		a.treeSplit.Style(s.Grow(1), s.Width(s.Fill))
+	})
+}
+
+// treePane 目录树：从 / 懒加载，点箭头展开、点名字跳转，当前目录高亮。
+func (a *app) treePane() {
+	ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Height(s.Fill),
+		s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
+		ui.Column().Style(s.Gap(0), s.Padding(4, 2+scrollGutter, 4, 2)).Children(func() {
+			ui.Dynamic(a.treeRows)
+		})
+	})
+}
+
+func (a *app) treeRows() {
+	a.treeVer.Get() // 树结构变化时重画
+	t := a.active()
+	if t == nil || t.sess == nil || t.tree == nil {
+		ui.Text("未连接").Style(muted, s.FontSize(textCaption), s.Padding(space2, space4))
+		return
+	}
+	current := dirtree.VisibleAncestor(t.fileDir)
+	if a.treeSel != "" {
+		current = a.treeSel // 右键选中的目录高亮，左键跳转后清除
+	}
+	for _, r := range t.tree.Rows() {
+		r := r
+		arrow := iconChevR
+		if r.Expanded {
+			arrow = iconChevD
+		}
+		row := ui.Row().Style(s.Dynamic(func() s.Attr {
+			base := s.Of(treeRow, s.Height(24))
+			if current == r.Path {
+				return s.Of(treeRowOn, s.Height(rowHDense))
+			}
+			return base
+		}))
+		row.ContextMenu(func(m *ui.Menu) { a.treeMenu(m, t, r.Path) })
+		row.Children(func() {
+			ui.Row().Style(s.Width(float32(r.Depth * 14)))
+			ui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+				Focusable().TabStop(false).Role(ui.RoleButton).Label("展开/收起 " + r.Path).Expanded(r.Expanded).
+				OnClick(func() { a.toggleTree(t, r.Path) }).
+				Children(func() {
+					ui.Icon(iconSized(arrow, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted))
+				})
+			ui.Row().Style(s.Direction(s.Horizontal), s.Gap(space3), s.Align(s.Center),
+				s.Grow(1), s.Cursor(s.CursorPointer)).
+				Focusable().Role(ui.RoleButton).Label(r.Path).Checked(current == r.Path).Expanded(r.Expanded).
+				OnClick(func() { a.treeSel = ""; a.loadDir(t, r.Path) }).
+				Children(func() {
+					ui.Icon(iconSized(iconFolder, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cFolder))
+					ui.Text(r.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).TooltipTruncated().Description(r.Path)
+				})
+		})
+	}
+}
+
+// toggleTree 展开/收起树节点，未加载的层后台列目录。
+func (a *app) toggleTree(t *tab, p string) {
+	if t.tree == nil {
+		return
+	}
+	need := t.tree.Toggle(p)
+	a.treeVer.Set(a.treeVer.Peek() + 1)
+	if need {
+		a.loadTreeChildren(t, p)
+	}
+}
+
+// syncTree 让目录树跟上当前目录：展开祖先链，未加载的层后台补。
+// 主线程调用（loadDir 完成、切标签时）。
+func (a *app) syncTree(t *tab) {
+	if t == nil || t.sess == nil || t.fileDir == "" {
+		return
+	}
+	if t.tree == nil {
+		t.tree = dirtree.New()
+	}
+	for _, p := range t.tree.EnsureAncestors(t.fileDir) {
+		a.loadTreeChildren(t, p)
+	}
+	if a.active() == t {
+		a.treeVer.Set(a.treeVer.Peek() + 1)
+	}
+}
+
+// loadTreeChildren 后台列一层子目录填进树，失败提示不崩。主线程调用。
+func (a *app) loadTreeChildren(t *tab, dir string) {
+	// 缓存里有就直接填，不发请求（和文件表共用同一份结果）。
+	if t.files != nil && t.tree != nil {
+		if entries, ok := t.files.Cached(dir); ok {
+			var names []string
+			for _, e := range entries {
+				if e.IsDir {
+					names = append(names, e.Name)
+				}
+			}
+			t.tree.SetChildren(dir, names)
+			if a.active() == t {
+				a.treeVer.Set(a.treeVer.Peek() + 1)
+			}
+			return
+		}
+	}
+	key := t.id + " " + dir
+	if a.treeLoading[key] {
+		return
+	}
+	a.treeLoading[key] = true
+	go func() {
+		defer recoverPanic("目录树")
+		if err := a.ensureFiles(t); err != nil {
+			a.treeLoadFailed(t, dir, err)
+			return
+		}
+		entries, err := t.files.List(dir)
+		if err != nil {
+			a.treeLoadFailed(t, dir, err)
+			return
+		}
+		var names []string
+		for _, e := range entries {
+			if e.IsDir {
+				names = append(names, e.Name)
+			}
+		}
+		mygo.RunOnMain(func() {
+			delete(a.treeLoading, key)
+			if t.tree != nil {
+				t.tree.SetChildren(dir, names)
+			}
+			if a.active() == t {
+				a.treeVer.Set(a.treeVer.Peek() + 1)
+			}
+		})
+	}()
+}
+
+func (a *app) treeLoadFailed(t *tab, dir string, err error) {
+	mygo.RunOnMain(func() {
+		delete(a.treeLoading, t.id+" "+dir)
+		if t.tree != nil {
+			t.tree.SetChildren(dir, nil) // 记为已加载空层，避免反复重试
+		}
+		if a.active() == t {
+			// 和文件表同套提示条，原始错误只进 tooltip。
+			t.fileErr, t.fileErrDetail = dirOpenError(dir, err)
+			a.fileNotice.Set(t.fileErr)
+			a.fileNoticeDetail.Set(t.fileErrDetail)
+			a.treeVer.Set(a.treeVer.Peek() + 1)
+		}
+	})
+}
+
+// transfersPane 传输页签：记录列表，最新在前。
+func (a *app) transfersPane() {
+	ui.Column().Style(s.Padding(space5), s.Gap(space4), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+			ui.Text("传输记录").Style(paneHead, s.Grow(1))
+			ui.Show(func() bool { return len(a.transferUndo.Get()) > 0 }, func() {
+				ui.Text("已清空").Style(muted, s.FontSize(textCaption))
+				ui.Button("撤销").Style(btnGhost).OnClick(func() {
+					a.transfers.Restore(a.transferUndo.Peek())
+					a.transferUndo.Set(nil)
+					a.refreshTransfers()
+				})
+			})
+			ui.Button("清空已完成").Style(btn).
+				Disabled(func() bool { return a.finishedTransfers.Get() == 0 }).
+				OnClick(func() {
+					a.transferUndo.Set(a.transfers.ClearFinished())
+					a.refreshTransfers()
+				})
+		})
+		ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			ui.Column().Style(s.Gap(0), s.PaddingRight(scrollGutter)).Children(func() {
+				ui.Dynamic(a.transferRows)
+			})
+		})
+	})
+}
+
+func (a *app) transferRows() {
+	records := a.transferList.Get()
+	if len(records) == 0 {
+		emptyState(iconTransfer, "还没有传输记录", "上传或下载文件后会出现在这里。", nil)
+		return
+	}
+	for i, rec := range records {
+		rec, alt := rec, i%2 == 1
+		verb, arrow, arrowColor := "上传", "↑", cMuted
+		route := rec.Local + " → " + rec.Remote
+		if rec.Dir == transfers.Download {
+			verb, arrow, arrowColor = "下载", "↓", cMuted
+			route = rec.Remote + " → " + rec.Local
+		}
+		status := ""
+		switch rec.Status {
+		case transfers.Queued:
+			status = "排队中"
+		case transfers.Running:
+			if p := rec.Percent(); p >= 0 {
+				status = fmt.Sprintf("传输中 %d%%", p)
+			} else {
+				status = "传输中"
+			}
+		case transfers.Done:
+			status = "完成"
+		case transfers.Failed:
+			status = "失败，点看原因"
+		}
+		statusColor := cMuted
+		if rec.Status == transfers.Failed {
+			statusColor = cRed
+		}
+		compact := func(v int64) string {
+			t := files.FormatSize(v)
+			for _, u := range []string{" KB", " MB", " GB", " TB"} {
+				t = strings.Replace(t, u, u[1:2], 1)
+			}
+			return t
+		}
+		size := compact(rec.Done)
+		if rec.Size > 0 {
+			size += " / " + compact(rec.Size)
+		}
+		frac := float32(rec.Percent()) / 100
+		if rec.Percent() < 0 {
+			frac = -1 // 总量未知，活动条
+		}
+		ui.Row().Style(s.Dynamic(func() s.Attr {
+			if alt {
+				return s.Of(fileRowAlt, s.Height(40))
+			}
+			return s.Of(fileRow, s.Height(40))
+		})).Children(func() {
+			ui.Text(arrow).Style(s.FontSize(textBody), s.Width(16), s.TextColor(arrowColor))
+			ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(space1)).Children(func() {
+				ui.Text(verb+" "+rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1)).TooltipTruncated().Description(verb+" "+rec.Name)
+				ui.Text(route).Style(muted, mono, s.FontSize(textCaption), s.MaxLines(1)).TooltipTruncated().Description(route)
+			})
+			ui.Text(size).Style(muted, mono, s.FontSize(textCaption), s.Width(104), s.TextAlign(s.End), s.MaxLines(1))
+			ui.Row().Style(s.Width(96)).Children(func() { progressBar(float64(frac), verb+" "+rec.Name+" "+status) })
+			st := ui.Text(status).Style(s.FontSize(textCaption), s.Width(110), s.MaxLines(1), s.TextColor(statusColor)).Role(ui.RoleStatus)
+			if rec.Err != "" {
+				st.Tooltip(rec.Err).Focusable().Role(ui.RoleButton).Label(status+"，查看原因").OnClick(func() { errorDialogRaw("传输失败 "+rec.Name, "这次传输没有完成。", rec.Err) })
+			}
+			ui.Text(rec.Started.Format("15:04:05")).Style(muted, mono, s.FontSize(textCaption), s.Width(60))
+		})
+	}
+}
+
+// commandsPane 命令页签：左侧分类列表（全部 + 各分类带数量），
+// 右侧顶部新建命令，下方当前分类的命令按钮。
+func (a *app) commandsPane() {
+	ui.Row().Style(fill).Children(func() {
+		// 左侧分类
+		ui.Column().Style(s.Width(168), s.Height(s.Fill), s.Padding(space4, space3), s.Gap(space1),
+			s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Gap(space1), s.PaddingRight(scrollGutter)).Children(func() {
+					ui.Dynamic(a.cmdGroupList)
+				})
+			})
+			ui.Row().Style(s.Padding(space3, space4), s.Cursor(s.CursorPointer), s.Radius(radiusControl),
+				s.BorderWidth(1), s.BorderColor(s.Transparent),
+				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).
+				Focusable().Role(ui.RoleButton).Label("新建分类").
+				OnClick(func() { a.openGroupForm("") }).
+				Children(func() {
+					ui.Text("＋ 新建分类").Style(s.FontSize(textBody), s.TextColor(cAccent))
+				})
+		})
+		// 右侧命令
+		ui.Column().Style(s.Grow(1), s.Height(s.Fill), s.Padding(space5), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
+				ui.Button("＋ 新建命令").Style(btn).OnClick(func() {
+					a.openCmdForm(a.cmdSelGroup.Peek(), nil)
+				})
+				ui.Spacer()
+				ui.Text(func() string {
+					n := 0
+					for _, g := range a.cmdGroupsSig.Get() {
+						n += len(g.Commands)
+					}
+					return fmt.Sprintf("共 %d 条", n)
+				}).Style(smallText)
+			})
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Gap(space5), s.PaddingRight(scrollGutter)).Children(func() {
+					ui.Dynamic(a.commandGroups)
+				})
+			})
+		})
+	})
+}
+
+// cmdGroupList 左侧分类行：全部 + 各分类，带数量，选中淡蓝底。
+func (a *app) cmdGroupList() {
+	groups := a.cmdGroupsSig.Get()
+	total := 0
+	for _, g := range groups {
+		total += len(g.Commands)
+	}
+	a.cmdGroupRow("全部", total, a.cmdSelGroup.Get() == "", func() { a.cmdSelGroup.Set("") }, nil)
+	for _, g := range groups {
+		g := g
+		a.cmdGroupRow(g.Name, len(g.Commands), a.cmdSelGroup.Get() == g.Name,
+			func() { a.cmdSelGroup.Set(g.Name) },
+			func(m *ui.Menu) {
+				m.Item("新建命令").Icon(miPlus).OnClick(func() { a.openCmdForm(g.Name, nil) })
+				m.Item("重命名").Icon(miEdit).OnClick(func() { a.openGroupForm(g.Name) })
+				m.Separator()
+				m.Item("删除分类").Icon(miTrash).Danger().OnClick(func() { a.askDeleteGroup(g.Name) })
+			})
+	}
+}
+
+func (a *app) cmdGroupRow(name string, count int, on bool, onClick func(), menu func(*ui.Menu)) {
+	style := s.Of(s.Direction(s.Horizontal), s.Height(30), s.Padding(0, 10), s.Gap(space3),
+		s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
+		s.BorderWidth(1), s.BorderColor(s.Transparent),
+		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
+	nameStyle := s.Of(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+	if on {
+		style = s.Of(style, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
+		nameStyle = s.Of(nameStyle, s.TextColor(cAccent))
+	}
+	row := ui.Row().Style(style).Focusable().Role(ui.RoleButton).Label(name).Checked(on).OnClick(onClick)
+	if menu != nil {
+		row.ContextMenu(menu)
+	}
+	row.Children(func() {
+		ui.Text(name).Style(nameStyle).TooltipTruncated().Description(name)
+		ui.Text(fmt.Sprint(count)).Style(smallText, mono)
+	})
+}
+
+// commandGroups 右侧命令按钮：选了分组只显示那组，「全部」按分组分段。
+func (a *app) commandGroups() {
+	groups := a.cmdGroupsSig.Get()
+	sel := a.cmdSelGroup.Get()
+	if len(groups) == 0 {
+		emptyState(iconCommand, "还没有快捷命令", "点「＋ 新建命令」加第一条，或先在左边建个分类。", nil)
+		return
+	}
+	for _, g := range groups {
+		if sel != "" && g.Name != sel {
+			continue
+		}
+		g := g
+		ui.Column().Style(s.Gap(space3)).Children(func() {
+			if sel == "" {
+				ui.Text(g.Name).Style(paneHead)
+			}
+			if len(g.Commands) == 0 {
+				ui.Text("这个分类还没有命令，点「＋ 新建命令」加一条。").Style(muted, s.FontSize(textCaption))
+			}
+			ui.Row().Style(s.Wrap(true), s.Gap(space3)).Children(func() {
+				for _, c := range g.Commands {
+					c := c
+					style := btn
+					if commands.NeedsConfirm(c.Name) {
+						style = s.Of(btn, s.TextColor(cRed))
+					}
+					ui.Button(c.Name).Style(style).
+						Disabled(func() bool { return a.activeTab.Get() == "" }).
+						OnClick(func() { a.sendQuick(c) }).
+						ContextMenu(func(m *ui.Menu) {
+				menuStyle(m)
+							m.Item("编辑").Icon(miEdit).OnClick(func() { a.openCmdForm(g.Name, &c) })
+							m.Separator()
+							m.Item("删除").Icon(miTrash).Danger().
+								OnClick(func() { a.askDeleteCommand(g.Name, c.Name) })
+						})
+				}
+			})
+		})
+	}
+}
+
+// startTransfer 登记一条传输并刷新列表，返回记录 id（后台可调用）。
+// 编辑器保存这类小传输直接跑，不进队列。
+func (a *app) startTransfer(dir transfers.Direction, name, local, remote string, size int64) int64 {
+	a.transferUndo.Set(nil)
+	id := a.transfers.Start(dir, name, local, remote, size)
+	a.refreshTransfers()
+	return id
+}
+
+// queueTransfer 登记排队并在后台等槽运行，done 在收尾后调用（可空）。
+// 并行上限读设置，失败不堵队列。
+func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string, size int64,
+	run func(id int64) error, done func(err error)) {
+	a.transferUndo.Set(nil)
+	id := a.transfers.StartQueued(dir, name, local, remote, size)
+	a.refreshTransfers()
+	go func() {
+		defer recoverPanic("传输")
+		err := a.transferQueue.Run(func() error {
+			a.transfers.MarkRunning(id)
+			a.refreshTransfers()
+			return run(id)
+		})
+		a.finishTransfer(id, err)
+		if done != nil {
+			done(err)
+		}
+	}()
+}
+
+// finishTransfer 收尾一条传输并刷新列表（后台可调用）。
+func (a *app) finishTransfer(id int64, err error) {
+	a.transfers.Finish(id, err)
+	a.refreshTransfers()
+	if err == nil && a.getSettings().TransferNotify {
+		name := ""
+		for _, r := range a.transfers.List() {
+			if r.ID == id {
+				name = r.Name
+			}
+		}
+		mygo.NewNotification(mygo.NotificationOptions{
+			Title: "传输完成", Body: name,
+		}).Show()
+	}
+}
+
+// refreshTransfers 把记录快照送到界面，主线程外调用也安全。
+func (a *app) refreshTransfers() {
+	list := a.transfers.List()
+	finished := a.transfers.FinishedCount()
+	mygo.RunOnMain(func() {
+		a.transferList.Set(list)
+		a.finishedTransfers.Set(finished)
+	})
+}

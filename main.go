@@ -1,0 +1,1554 @@
+// LiteShell：四分屏布局、连接管理、多标签终端、监控、命令框、快捷命令与 SFTP。
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Abcd789JK/liteshell/internal/cmdhist"
+	"github.com/Abcd789JK/liteshell/internal/commands"
+	"github.com/Abcd789JK/liteshell/internal/credstore"
+	"github.com/Abcd789JK/liteshell/internal/dirtree"
+	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/Abcd789JK/liteshell/internal/knownhosts"
+	"github.com/Abcd789JK/liteshell/internal/monitor"
+	"github.com/Abcd789JK/liteshell/internal/settings"
+	"github.com/Abcd789JK/liteshell/internal/shellcwd"
+	"github.com/Abcd789JK/liteshell/internal/sshconn"
+	"github.com/Abcd789JK/liteshell/internal/store"
+	"github.com/Abcd789JK/liteshell/internal/termscheme"
+	"github.com/Abcd789JK/liteshell/internal/transfers"
+	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans" // 框架自带文案（终端/编辑器右键菜单等）显示中文
+	"github.com/egoist/mygo/plugins/terminal"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// tab 是一个打开的 SSH 终端标签。
+type tab struct {
+	id        string
+	connID    string
+	title     string
+	detail    string   // 连接信息 user@host:port
+	host      string   // 监控区显示的 IP/主机
+	monCache  *monView // 上次监控快照，切回标签先显示它不等采集
+	monIfaces []string
+	term      *terminal.Terminal
+	sess      *sshconn.Session
+	exited    *ui.Signal[bool]
+	chip      ui.Element // 工具栏标签元素，激活时滚入可见区
+
+	// SFTP 状态，每标签一份，懒创建。
+	files         *files.Client
+	fileDir       string
+	fileHome      string
+	fileEntries   []files.Entry
+	fileSel       string
+	fileErr       string // 目录打开失败的人话提示，空为无
+	fileErrDetail string // 原始错误，只进提示条 tooltip
+	fileLoading   bool
+	fileHist      files.History
+	fileSeq       atomic.Int64
+	tree          *dirtree.Tree // 左侧目录树，懒创建
+	termDir       string        // 终端 OSC 7 报告的当前目录
+	shellDir      string        // /proc 查到的终端 shell 当前目录
+	shellPID      int           // 认准的终端 shell 进程号
+	reconnects    int           // 自动重连已试次数
+}
+
+type app struct {
+	win        *mygo.Window
+	alertsMain *alertCenter
+	alertsConn *alertCenter
+	alertsKey  *alertCenter
+	alertsSet  *alertCenter
+	editors    []*editorWin
+	cfgPath    string
+	cfg        *store.Config
+	known      *knownhosts.Store
+	conns      *ui.Signal[[]store.Connection]
+	selected   *ui.Signal[string]
+	tabs       *ui.Signal[[]*tab]
+	activeTab  *ui.Signal[string]
+	tabSeq     atomic.Int64
+
+	leftW *ui.Signal[float32]
+	sftpH *ui.Signal[float32]
+	treeW *ui.Signal[float32]
+	// 三个分隔条元素，双击恢复值随窗口大小重算（refreshSplitResets）。
+	leftSplit, bottomSplit, treeSplit *ui.SplitElement
+
+	// 设置与窗口状态
+	setMu             sync.Mutex
+	settings          settings.Settings
+	settingsPath      string
+	settingsBroken    bool
+	setWin            *mygo.Window
+	setPage           *ui.Signal[int]
+	setVer            *ui.Signal[int] // 设置变化计数，样式靠它重画
+	setTheme          *ui.Signal[int]
+	setFont           *ui.Signal[float64]
+	setFontFamily     *ui.Signal[string]
+	setCursor         *ui.Signal[int]
+	setScrollback     *ui.Signal[int]
+	setCopyOnSelect   *ui.Signal[bool]
+	setRightPaste     *ui.Signal[bool]
+	setTimeout        *ui.Signal[int]
+	setKeepalive      *ui.Signal[int]
+	setAutoRecon      *ui.Signal[bool]
+	setInterval       *ui.Signal[int]
+	setProcRows       *ui.Signal[int]
+	setHistPoints     *ui.Signal[int]
+	setFollow         *ui.Signal[bool]
+	setShowHidden     *ui.Signal[bool]
+	setDownloadDir    *ui.Signal[string]
+	setTransferNote   *ui.Signal[bool]
+	setConfirmWindow  *ui.Signal[bool]
+	setConfirmSession *ui.Signal[bool]
+	setSchemeFollow   *ui.Signal[bool]
+	setAutoSelect     *ui.Signal[bool]
+	setDanger         *ui.Signal[bool]
+	setScheme         *ui.Signal[string]
+	setSchemeOpts     *ui.Signal[[]string]
+	setConcurrency    *ui.Signal[int]
+	lastNormal        mygo.Rectangle
+	forceClose        bool
+
+	connWin    *mygo.Window
+	connSearch *ui.Signal[string]
+	recent     *ui.Signal[[]string] // 最近连接 ID，最新在前（快速连接列表）
+	recentOff  *ui.Signal[bool]     // 点过清空：快速连接保持空，不列全部
+	recentUndo *ui.Signal[[]string] // 刚清空的最近记录，保留到下一次操作可撤销；空为无
+	connecting *ui.Signal[[]string] // 正在拨号的连接名，工具栏转圈提示用
+
+	// 连接管理
+	connShowDeleted  *ui.Signal[bool]
+	connGroupFilter  *ui.Signal[string] // all / none / g:文件夹名
+	connGroupOptions *ui.Signal[[]string]
+	connSortDesc     *ui.Signal[bool]
+	connCloseAfter   *ui.Signal[bool]
+	connSelGroup     *ui.Signal[string] // 选中的文件夹，空为没选
+	expandedGroups   map[string]bool
+	expandedVer      *ui.Signal[int]
+	folderFormOpen   *ui.Signal[bool]
+	folderEditOld    string // 空为新建文件夹
+	fFolderName      *ui.Signal[string]
+	folderDelOpen    *ui.Signal[bool]
+	folderDelName    string
+	purgeOpen        *ui.Signal[bool]
+	purgeID          string
+	keyWin           *mygo.Window
+	keySel           *ui.Signal[string]
+	keyVer           *ui.Signal[int]
+	keyFormOpen      *ui.Signal[bool]
+	fKeyName         *ui.Signal[string]
+	fKeyFile         *ui.Signal[string]
+	fKeyPass         *ui.Signal[string]
+	keyDelOpen       *ui.Signal[bool]
+	keyDelID         string
+
+	closeTabOpen   *ui.Signal[bool]
+	closeTabTarget *tab
+
+	sysInfoOpen *ui.Signal[bool]
+	sysInfoData *ui.Signal[*monitor.SysInfo]
+
+	// 底部面板三页签与传输记录
+	bottomTab         *ui.Signal[int]
+	bottomHidden      *ui.Signal[bool] // 底栏收起，只留页签条
+	bottomHPrev       float32          // 收起前的底栏高度，展开时恢复
+	treeVer           *ui.Signal[int]
+	treeSel           string // 目录树右键选中的目录，空为跟随当前目录高亮
+	transfers         *transfers.Registry
+	transferQueue     *transfers.Queue
+	dropOver          *ui.Signal[bool] // 文件拖到文件面板上方时高亮
+	transferList      *ui.Signal[[]transfers.Record]
+	finishedTransfers *ui.Signal[int]
+	transferUndo      *ui.Signal[[]transfers.Record] // 刚清空的已完成传输，可撤销
+	treeLoading       map[string]bool // 目录树在飞的层，主线程访问
+
+	// 连接表单
+	formOpen          *ui.Signal[bool]
+	editingID         string
+	formNeedsPassword bool // 复制出来的连接没带密码，保存前必须填
+	fName             *ui.Signal[string]
+	fGroupSel         *ui.Signal[string] // 文件夹名，空为未分组，formGroupNew 为新建
+	fGroupNew         *ui.Signal[string]
+	formGroupOptions  *ui.Signal[[]string]
+	fHost             *ui.Signal[string]
+	fPort             *ui.Signal[string]
+	fUser             *ui.Signal[string]
+	fNote             *ui.Signal[string]
+	fAuth             *ui.Signal[int] // 0 密码，1 密钥
+	fPassword         *ui.Signal[string]
+	fKeySel           *ui.Signal[string] // 登记密钥 ID，空为手动填路径
+	formKeyOptions    *ui.Signal[[]string]
+	fKeyPath          *ui.Signal[string]
+
+	deleteOpen *ui.Signal[bool]
+	deleteID   string
+
+	// SFTP 面板（显示当前标签的那份）
+	filePath         *ui.Signal[string]
+	fileList         *ui.Signal[[]files.Entry]
+	fileSel          *ui.Signal[string]
+	fileMsg          *ui.Signal[string]
+	fileNotice       *ui.Signal[string] // 目录打开失败提示条文案，空为不显示
+	fileNoticeDetail *ui.Signal[string]
+	fileReady        *ui.Signal[bool]
+	fileFilter       *ui.Signal[string]
+	fileSearch       *ui.Signal[bool] // 搜索框展开（点搜索图标切换）
+	// 文件表过滤+排序缓存：键不变不重算（表数据函数每帧都可能被叫）
+	fileCacheKey    string
+	fileCacheList   []files.Entry
+	fileCacheResult []files.Entry
+	fileSort        *ui.Signal[int] // 排序字段*2+降序，见 files.SortKey
+	fileOrder       *ui.Signal[ui.SortOrder]
+	fileColLayout   *ui.Signal[ui.TableLayout] // 文件表列宽（拖拽调过才有值）
+	fileNav         *ui.Signal[int] // 历史栈变化计数，刷新后退/前进可用态
+	followCd        *ui.Signal[bool]
+	nameOpen        *ui.Signal[bool]
+	nameInput       *ui.Signal[string]
+	nameMode        string // mkdir 或 rename
+	nameTarget      string
+	nameDir         string // 操作所在目录，空为当前目录（目录树右键用）
+	delFileOpen     *ui.Signal[bool]
+	delTarget       files.Entry
+	delDir          string // 删除目标所在目录，空为当前目录
+	rmOpen          *ui.Signal[bool]
+	rmPath          string // 快速删除目标完整路径
+	fileClipTab     *tab   // 复制来源标签，跨标签不粘贴
+	fileClipPath    string // 复制的远程完整路径，空为没复制
+	fileClipName    string
+	fileClipIsDir   bool
+	chmodOpen       *ui.Signal[bool]
+	chmodTarget     files.Entry
+	chmodDir        string              // 改权限目标所在目录，空为当前目录
+	chmodBits       [9]*ui.Signal[bool] // rwxrwxrwx，特殊位不显示、保存时保留原值
+	chmodCount      *ui.Signal[int]     // 递归项数，-1 未知/统计中
+	chmodConfirm    *ui.Signal[bool]
+
+	extWatchers   map[string]*extWatcher
+	cmdPath       string
+	cmdBroken     bool // commands.json 读不懂时不覆盖
+	cmdGroupsSig  *ui.Signal[[]commands.Group]
+	cmdGroupNames *ui.Signal[[]string]
+	cmdFormOpen   *ui.Signal[bool]
+	cmdEditGroup  string
+	cmdEditName   string
+	fCmdName      *ui.Signal[string]
+	fCmdBody      *ui.Signal[string]
+	fCmdGroup     *ui.Signal[string]
+	fCmdNewGroup  *ui.Signal[string]
+	fCmdConfirm   *ui.Signal[bool]
+	groupFormOpen *ui.Signal[bool]
+	groupEditOld  string
+	fGroupName    *ui.Signal[string]
+	cmdDelOpen    *ui.Signal[bool]
+	cmdDelGroup   string
+	cmdDelName    string
+	groupDelOpen  *ui.Signal[bool]
+	groupDelName  string
+	cmdInput      *ui.Signal[string]
+	cmdSelGroup   *ui.Signal[string] // 命令页签选中的分类，空为全部
+
+	// 命令栏历史与补全
+	cmdHist       *cmdhist.Store
+	cmdNav        *cmdhist.Navigator
+	cmdSuggest    *ui.Signal[[]string]
+	cmdSuggestOff bool // Esc 关掉或翻历史时暂时不弹，输入变化后恢复
+	cmdHistOpen   *ui.Signal[bool]
+	cmdInputEl    ui.Element // 命令输入框，历史选中后把焦点还回去
+	termEl        ui.Element // 当前终端元素，F6 轮换焦点用
+	bottomTabEl   ui.Element // 底栏文件页签，F6 轮换焦点用
+	filePaneEl    ui.Element // 文件面板，量宽算文件名列封顶
+	toolbarEl     ui.Element // 工具栏连接管理按钮，F6 轮换焦点用
+	focusZone     int        // F6 当前区：0 终端 1 命令框 2 底栏 3 工具栏
+
+	// 终端查找条（Ctrl+F）
+	findOpen     *ui.Signal[bool]
+	findQuery    *ui.Signal[string]
+	findStatus   *ui.Signal[string]
+	findTabID    string // 查找作用的标签，切标签时迁移
+	confirmOpen  *ui.Signal[bool]
+	pendingCmd   string
+	monData      *ui.Signal[*monView]
+	monIfaceSel  *ui.Signal[string]
+	monIfaceOpen *ui.Signal[bool]
+	monIfaces    *ui.Signal[[]string]
+	monDraws     []*ui.Element    // 占用条与历史图，数据变时 Repaint
+	monWake      chan struct{}    // 切标签唤醒监控立即采集，不等轮询
+	procSortCPU  *ui.Signal[bool] // 进程表按 CPU 排（默认按内存），不落盘
+	tabScroll    *ui.ScrollState  // 标签区横向滚动位置
+	tabRevealed  string           // 上次滚入可见区的激活标签，避免每帧拉回
+
+	lastClickID string
+	lastClickAt time.Time
+}
+
+func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
+	set settings.Settings, setPath string, setBroken bool) *app {
+	a := &app{
+		alertsMain: newAlertCenter(), alertsConn: newAlertCenter(),
+		alertsKey: newAlertCenter(), alertsSet: newAlertCenter(),
+		cfgPath: cfgPath, cfg: cfg, known: known,
+		settings: set, settingsPath: setPath, settingsBroken: setBroken,
+		setPage: ui.NewSignal(0), setVer: ui.NewSignal(0),
+		setTheme: ui.NewSignal(0),
+		setFont:  ui.NewSignal(set.TerminalFontSize), setFontFamily: ui.NewSignal(""),
+		setCursor: ui.NewSignal(0), setScrollback: ui.NewSignal(5000),
+		setCopyOnSelect: ui.NewSignal(false), setRightPaste: ui.NewSignal(false),
+		setTimeout: ui.NewSignal(15), setKeepalive: ui.NewSignal(30),
+		setAutoRecon: ui.NewSignal(false),
+		setInterval:  ui.NewSignal(1), setProcRows: ui.NewSignal(5),
+		setHistPoints: ui.NewSignal(60),
+		setFollow:     ui.NewSignal(set.FollowCd), setShowHidden: ui.NewSignal(true),
+		setDownloadDir: ui.NewSignal(""), setTransferNote: ui.NewSignal(false),
+		setConfirmWindow:  ui.NewSignal(set.ConfirmCloseWindow),
+		setConfirmSession: ui.NewSignal(set.ConfirmCloseSession),
+		setSchemeFollow:   ui.NewSignal(set.SchemeFollowAppearance),
+		setAutoSelect:     ui.NewSignal(set.AutoSelectTab),
+		setDanger:         ui.NewSignal(set.DangerConfirm),
+		setScheme:         ui.NewSignal(set.TerminalScheme),
+		setSchemeOpts:     ui.NewSignalFunc[[]string](nil, nil),
+		setConcurrency:    ui.NewSignal(set.TransferConcurrency),
+		connSearch:        ui.NewSignal(""),
+		recent:            ui.NewSignalFunc(set.RecentConnections, nil),
+		recentOff:         ui.NewSignal(set.RecentCleared),
+		recentUndo:        ui.NewSignalFunc[[]string](nil, nil),
+		connecting:        ui.NewSignalFunc[[]string](nil, nil),
+		connShowDeleted:   ui.NewSignal(false),
+		connGroupFilter:   ui.NewSignal("all"),
+		connGroupOptions:  ui.NewSignalFunc[[]string](nil, nil),
+		connSortDesc:      ui.NewSignal(false),
+		connCloseAfter:    ui.NewSignal(set.CloseConnAfterConnect()),
+		connSelGroup:      ui.NewSignal(""),
+		expandedGroups:    map[string]bool{},
+		expandedVer:       ui.NewSignal(0),
+		folderFormOpen:    ui.NewSignal(false),
+		fFolderName:       ui.NewSignal(""),
+		folderDelOpen:     ui.NewSignal(false),
+		purgeOpen:         ui.NewSignal(false),
+		keySel:            ui.NewSignal(""),
+		keyVer:            ui.NewSignal(0),
+		keyFormOpen:       ui.NewSignal(false),
+		fKeyName:          ui.NewSignal(""),
+		fKeyFile:          ui.NewSignal(""),
+		fKeyPass:          ui.NewSignal(""),
+		keyDelOpen:        ui.NewSignal(false),
+		closeTabOpen:      ui.NewSignal(false),
+		sysInfoOpen:       ui.NewSignal(false),
+		sysInfoData:       ui.NewSignal[*monitor.SysInfo](nil),
+		cmdSelGroup:       ui.NewSignal(""),
+		conns:             ui.NewSignalFunc(cfg.Connections, nil),
+		selected:          ui.NewSignal(""),
+		tabs:              ui.NewSignalFunc[[]*tab](nil, nil),
+		activeTab:         ui.NewSignal(""),
+		leftW:             ui.NewSignal(set.Window.LeftW),
+		sftpH:             ui.NewSignal(set.Window.BottomH),
+		treeW:             ui.NewSignal(set.Window.TreeW),
+		bottomTab:         ui.NewSignal(bottomFiles),
+		bottomHidden:      ui.NewSignal(set.BottomHidden),
+		treeVer:           ui.NewSignal(0),
+		transfers:         transfers.New(),
+		dropOver:          ui.NewSignal(false),
+		transferList:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
+		finishedTransfers: ui.NewSignal(0),
+		transferUndo:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
+		treeLoading:       map[string]bool{},
+		formOpen:          ui.NewSignal(false),
+		fName:             ui.NewSignal(""), fHost: ui.NewSignal(""),
+		fGroupSel: ui.NewSignal(""), fGroupNew: ui.NewSignal(""),
+		formGroupOptions: ui.NewSignalFunc[[]string](nil, nil),
+		fPort:            ui.NewSignal("22"), fUser: ui.NewSignal("root"), fAuth: ui.NewSignal(0),
+		fNote: ui.NewSignal(""), fPassword: ui.NewSignal(""), fKeyPath: ui.NewSignal(""),
+		fKeySel: ui.NewSignal(""), formKeyOptions: ui.NewSignalFunc[[]string](nil, nil),
+		deleteOpen:    ui.NewSignal(false),
+		extWatchers:   map[string]*extWatcher{},
+		cmdGroupsSig:  ui.NewSignalFunc[[]commands.Group](nil, nil),
+		cmdGroupNames: ui.NewSignalFunc[[]string](nil, nil),
+		cmdFormOpen:   ui.NewSignal(false),
+		fCmdName:      ui.NewSignal(""), fCmdBody: ui.NewSignal(""),
+		fCmdGroup: ui.NewSignal(""), fCmdNewGroup: ui.NewSignal(""),
+		fCmdConfirm:      ui.NewSignal(false),
+		groupFormOpen:    ui.NewSignal(false),
+		fGroupName:       ui.NewSignal(""),
+		cmdDelOpen:       ui.NewSignal(false),
+		groupDelOpen:     ui.NewSignal(false),
+		cmdInput:         ui.NewSignal(""),
+		cmdSuggest:       ui.NewSignalFunc[[]string](nil, nil),
+		cmdHistOpen:      ui.NewSignal(false),
+		findOpen:         ui.NewSignal(false),
+		findQuery:        ui.NewSignal(""),
+		findStatus:       ui.NewSignal(""),
+		confirmOpen:      ui.NewSignal(false),
+		monData:          ui.NewSignal[*monView](nil),
+		monWake:          make(chan struct{}, 1),
+		procSortCPU:      ui.NewSignal(false),
+		tabScroll:        ui.NewScrollState(),
+		monIfaceSel:      ui.NewSignal(set.MonitorIface),
+		monIfaceOpen:     ui.NewSignal(false),
+		monIfaces:        ui.NewSignalFunc[[]string](nil, nil),
+		filePath:         ui.NewSignal(""),
+		fileList:         ui.NewSignalFunc[[]files.Entry](nil, nil),
+		fileSel:          ui.NewSignal(""),
+		fileMsg:          ui.NewSignal("未连接"),
+		fileNotice:       ui.NewSignal(""),
+		fileNoticeDetail: ui.NewSignal(""),
+		fileReady:        ui.NewSignal(false),
+		fileFilter:       ui.NewSignal(""),
+		fileSearch:       ui.NewSignal(false),
+		fileSort:         ui.NewSignal(0),
+		fileOrder:        ui.NewSignal(ui.SortOrder{Column: "name"}),
+		fileColLayout:     ui.NewSignalFunc(ui.TableLayout{Widths: set.FileColumnWidths}, ui.TableLayout.Equal),
+		fileNav:          ui.NewSignal(0),
+		followCd:         ui.NewSignal(set.FollowCd),
+		nameOpen:         ui.NewSignal(false),
+		nameInput:        ui.NewSignal(""),
+		delFileOpen:      ui.NewSignal(false),
+		rmOpen:           ui.NewSignal(false),
+		chmodOpen:        ui.NewSignal(false),
+		chmodCount:       ui.NewSignal(-1),
+		chmodConfirm:     ui.NewSignal(false),
+	}
+	for i := range a.chmodBits {
+		a.chmodBits[i] = ui.NewSignal(false)
+	}
+	if set.BottomHidden {
+		// 重启保持收起：记下展开高度，底栏只留页签条高。
+		a.bottomHPrev = set.Window.BottomH
+		if a.bottomHPrev < 120 {
+			_, a.bottomHPrev, _ = a.defaultLayout()
+		}
+		a.sftpH.Set(bottomBarH)
+	}
+	// 并行传输队列：上限每次取槽时读设置，改完对排队中的也生效。
+	a.transferQueue = transfers.NewQueue(func() int {
+		return a.getSettings().TransferConcurrency
+	})
+	// 弹窗显示前先把所属窗口提到前面：连接管理开着时主窗口的
+	// 主机密钥确认不能被它挡住（没勾连接后关窗口时就靠这个）。
+	a.alertsMain.onShow = func() { focusWindow(a.win) }
+	a.alertsConn.onShow = func() { focusWindow(a.connWin) }
+	a.alertsKey.onShow = func() { focusWindow(a.keyWin) }
+	a.alertsSet.onShow = func() { focusWindow(a.setWin) }
+	a.refreshConns()
+	currentApp.Store(a)
+	return a
+}
+
+// invalidateMain 强制主窗口再画一帧：分隔条拖动改高度后虚拟表格
+// 要下一帧才按新高度建行，空闲时帧循环停住会留空白带，补一帧。
+func (a *app) invalidateMain() {
+	if a.win != nil && !a.win.IsDestroyed() {
+		a.win.Invalidate()
+	}
+}
+
+// focusWindow 把窗口提到前面并聚焦；窗口还没建或已销毁就跳过。
+func focusWindow(w *mygo.Window) {
+	if w != nil && !w.IsDestroyed() {
+		w.Focus()
+	}
+}
+
+func (a *app) view() {
+	installThemes()
+	a.clampLayout()
+	ui.Shortcut(ui.Ctrl, ui.KeyJ, a.toggleBottom) // 收起/展开底栏，终端内由 wireTermKeys 拦截
+	ui.Shortcut(0, ui.KeyF6, func() { a.cycleFocus(1) })
+	ui.Shortcut(ui.Shift, ui.KeyF6, func() { a.cycleFocus(-1) })
+	// 左侧整列监控，右边终端 + 底部三页签；连接管理在独立窗口。
+	// 双击分隔条按当前窗口大小用默认比例公式恢复这一栏。
+	left, _, _ := a.defaultLayout()
+	a.leftSplit = ui.Split(a.leftW, a.monitorPane, a.rightPane).
+		Reset(left)
+	// 组合约束：文件表保底 480（+面板内边距 24），监控+目录树不能挤掉它。
+	a.leftSplit.LimitsFunc(func(room float32) ui.SplitLimits {
+		return ui.SplitLimits{FirstMin: 200, FirstMax: 520, SecondMin: a.treeW.Peek() + 504}
+	})
+	a.leftSplit.Style(fill, s.Background(cWindow))
+	a.nameDialog()
+	a.cmdDialogs()
+	a.deleteFileDialog()
+	a.rmDialog()
+	a.chmodDialog()
+	a.sysInfoDialog()
+	a.alertsMain.mount()
+	alertDialog(a.confirmOpen, "发送这条命令？", func() string { return "这条带 ⚠️，多半是删除类操作，确认再发。" },
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "发送", Destructive: true, OnClick: func() { a.sendToActive(a.pendingCmd) }})
+	alertDialog(a.closeTabOpen, "关闭这个标签？",
+		func() string {
+			if a.closeTabTarget != nil {
+				return "「" + a.closeTabTarget.title + "」会断开连接。"
+			}
+			return ""
+		},
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "关闭", Destructive: true, OnClick: func() {
+			if a.closeTabTarget != nil {
+				a.closeTab(a.closeTabTarget)
+				a.closeTabTarget = nil
+			}
+		}})
+}
+
+// tabScrollAnim 标签溢出滚动动画，reduced-motion 时框架自动瞬时。
+var tabScrollAnim = ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut}
+
+// clampLayout 窗口缩小时钳回监控+目录树，文件表保底 480；只改显示信号。
+func (a *app) clampLayout() {
+	w, _ := a.currentWinSize()
+	a.clampLayoutFor(w)
+}
+
+func (a *app) clampLayoutFor(w int) {
+	// 最小化/恢复过渡时窗口宽会短暂变小（甚至 160），不能拿它钳
+	// 分区尺寸——钳了就永久变样，恢复后也回不来。小于最小窗宽
+	// 900 的一律不当真。
+	if w < 900 {
+		return
+	}
+	maxSum := float32(w) - 504
+	if maxSum < 310 {
+		maxSum = 310
+	}
+	left, tree := a.leftW.Peek(), a.treeW.Peek()
+	if left+tree <= maxSum {
+		return
+	}
+	// 先缩目录树到 110，再缩监控到 200。
+	if tree > 110 {
+		tree = max(110, maxSum-left)
+	}
+	if left+tree > maxSum {
+		left = max(200, maxSum-tree)
+	}
+	a.leftW.Set(left)
+	a.treeW.Set(tree)
+}
+
+// cycleFocus F6 在终端→命令框→底栏→工具栏间轮换焦点，不动 shell 的 Tab。
+func (a *app) cycleFocus(dir int) {
+	a.focusZone = (a.focusZone + dir + 4) % 4
+	switch a.focusZone {
+	case 1:
+		a.cmdInputEl.Focus()
+	case 2:
+		a.bottomTabEl.Focus()
+	case 3:
+		a.toolbarEl.Focus()
+	default:
+		a.termEl.Focus()
+	}
+}
+
+// pollShellDir 查终端 shell 的当前目录（不改服务器配置，靠 /proc 找兄弟进程），
+// 目录变了才让 SFTP 面板跟随，手动导航不会被立刻拽回去。
+func (a *app) pollShellDir(t *tab) {
+	out, err := t.sess.Run(shellcwd.Command)
+	if err != nil {
+		return
+	}
+	dir, pid, ok := shellcwd.Pick(shellcwd.Parse(out), t.shellPID)
+	if !ok || dir == t.shellDir {
+		return
+	}
+	t.shellDir, t.shellPID = dir, pid
+	t.termDir = dir
+	if dir != t.fileDir {
+		a.loadDirMode(t, dir, navFresh)
+	}
+}
+
+// clickConn 单击选中，400ms 内第二次点击算双击直接连接（已删除的不连）。
+func (a *app) clickConn(c store.Connection) {
+	now := time.Now()
+	double := a.lastClickID == c.ID && now.Sub(a.lastClickAt) < 400*time.Millisecond
+	a.lastClickID, a.lastClickAt = c.ID, now
+	a.selected.Set(c.ID)
+	a.connSelGroup.Set("")
+	if double && !c.Deleted {
+		a.connect(c)
+	}
+}
+
+// refreshConns 配置变了同步界面信号：连接列表、文件夹筛选、表单下拉。
+func (a *app) refreshConns() {
+	a.conns.Set(append([]store.Connection(nil), a.cfg.Connections...))
+	groups := a.cfg.GroupNames()
+	filterOpts := []string{"all", "none"}
+	for _, g := range groups {
+		filterOpts = append(filterOpts, "g:"+g)
+	}
+	a.connGroupOptions.Set(filterOpts)
+	if cur := a.connGroupFilter.Peek(); strings.HasPrefix(cur, "g:") {
+		found := false
+		for _, g := range groups {
+			if cur == "g:"+g {
+				found = true
+			}
+		}
+		if !found {
+			a.connGroupFilter.Set("all")
+		}
+	}
+	formOpts := []string{""}
+	formOpts = append(formOpts, groups...)
+	formOpts = append(formOpts, formGroupNew)
+	a.formGroupOptions.Set(formOpts)
+	keyOpts := []string{""}
+	for _, k := range a.cfg.Keys {
+		keyOpts = append(keyOpts, k.ID)
+	}
+	a.formKeyOptions.Set(keyOpts)
+	a.keyVer.Set(a.keyVer.Peek() + 1)
+}
+
+// saveCfg 落盘并刷新界面，失败弹窗返回 false。
+func (a *app) saveCfg() bool {
+	if err := a.cfg.Save(a.cfgPath); err != nil {
+		errorDialogRaw("保存配置失败", errHuman, err.Error())
+		return false
+	}
+	a.refreshConns()
+	return true
+}
+
+func (a *app) selectedConn() *store.Connection {
+	id := a.selected.Peek()
+	for i := range a.cfg.Connections {
+		if a.cfg.Connections[i].ID == id {
+			return &a.cfg.Connections[i]
+		}
+	}
+	return nil
+}
+
+// rightPane 右边：标签栏 + 终端 + 命令框，下方底部面板（文件/传输/命令）。
+func (a *app) rightPane() {
+	// 底栏高度变化（拖分隔条/收起展开）后补一帧，文件行按新高度填满。
+	ui.Effect(func() {
+		a.sftpH.Get()
+		a.invalidateMain()
+	})
+	_, bottom, _ := a.defaultLayout()
+	a.bottomSplit = ui.SplitVertical(a.sftpH, a.termPane, a.bottomPane).Second().
+		// 限值动态读收起状态：收起时下限同步降到页签条高 35 且锁死
+		// （拖不动），不然分隔条把高度钳回 120、页签条下留空白带。
+		LimitsFunc(func(room float32) ui.SplitLimits {
+			if a.bottomHidden.Peek() {
+				return ui.SplitLimits{FirstMin: 220, SecondMin: bottomBarH, SecondMax: bottomBarH}
+			}
+			return ui.SplitLimits{FirstMin: 220, SecondMin: 120, SecondMax: 900}
+		}).
+		Reset(bottom)
+	a.bottomSplit.Style(fill)
+}
+
+func (a *app) termPane() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(bar).Children(func() {
+			// 有标签时连接管理缩成图标，给标签让地方；没标签保持文字按钮。
+			ui.Dynamic(func() {
+				if len(a.tabs.Get()) > 0 {
+					a.iconBtnRef(iconFolder, "连接管理", func() bool { return true }, a.openConnWindow, &a.toolbarEl)
+				} else {
+					ui.Button("连接管理").Style(btn).Ref(&a.toolbarEl).OnClick(a.openConnWindow)
+				}
+			})
+			// 标签溢出指示：左边还有标签才出左箭头，右边同理，
+			// 点箭头滚一截。没溢出时不占位。
+			ui.Show(func() bool { return a.tabScroll.X() > 1 }, func() {
+				a.iconBtn(iconChevL, "向左滚标签", func() bool { return true }, func() {
+					a.tabScroll.ScrollTo(max(a.tabScroll.X()-240, 0), 0, tabScrollAnim)
+				})
+			})
+			// 标签区横向滚动：开十几个也不挤左右按钮；滚动条隐藏，
+			// 滚轮在标签区上直接横向滚（触控板横滑/Shift+滚轮框架自带）。
+			ui.Row().Style(s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0),
+				s.Gap(space3), s.Align(s.Center)).ScrollbarStyle(thinScrollbar).
+				Scrollbars(false).TrackScroll(a.tabScroll).
+				OnScroll(func(ev ui.ScrollEvent) bool {
+					dx, dy := ev.Distance()
+					if dx == 0 && dy != 0 {
+						a.tabScroll.ScrollTo(a.tabScroll.X()+dy, 0)
+						return true
+					}
+					return false
+				}).Children(func() {
+				ui.For(a.tabs, func(t *tab) string { return t.id }, func(t *tab) {
+					ui.Row().Ref(&t.chip).Group().Style(s.Dynamic(func() s.Attr {
+						if a.activeTab.Get() == t.id {
+							return tabChipOn
+						}
+						return tabChip
+					}), s.NoShrink(true)).Focusable().Role(ui.RoleTab).Checked(a.activeTab.Get() == t.id).
+						Label(func() string {
+							if t.exited.Get() {
+								return t.title + "，已断开"
+							}
+							return t.title
+						}).
+						OnClick(func() { a.setActive(t.id) }).
+						Children(func() {
+							// 激活标签图标上苹果蓝，非激活灰（macOS 27 激活态上色）。
+							ui.Icon(iconSized(iconServer, 14)).Style(s.FontSize(textEmphasis), s.NoShrink(true),
+								s.Dynamic(func() s.Attr {
+									if a.activeTab.Get() == t.id {
+										return s.TextColor(cAccent)
+									}
+									return s.TextColor(cMuted)
+								}))
+							ui.Text(func() string {
+								if t.exited.Get() {
+									return t.title + "（已断开）"
+								}
+								return t.title
+							}).Style(s.MaxLines(1), s.NoShrink(true))
+							ui.Row().Style(tabClose, s.Dynamic(func() s.Attr {
+								if a.activeTab.Get() == t.id {
+									return s.Opacity(1)
+								}
+								return s.Opacity(0)
+							})).Focusable().Role(ui.RoleButton).Label("关闭标签 " + t.title).
+								OnClick(func() { a.closeTabUI(t) }).
+								Children(func() { ui.Icon(iconSized(iconClose, 12)).Style(s.FontSize(textCaption)) })
+						})
+				})
+			})
+			// 激活标签变了（或新开标签）滚入可见区；只在变化时滚，
+			// 不和用户手动横滚打架。
+			ui.AfterFrame(func() {
+				id := a.activeTab.Peek()
+				// 箭头显隐会挤窄标签区，算进 key 让下一帧再滚一次，
+				// 激活标签不被裁掉右缘。
+				key := id + "/" + strconv.Itoa(len(a.tabs.Peek())) +
+					"/" + strconv.FormatBool(a.tabScroll.X() > 1) +
+					"/" + strconv.FormatBool(a.tabScroll.MaxX()-a.tabScroll.X() > 1)
+				if id == "" || key == a.tabRevealed {
+					return
+				}
+				if t := a.tabByID(id); t != nil {
+					a.tabRevealed = key
+					t.chip.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true, Animation: &tabScrollAnim})
+				}
+			})
+			ui.Show(func() bool { return a.tabScroll.MaxX()-a.tabScroll.X() > 1 }, func() {
+				a.iconBtn(iconChevR, "向右滚标签", func() bool { return true }, func() {
+					a.tabScroll.ScrollTo(min(a.tabScroll.X()+240, a.tabScroll.MaxX()), 0, tabScrollAnim)
+				})
+			})
+			// 拨号在后台跑，成功才出标签；期间工具栏转圈报名字，
+			// 不然点了连接像没反应。失败弹窗时一并消失。
+			ui.Show(func() bool { return len(a.connecting.Get()) > 0 }, func() {
+				ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					spinner("正在连接")
+					ui.Text(func() string {
+						names := a.connecting.Get()
+						if len(names) == 0 {
+							return ""
+						}
+						if len(names) > 1 {
+							return fmt.Sprintf("正在连接 %s 等 %d 台…", names[0], len(names))
+						}
+						return "正在连接 " + names[0] + "…"
+					}).Style(muted, s.FontSize(textCaption), s.MaxLines(1)).Role(ui.RoleStatus)
+				})
+			})
+			a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
+		})
+		a.findBar()
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Dynamic(func() s.Attr {
+			a.setVer.Get() // 配色变了终端区底色跟着变
+			return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
+		})).Children(func() {
+			ui.DynamicOn(a.activeTab.Get, func(id string) {
+				t := a.tabByID(id)
+				if t == nil {
+					a.connPicker()
+					return
+				}
+				terminal.View(t.term).Style(fill).Ref(&a.termEl).Focus()
+			})
+		})
+		// 命令框属于终端列、贴终端底部（照 FinalShell），宽度跟终端列走，
+		// 不横跨监控栏和底部面板；补全/历史都向上弹，不被底部面板挡。
+		// 没标签（快速连接）时隐藏，没终端可发，留着只占地方。
+		ui.Show(func() bool { return a.activeTab.Get() != "" }, func() {
+			a.commandBar()
+		})
+	})
+}
+
+// sendQuick 快捷命令，带 ⚠️ 的先确认。
+func (a *app) sendQuick(c commands.Command) {
+	if commands.NeedsConfirm(c.Name) && a.getSettings().DangerConfirm {
+		a.pendingCmd = c.Command
+		a.confirmOpen.Set(true)
+		return
+	}
+	a.sendToActive(c.Command)
+}
+
+// sendToActive 等价在当前终端键入命令加回车。
+func (a *app) sendToActive(cmd string) {
+	t := a.active()
+	if t == nil || t.term == nil {
+		return
+	}
+	t.term.Send([]byte(cmd + "\r"))
+}
+
+func (a *app) active() *tab { return a.tabByID(a.activeTab.Get()) }
+
+func (a *app) tabByID(id string) *tab {
+	for _, t := range a.tabs.Peek() {
+		if t.id == id {
+			return t
+		}
+	}
+	return nil
+}
+
+// addTab 可能从拨号 goroutine 调用，界面状态一律回主线程改。
+func (a *app) addTab(t *tab) {
+	mygo.RunOnMain(func() {
+		a.tabs.Set(append(a.tabs.Peek(), t))
+		// 自动选中关掉时新标签后台连接，留在当前标签；没标签时必须选中。
+		if a.getSettings().AutoSelectTab || a.activeTab.Peek() == "" {
+			a.setActive(t.id)
+		}
+	})
+}
+
+// markExited 终端的 OnExit 在它自己的 goroutine 里跑，同样回主线程。
+func (a *app) markExited(t *tab) {
+	mygo.RunOnMain(func() {
+		t.exited.Set(true)
+		a.maybeReconnect(t)
+	})
+}
+
+// maybeReconnect 断线自动重连：等 3 秒，标签还在（没被手动关）才重连，最多 5 次。
+func (a *app) maybeReconnect(t *tab) {
+	cur := a.getSettings()
+	if !cur.AutoReconnect || t.connID == "" || t.sess == nil || t.reconnects >= 5 {
+		return
+	}
+	conn := a.cfg.Find(t.connID)
+	if conn == nil || conn.Deleted {
+		return
+	}
+	c := *conn
+	go func() {
+		time.Sleep(3 * time.Second)
+		mygo.RunOnMain(func() {
+			alive := false
+			for _, x := range a.tabs.Peek() {
+				if x == t {
+					alive = true
+				}
+			}
+			if !alive || !a.getSettings().AutoReconnect {
+				return
+			}
+			n := t.reconnects + 1
+			a.closeTab(t)
+			a.connectN(c, n)
+		})
+	}()
+}
+
+// setActive 切标签并让 SFTP 面板跟随，主线程调用。
+// 监控先显示该标签缓存的快照（历史图也在里面），再唤醒立即采集一轮，
+// 不等下一个轮询周期；跟随 cd 的目录查询也在同一轮里做。
+func (a *app) setActive(id string) {
+	a.activeTab.Set(id)
+	a.retargetFind(id)
+	a.showFiles()
+	a.showMonCache()
+	a.wakeMonitor()
+}
+
+// showMonCache 把当前标签缓存的监控快照立刻上屏；没缓存显示对应占位。
+func (a *app) showMonCache() {
+	t := a.active()
+	switch {
+	case t == nil:
+		a.monData.Set(&monView{})
+		a.monIfaces.Set(nil)
+	case t.monCache != nil:
+		a.monData.Set(t.monCache)
+		a.monIfaces.Set(t.monIfaces)
+		a.monIfaceSel.Set(a.getSettings().MonitorIface)
+	case t.exited.Peek():
+		a.monData.Set(&monView{host: t.host, status: "已断开"})
+	default:
+		a.monData.Set(&monView{host: t.host, status: "采集中…"})
+	}
+}
+
+// wakeMonitor 通知监控循环立刻采一轮（合并多次唤醒，不阻塞）。
+func (a *app) wakeMonitor() {
+	if a.monWake == nil {
+		return
+	}
+	select {
+	case a.monWake <- struct{}{}:
+	default:
+	}
+}
+
+// closeTabUI 点 × 关标签，设置里开了关闭确认就先问。
+func (a *app) closeTabUI(t *tab) {
+	if a.getSettings().ConfirmCloseSession {
+		a.closeTabTarget = t
+		a.closeTabOpen.Set(true)
+		return
+	}
+	a.closeTab(t)
+}
+
+func (a *app) closeTab(t *tab) {
+	a.stopExtWatchers(t)
+	if t.files != nil {
+		t.files.Close()
+		t.files = nil
+	}
+	t.term.Close()
+	if t.sess != nil {
+		t.sess.Close()
+	}
+	tabs := a.tabs.Peek()
+	out := tabs[:0]
+	for _, x := range tabs {
+		if x != t {
+			out = append(out, x)
+		}
+	}
+	a.tabs.Set(out)
+	if a.activeTab.Peek() == t.id {
+		next := ""
+		if len(out) > 0 {
+			next = out[len(out)-1].id
+		}
+		a.setActive(next)
+	}
+}
+
+// connect 用户发起的连接（双击/右键菜单）：勾了「连接后关闭窗口」
+// 就先关连接管理再拨号。等连接成功才关的话，首次连接的主机密钥
+// 确认弹窗在主窗口层，会被独立窗口的连接管理挡住。失败或取消
+// 信任不自动重开，快速连接页和工具栏都能再开。
+// 自动重连不走这里，不会关用户正看着的管理器。
+func (a *app) connect(c store.Connection) {
+	if !c.Deleted && a.getSettings().CloseConnAfterConnect() {
+		a.closeConnWindow()
+	}
+	a.connectN(c, 0)
+}
+
+// doneConnecting 拨号结束（成功或失败）摘掉工具栏的连接中提示，主线程调用。
+func (a *app) doneConnecting(name string) {
+	names := a.connecting.Peek()
+	for i, n := range names {
+		if n == name {
+			a.connecting.Set(append(append([]string(nil), names[:i]...), names[i+1:]...))
+			return
+		}
+	}
+}
+
+func (a *app) connectN(c store.Connection, reconnects int) {
+	if c.Deleted {
+		return
+	}
+	// 登记密钥先在主线程解析成路径，口令在后台从钥匙串取。
+	keyPath, keyID := c.KeyPath, ""
+	if c.Auth == store.AuthKey && c.KeyID != "" {
+		entry := a.cfg.FindKey(c.KeyID)
+		if entry == nil {
+			errorDialog("密钥找不到了",
+				"这个连接用的私钥登记已被删除。去密钥管理重新登记，或编辑连接重新选密钥。")
+			return
+		}
+		keyPath, keyID = entry.Path, entry.ID
+	}
+	a.connecting.Set(append(append([]string(nil), a.connecting.Peek()...), c.Name))
+	go func() {
+		defer recoverPanic("连接")
+		defer mygo.RunOnMain(func() { a.doneConnecting(c.Name) })
+		password, passphrase := "", ""
+		if c.Auth == store.AuthPassword {
+			pw, err := credstore.Get(c.ID)
+			if errors.Is(err, credstore.ErrNotFound) {
+				errorDialog("还没有保存密码", "编辑这个连接，把密码填上保存。")
+				return
+			}
+			if err != nil {
+				errorDialogRaw("钥匙串不可用", "密码不会改存到文件里。", err.Error())
+				return
+			}
+			password = pw
+		}
+		if keyID != "" {
+			pw, err := credstore.GetKeyPassphrase(keyID)
+			if err != nil && !errors.Is(err, credstore.ErrNotFound) {
+				errorDialogRaw("钥匙串不可用", "私钥口令不会改存到文件里。", err.Error())
+				return
+			}
+			passphrase = pw
+		}
+		dial, err := c.DialConfig(password, keyPath, passphrase)
+		if err != nil {
+			errorDialog("连接参数有问题", err.Error()+"，编辑连接改好再连。")
+			return
+		}
+		a.dialAndOpen(dial, c.ID, reconnects, c.Name,
+			fmt.Sprintf("%s@%s:%d", c.User, c.Host, c.Port))
+	}()
+}
+
+// dialAndOpen 拨号并开标签，连接列表和环境变量直连共用。
+func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, title, detail string) {
+	defer recoverPanic("连接")
+	dial.VerifyHostKey = a.verifyHostKey
+	cur := a.getSettings()
+	dial.Timeout = time.Duration(cur.ConnectTimeoutSec) * time.Second
+	dial.Keepalive = time.Duration(cur.KeepaliveSec) * time.Second
+	sess, err := sshconn.Dial(dial)
+	if err != nil {
+		if errors.Is(err, knownhosts.ErrRejected) || errors.Is(err, knownhosts.ErrMismatch) {
+			return // verifyHostKey 已经弹窗说明
+		}
+		title, human := connectError(err, detail)
+		errorDialogRaw(title, human, err.Error())
+		return
+	}
+	t := &tab{id: a.nextTabID(), connID: connID, title: title, detail: detail, host: dial.Host,
+		sess: sess, exited: ui.NewSignal(false), reconnects: reconnects}
+	// 终端创建和开标签都在主线程做，拨号 goroutine 只负责网络。
+	var termErr error
+	mygo.RunOnMain(func() {
+		var term *terminal.Terminal
+		opts := a.termOptions()
+		opts.ShellIntegration = true
+		opts.Conn = sess
+		opts.OnExit = func(int) { a.markExited(t) }
+		opts.OnDirChange = func(dir string) { a.onTermDir(t, dir) }
+		a.wireTermKeys(t, &opts)
+		term, termErr = terminal.New(opts)
+		if termErr == nil {
+			t.term = term
+			a.addTab(t)
+			if connID != "" { // 连接成功登记到快速连接（环境变量直连不记）
+				a.recentUndo.Set(nil) // 新记录已生成，旧撤销窗口作废
+				a.updateSettings(func(s *settings.Settings) { s.TouchRecent(connID) })
+				a.syncRecent()
+			}
+		}
+	})
+	if termErr != nil {
+		sess.Close()
+		errorDialogRaw("终端起不来", errHuman, termErr.Error())
+	}
+}
+
+// connectError 连接失败分原因给标题和人话，原始错误另成块。
+func connectError(err error, detail string) (string, string) {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "unable to authenticate") || strings.Contains(msg, "permission denied") ||
+		strings.Contains(msg, "no supported methods"):
+		return "认证失败", "密码或密钥不对，编辑连接检查后重试。"
+	case strings.Contains(msg, "connection refused"):
+		return "连不上 " + detail, "对方拒绝连接，检查主机、端口和 SSH 服务是否在运行。"
+	case strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline exceeded"):
+		return "连不上 " + detail, "连接超时，检查网络、主机地址，或调大设置里的连接超时。"
+	case strings.Contains(msg, "no such host"):
+		return "连不上 " + detail, "主机名解析不了，检查主机地址和 DNS。"
+	case strings.Contains(msg, "network is unreachable") || strings.Contains(msg, "no route to host"):
+		return "连不上 " + detail, "网络不通，检查本机网络和主机地址。"
+	default:
+		return "连不上 " + detail, errHuman
+	}
+}
+
+// recoverPanic 兜住后台 goroutine 的 panic，写日志并弹窗，不静默闪退。
+func recoverPanic(where string) {
+	if r := recover(); r != nil {
+		log.Printf("%s panic: %v\n%s", where, r, debug.Stack())
+		errorDialogRaw(where+"出错", "详情在配置目录的 crash.log 里。", fmt.Sprint(r))
+	}
+}
+
+// verifyHostKey 首次连接弹窗确认指纹，变了警告并拒绝。
+func (a *app) verifyHostKey(hostport, fingerprint string) error {
+	err := a.known.Verify(hostport, fingerprint, func(hostport, fingerprint string) bool {
+		return a.alertsMain.ask(&alertReq{
+			kind: alertHostKey, title: "首次连接", hostport: hostport, fp: fingerprint,
+			body:    hostport,
+			detail:  "和服务器上核对一致再信任，确认后保存，以后变了会拒绝连接。",
+			buttons: []alertButton{{label: "取消"}, {label: "信任并连接", primary: true}},
+		}) == 1
+	})
+	if errors.Is(err, knownhosts.ErrMismatch) {
+		oldFP, _ := a.known.Saved(hostport)
+		a.alertsMain.enqueue(&alertReq{
+			kind: alertMismatch, title: "主机密钥变了", hostport: hostport,
+			fp: fingerprint, oldFP: oldFP, body: hostport + " 的指纹和保存的对不上，已拒绝连接。",
+			detail:  "如果服务器确实重装过，删掉配置目录里的 known_hosts.json 里对应条目再连。",
+			buttons: []alertButton{{label: "知道了", primary: true}},
+		})
+	}
+	return err
+}
+
+func (a *app) nextTabID() string {
+	return "tab-" + strconv.FormatInt(a.tabSeq.Add(1), 10)
+}
+
+// formGroupNew 是表单文件夹下拉里「新建文件夹」的哨兵值。
+const formGroupNew = "\x00new"
+
+// openForm 打开新建（c 为 nil，可预选文件夹）或编辑连接的表单。
+func (a *app) openForm(c *store.Connection, presetGroup string) {
+	a.editingID = ""
+	a.formNeedsPassword = false
+	a.fName.Set("")
+	a.fGroupSel.Set(presetGroup)
+	a.fGroupNew.Set("")
+	a.fHost.Set("")
+	a.fPort.Set("22")
+	a.fUser.Set("root")
+	a.fNote.Set("")
+	a.fAuth.Set(0)
+	a.fPassword.Set("")
+	a.fKeySel.Set("")
+	a.fKeyPath.Set("")
+	if c != nil {
+		a.editingID = c.ID
+		a.fName.Set(c.Name)
+		a.fGroupSel.Set(c.Group)
+		a.fHost.Set(c.Host)
+		a.fPort.Set(strconv.Itoa(c.Port))
+		a.fUser.Set(c.User)
+		a.fNote.Set(c.Note)
+		a.fKeyPath.Set(c.KeyPath)
+		if c.KeyID != "" {
+			a.fKeySel.Set(c.KeyID)
+			if a.cfg.FindKey(c.KeyID) == nil {
+				// 登记已被删：下拉里留个占位，保存前必须重选。
+				opts := append([]string(nil), a.formKeyOptions.Peek()...)
+				a.formKeyOptions.Set(append(opts, c.KeyID))
+			}
+		}
+		if c.Auth == store.AuthKey {
+			a.fAuth.Set(1)
+		}
+	}
+	a.formOpen.Set(true)
+}
+
+// formGroupLabel 表单文件夹下拉的显示名。
+func formGroupLabel(v string) string {
+	switch v {
+	case "":
+		return "未分组"
+	case formGroupNew:
+		return "＋ 新建文件夹"
+	default:
+		return v
+	}
+}
+
+// formKeyLabel 表单密钥下拉的显示名。
+func (a *app) formKeyLabel(v string) string {
+	if v == "" {
+		return "手动填路径"
+	}
+	if e := a.cfg.FindKey(v); e != nil {
+		return e.Name
+	}
+	return "（已删除的密钥）"
+}
+
+func (a *app) formDialog() {
+	ui.Dialog(a.formOpen, func(panel ui.Element) {
+		panel.Style(dlgPanel, s.Width(dlgL))
+		ui.Text(func() string {
+			if a.editingID == "" {
+				return "新建连接"
+			}
+			return "编辑连接"
+		}).Style(dlgTitle)
+		field := func(label string, build func()) {
+			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Text(label).Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+				build()
+			})
+		}
+		input := func(label string, sig *ui.Signal[string], hint string) {
+			field(label, func() {
+				ui.TextInput(sig).Placeholder(hint).Label(label).Style(inputStyle, s.Grow(1))
+			})
+		}
+		input("名称", a.fName, "比如 HK")
+		field("文件夹", func() {
+			ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
+				Style(inputStyle, s.Grow(1), s.MinWidth(0))
+		})
+		ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
+			input("新文件夹", a.fGroupNew, "文件夹名")
+		})
+		input("主机", a.fHost, "IP 或域名")
+		input("端口", a.fPort, "22")
+		input("用户名", a.fUser, "root")
+		input("备注", a.fNote, "可空，比如示例备注")
+		field("认证", func() {
+			segmented(a.fAuth, "认证方式", "密码", "密钥")
+		})
+		ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
+			hint := "存系统钥匙串，不写文件"
+			if a.formNeedsPassword {
+				hint = "副本不带密码，填一下保存"
+			} else if a.editingID != "" {
+				hint = "留空不改已保存的密码"
+			}
+			field("密码", func() {
+				ui.TextInput(a.fPassword).Password(true).Placeholder(hint).Label("密码").
+					Style(inputStyle, s.Grow(1))
+			})
+		}, func() {
+			field("私钥", func() {
+				ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
+					Style(inputStyle, s.Grow(1), s.MinWidth(0))
+				ui.Button("密钥管理").Style(btn).OnClick(a.openKeyWindow)
+			})
+			ui.Show(func() bool { return a.fKeySel.Get() == "" }, func() {
+				field("路径", func() {
+					ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
+						Style(inputStyle, s.Grow(1), mono)
+					ui.Button("选择…").Style(btn).OnClick(a.pickKey)
+				})
+			})
+		})
+		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.formOpen.Set(false) })
+			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveForm)
+		})
+	})
+}
+
+func (a *app) pickKey() {
+	parent := a.connWin
+	if parent == nil {
+		parent = a.win
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: "选私钥文件"})
+	if err == nil && len(paths) > 0 {
+		a.fKeyPath.Set(paths[0])
+	}
+}
+
+// connError 连接表单一带的错误：连接管理开着就在它窗口里弹，
+// 不弹到被它挡住的主窗口；没开（快速连接入口）走主窗口。
+func (a *app) connError(title, body string) {
+	if a.connWin != nil && !a.connWin.IsDestroyed() {
+		a.alertsConn.error(title, body)
+		return
+	}
+	errorDialog(title, body)
+}
+
+// connErrorRaw 同 connError，带原始错误块。
+func (a *app) connErrorRaw(title, body, raw string) {
+	if a.connWin != nil && !a.connWin.IsDestroyed() {
+		a.alertsConn.errorRaw(title, body, raw)
+		return
+	}
+	errorDialogRaw(title, body, raw)
+}
+
+// saveForm 校验并保存连接，密码进钥匙串，配置文件不存密码。
+func (a *app) saveForm() {
+	port, err := strconv.Atoi(strings.TrimSpace(a.fPort.Peek()))
+	if err != nil {
+		a.connError("端口不对", "端口要填数字。")
+		return
+	}
+	group := a.fGroupSel.Peek()
+	if group == formGroupNew {
+		group = strings.TrimSpace(a.fGroupNew.Peek())
+		if group == "" {
+			a.connError("文件夹名不能为空", "填个名字，或在下拉里选已有文件夹。")
+			return
+		}
+	}
+	c := store.Connection{
+		ID: a.editingID, Name: strings.TrimSpace(a.fName.Peek()),
+		Group: group, Host: strings.TrimSpace(a.fHost.Peek()),
+		Port: port, User: strings.TrimSpace(a.fUser.Peek()),
+		Note: strings.TrimSpace(a.fNote.Peek()), Auth: store.AuthPassword,
+	}
+	if old := a.cfg.Find(a.editingID); old != nil {
+		c.Deleted = old.Deleted
+	}
+	if a.fAuth.Peek() == 1 {
+		c.Auth = store.AuthKey
+		if sel := a.fKeySel.Peek(); sel != "" {
+			if a.cfg.FindKey(sel) == nil {
+				a.connError("密钥找不到了", "选的登记密钥已被删除，重新选一把或手动填路径。")
+				return
+			}
+			c.KeyID = sel
+		} else {
+			c.KeyPath = strings.TrimSpace(a.fKeyPath.Peek())
+		}
+	}
+	if c.ID == "" {
+		id, err := store.NewID()
+		if err != nil {
+			a.connErrorRaw("生成 ID 失败", errHuman, err.Error())
+			return
+		}
+		c.ID = id
+	}
+	if err := c.Validate(); err != nil {
+		a.connError("连接参数有问题", err.Error()+"，改好再保存。")
+		return
+	}
+	password := a.fPassword.Peek()
+	if c.Auth == store.AuthPassword && password == "" &&
+		(a.editingID == "" || a.formNeedsPassword) {
+		a.connError("还没填密码", "密码登录要填密码，会存进系统钥匙串。")
+		return
+	}
+	if c.Auth == store.AuthPassword && password != "" {
+		if err := credstore.Set(c.ID, password); err != nil {
+			a.connErrorRaw("钥匙串不可用", "密码没有保存，也不会改存到文件里。", err.Error())
+			return
+		}
+	}
+	if group != "" {
+		_ = a.cfg.AddGroup(group) // 已存在就当登记过
+	}
+	a.cfg.Upsert(c)
+	if !a.saveCfg() {
+		return
+	}
+	if c.Auth == store.AuthKey {
+		// 切到密钥登录就清掉旧密码条目，失败只提醒不挡保存。
+		if err := credstore.Delete(c.ID); err != nil {
+			a.connErrorRaw("旧密码没删掉", errHuman, err.Error())
+		}
+	}
+	a.selected.Set(c.ID)
+	a.connSelGroup.Set("")
+	a.formNeedsPassword = false
+	a.fPassword.Set("")
+	a.formOpen.Set(false)
+}
+
+// doSoftDelete 软删除：标记隐藏，密码和最近记录保留，可恢复。
+func (a *app) doSoftDelete() {
+	id := a.deleteID
+	a.deleteID = ""
+	if id == "" || !a.cfg.SoftDelete(id) {
+		return
+	}
+	a.saveCfg()
+}
+
+// doPurge 彻底删除：连接、钥匙串密码、最近记录一起清，并关掉它的标签。
+func (a *app) doPurge() {
+	id := a.purgeID
+	a.purgeID = ""
+	if id == "" {
+		return
+	}
+	a.cfg.Delete(id)
+	if !a.saveCfg() {
+		return
+	}
+	if err := credstore.Delete(id); err != nil {
+		a.connErrorRaw("钥匙串条目没删掉", errHuman, err.Error())
+	}
+	for _, t := range a.tabs.Peek() {
+		if t.connID == id {
+			a.closeTab(t)
+		}
+	}
+	a.updateSettings(func(s *settings.Settings) { s.RemoveRecent(id) })
+	a.syncRecent()
+	if a.selected.Peek() == id {
+		a.selected.Set("")
+	}
+}
+
+// restoreConn 恢复软删除的连接。
+func (a *app) restoreConn(c store.Connection) {
+	if a.cfg.Restore(c.ID) {
+		a.saveCfg()
+	}
+}
+
+// duplicateConn 复制一份连接：不带密码（钥匙串条目不共享），
+// 密钥引用照抄；密码登录的副本打开编辑表单补填密码。
+func (a *app) duplicateConn(c store.Connection) {
+	id, err := store.NewID()
+	if err != nil {
+		a.connErrorRaw("生成 ID 失败", errHuman, err.Error())
+		return
+	}
+	dup := c
+	dup.ID = id
+	dup.Name = a.cfg.CopyName(c.Name)
+	dup.Deleted = false
+	a.cfg.Upsert(dup)
+	if !a.saveCfg() {
+		return
+	}
+	a.selected.Set(id)
+	a.connSelGroup.Set("")
+	if dup.Auth == store.AuthPassword {
+		a.openConnWindow()
+		a.openForm(&dup, "")
+		a.formNeedsPassword = true
+	}
+}
+
+// moveConn 把连接移到文件夹（空为未分组）。
+func (a *app) moveConn(c store.Connection, group string) {
+	if conn := a.cfg.Find(c.ID); conn != nil && conn.Group != group {
+		conn.Group = group
+		if group != "" {
+			_ = a.cfg.AddGroup(group)
+		}
+		a.saveCfg()
+	}
+}
+
+func main() {
+	// 界面全中文：先声明应用本身是中文写的，再选中文。
+	// 只 SetLocale 不够：没声明语言时框架默认应用只有英文，
+	// 选的中文匹配不上会被回退成英文（终端右键菜单就是这么变英文的）。
+	mygo.App.SetLanguages("zh-Hans")
+	mygo.App.SetLocale("zh-Hans")
+	// 崩溃和 panic 都写到配置目录的 crash.log，GUI 程序没有控制台可看。
+	if dir, err := store.Dir(); err == nil {
+		if f, err := os.OpenFile(filepath.Join(dir, "crash.log"),
+			os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			log.SetOutput(f)
+			_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+		}
+	}
+	mygo.App.WhenReady(func() {
+		cfgPath, err := store.DefaultPath()
+		if err != nil {
+			errorDialogRaw("找不到配置目录", errHuman, err.Error())
+			mygo.App.Quit()
+			return
+		}
+		cfg, err := store.Load(cfgPath)
+		if err != nil {
+			errorDialogRaw("读配置失败", "先修好或删掉 "+cfgPath+" 再打开。", err.Error())
+			mygo.App.Quit()
+			return
+		}
+		dir, _ := store.Dir()
+		known := knownhosts.New(filepath.Join(dir, "known_hosts.json"))
+		if err := known.Load(); err != nil {
+			errorDialogRaw("读 known_hosts 失败", errHuman, err.Error())
+			mygo.App.Quit()
+			return
+		}
+		setPath := filepath.Join(dir, "settings.json")
+		set, setErr := settings.Load(setPath)
+		a := newApp(cfgPath, cfg, known, set, setPath, setErr != nil)
+		if setErr != nil {
+			errorDialogRaw("读设置失败", "先用默认设置，settings.json 不会被覆盖，修好或删掉它再改设置。", setErr.Error())
+		}
+		a.cmdPath = filepath.Join(dir, "commands.json")
+		groups, err := commands.LoadOrCreate(a.cmdPath)
+		if err != nil {
+			errorDialogRaw("读快捷命令失败", "先用空模板，修好 commands.json 再重启；界面里改命令不会覆盖它。", err.Error())
+			groups = commands.Default()
+			a.cmdBroken = true
+		}
+		a.cmdGroupsSig.Set(groups)
+		a.refreshGroupNames()
+		hist, err := cmdhist.Load(filepath.Join(dir, "history.json"))
+		if err != nil {
+			errorDialogRaw("读命令历史失败", "历史先用空的，history.json 不会被覆盖，修好或删掉它再用。", err.Error())
+		}
+		a.cmdHist = hist
+		// 系统外观变了（跟随系统时）配色跟着换，手动浅/深不受影响；
+		// setVer 一律加一，靠它重画的样式跟上外观变化。
+		mygo.Theme.OnUpdated(func() {
+			cur := a.getSettings()
+			if cur.SchemeFollowAppearance {
+				a.applyScheme(cur)
+			}
+			a.setVer.Set(a.setVer.Peek() + 1)
+		})
+		a.applySettings(set)
+		go a.monitorLoop()
+		opts := windowOptions(set.Window)
+		opts.Content = ui.View(a.view)
+		a.win = mygo.NewWindow(opts)
+		setWindowIcon(a.win)
+		a.lastNormal = mygo.Rectangle{X: set.Window.X, Y: set.Window.Y,
+			Width: set.Window.Width, Height: set.Window.Height}
+		if set.Window.Maximized {
+			a.win.Maximize()
+		}
+		a.trackWindow()
+		a.win.OnClose(func(e *mygo.CloseEvent) {
+			if a.getSettings().ConfirmCloseWindow && len(a.tabs.Peek()) > 0 && !a.forceClose {
+				e.PreventDefault()
+				go func() {
+					defer recoverPanic("退出")
+					if a.alertsMain.ask(&alertReq{kind: alertConfirm, title: "退出 LiteShell？",
+						body:    "还有打开的标签，退出会全部断开。",
+						buttons: []alertButton{{label: "取消"}, {label: "退出", danger: true}}}) == 1 {
+						mygo.RunOnMain(func() {
+							a.saveWindowState()
+							a.forceClose = true
+							a.win.Destroy()
+						})
+					}
+				}()
+				return
+			}
+			a.saveWindowState()
+		})
+		a.win.OnClosed(func() {
+			a.stopExtWatchers(nil)
+			for _, t := range a.tabs.Peek() {
+				if t.files != nil {
+					t.files.Close()
+				}
+				t.term.Close()
+				if t.sess != nil {
+					t.sess.Close()
+				}
+			}
+		})
+	})
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

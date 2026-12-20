@@ -1,0 +1,40 @@
+package extedit
+
+import "testing"
+
+func TestTracker(t *testing.T) {
+	tr := NewTracker([]byte("v1"))
+	if tr.Changed([]byte("v1")) {
+		t.Error("内容没变不该报变化")
+	}
+	if !tr.Changed([]byte("v2")) {
+		t.Error("内容变了应报变化")
+	}
+	// 上传成功后标记，同一内容不再重复上传。
+	tr.MarkUploaded([]byte("v2"))
+	if tr.Changed([]byte("v2")) {
+		t.Error("已上传内容不该再报变化")
+	}
+	if !tr.Dirty([]byte("v3")) || tr.Dirty([]byte("v2")) {
+		t.Error("Dirty 判断不对")
+	}
+}
+
+func TestCodeCandidates(t *testing.T) {
+	cands := CodeCandidates(`C:\Users\u\AppData\Local`, `C:\Program Files`)
+	if len(cands) < 2 {
+		t.Fatalf("候选太少: %v", cands)
+	}
+	found := false
+	for _, c := range cands {
+		if c == `C:\Users\u\AppData\Local\Programs\Microsoft VS Code\Code.exe` {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("缺用户安装路径: %v", cands)
+	}
+	if got := CodeCandidates("", ""); len(got) != 0 {
+		t.Errorf("空环境应无候选: %v", got)
+	}
+}

@@ -1,0 +1,142 @@
+package files
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// PermBits 从 os.FileMode 取权限位（含 setuid/setgid/sticky），0–07777。
+func PermBits(m os.FileMode) uint32 {
+	p := uint32(m.Perm())
+	if m&os.ModeSetuid != 0 {
+		p |= 0o4000
+	}
+	if m&os.ModeSetgid != 0 {
+		p |= 0o2000
+	}
+	if m&os.ModeSticky != 0 {
+		p |= 0o1000
+	}
+	return p
+}
+
+// ModeFromPerm 权限位（0–07777）转 os.FileMode，特殊位不丢。
+func ModeFromPerm(p uint32) os.FileMode {
+	m := os.FileMode(p & 0o777)
+	if p&0o4000 != 0 {
+		m |= os.ModeSetuid
+	}
+	if p&0o2000 != 0 {
+		m |= os.ModeSetgid
+	}
+	if p&0o1000 != 0 {
+		m |= os.ModeSticky
+	}
+	return m
+}
+
+// ParseOctal 解析八进制权限，如 "755"、"4755"、"0644"。
+func ParseOctal(s string) (uint32, error) {
+	s = strings.TrimSpace(s)
+	if len(s) < 3 || len(s) > 4 {
+		return 0, fmt.Errorf("权限要是 3–4 位八进制数字，如 755")
+	}
+	v, err := strconv.ParseUint(s, 8, 32)
+	if err != nil || v > 0o7777 {
+		return 0, fmt.Errorf("权限要是 3–4 位八进制数字，如 755")
+	}
+	return uint32(v), nil
+}
+
+// FormatOctal 权限位转八进制文本：无特殊位三位，有特殊位四位。
+func FormatOctal(p uint32) string {
+	if p > 0o777 {
+		return fmt.Sprintf("%04o", p)
+	}
+	return fmt.Sprintf("%03o", p)
+}
+
+// Chmod 改单个远程路径权限（perm 0–07777，含特殊位）。
+func (c *Client) Chmod(p string, perm uint32) error {
+	err := c.c.Chmod(p, ModeFromPerm(perm))
+	c.Invalidate(Parent(p))
+	return err
+}
+
+// collectRecursive 收集 root 及全部子项路径（目录在前、子项在后）；
+// 符号链接不跟进（只收它本身，递归时跳过改权限，免得改到目标）。
+// modes 记每项原权限位，递归时保留各自特殊位。
+func (c *Client) collectRecursive(root string) (paths []string, links map[string]bool, modes map[string]uint32, err error) {
+	links = map[string]bool{}
+	modes = map[string]uint32{}
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		entries, err := c.ListFresh(dir) // 递归计数/改权限要真数，不吃缓存
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			p := Join(dir, e.Name)
+			paths = append(paths, p)
+			modes[p] = PermBits(e.Mode)
+			if e.Mode&os.ModeSymlink != 0 {
+				links[p] = true
+				continue
+			}
+			if e.IsDir {
+				if err := walk(p); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	paths = append(paths, root)
+	if st, err := c.c.Stat(root); err == nil {
+		modes[root] = PermBits(st.Mode())
+	}
+	if err := walk(root); err != nil {
+		return nil, nil, nil, err
+	}
+	return paths, links, modes, nil
+}
+
+// CountRecursive 递归项数（含 root 本身），确认提示用。
+func (c *Client) CountRecursive(root string) (int, error) {
+	paths, _, _, err := c.collectRecursive(root)
+	if err != nil {
+		return 0, err
+	}
+	return len(paths), nil
+}
+
+// ChmodRecursive 把 perm 递归应用到 root 及全部子项。
+// 先收集再逆序改（子项先、目录后），免得目录先被改掉执行位进不去；
+// 符号链接跳过。失败不中断其余项，返回失败项数与第一处失败路径。
+func (c *Client) ChmodRecursive(root string, perm uint32) (int, error) {
+	paths, links, modes, err := c.collectRecursive(root)
+	if err != nil {
+		return 0, err
+	}
+	failed := 0
+	var firstErr error
+	for i := len(paths) - 1; i >= 0; i-- {
+		if links[paths[i]] {
+			continue
+		}
+		// 只套 rwx 位，每项原有特殊位保留不清除。
+		if err := c.Chmod(paths[i], perm&0o777|modes[paths[i]]&0o7000); err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%s：%w", paths[i], err)
+			}
+		}
+	}
+	c.invalidateTree(root)
+	if failed > 0 {
+		return len(paths), fmt.Errorf("%d 项改权限失败，第一处 %v", failed, firstErr)
+	}
+	return len(paths), nil
+}

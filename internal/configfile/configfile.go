@@ -1,0 +1,241 @@
+// Package configfile 是各配置文件的共用读写：未知字段保留、原子写、损坏备份。
+package configfile
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Extra 是结构体不认识的字段原文（JSON 对象），降级运行时靠它不丢数据。
+type Extra string
+
+// Decode 把 data 解进 alias（结构体的别名类型），未知字段收进 Extra 返回。
+func Decode(data []byte, alias any) (Extra, error) {
+	if err := json.Unmarshal(data, alias); err != nil {
+		return "", err
+	}
+	if string(bytes.TrimSpace(data)) == "null" {
+		return "", nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return "", err
+	}
+	known := knownKeys(alias)
+	for k := range fields {
+		if known[strings.ToLower(k)] {
+			delete(fields, k)
+		}
+	}
+	if len(fields) == 0 {
+		return "", nil
+	}
+	out, err := json.Marshal(fields)
+	return Extra(out), err
+}
+
+// Encode 序列化 alias 并把 Extra 里的未知字段拼回去；已知字段以结构体为准。
+func Encode(alias any, extra Extra) ([]byte, error) {
+	base, err := json.Marshal(alias)
+	if err != nil || extra == "" {
+		return base, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(extra), &fields); err != nil {
+		return nil, err
+	}
+	known := knownKeys(alias)
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		if !known[strings.ToLower(k)] {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return base, nil
+	}
+	sort.Strings(keys)
+	var buf bytes.Buffer
+	buf.Write(bytes.TrimSuffix(bytes.TrimSpace(base), []byte("}")))
+	for _, k := range keys {
+		if buf.Len() > 1 { // 不是空对象才要逗号
+			buf.WriteByte(',')
+		}
+		name, _ := json.Marshal(k)
+		buf.Write(name)
+		buf.WriteByte(':')
+		buf.Write(fields[k])
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// Strip 去掉 Extra 里指定字段（不分大小写），如密码类字段不回写。
+func (e Extra) Strip(keys ...string) Extra {
+	if e == "" {
+		return e
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(e), &fields); err != nil {
+		return e
+	}
+	drop := map[string]bool{}
+	for _, k := range keys {
+		drop[strings.ToLower(k)] = true
+	}
+	for k := range fields {
+		if drop[strings.ToLower(k)] {
+			delete(fields, k)
+		}
+	}
+	if len(fields) == 0 {
+		return ""
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return e
+	}
+	return Extra(out)
+}
+
+var knownKeysCache sync.Map // reflect.Type -> map[string]bool
+
+// knownKeys 按 json tag 列结构体字段名（小写），未知字段判定用。按类型缓存。
+func knownKeys(v any) map[string]bool {
+	t := reflect.TypeOf(v)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return map[string]bool{}
+	}
+	if cached, ok := knownKeysCache.Load(t); ok {
+		return cached.(map[string]bool)
+	}
+	keys := map[string]bool{}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.PkgPath != "" { // 未导出字段不进 JSON
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		keys[strings.ToLower(name)] = true
+	}
+	knownKeysCache.Store(t, keys)
+	return keys
+}
+
+// WriteAtomic 写临时文件、落盘后再 rename 替换，失败不破坏原文件、不留临时文件。
+func WriteAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // rename 成功后已不存在，失败时清掉
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	syncDir(dir)
+	return nil
+}
+
+// syncDir 尽力把目录项落盘，Windows 不支持就跳过。
+func syncDir(dir string) {
+	if f, err := os.Open(dir); err == nil {
+		_ = f.Sync()
+		f.Close()
+	}
+}
+
+var now = time.Now // 测试可替换
+
+// BackupBroken 把损坏原文备份到 <name>.broken-<时间戳>，同内容已有备份就复用。
+func BackupBroken(path string, data []byte) (string, error) {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), base+".broken-") {
+				continue
+			}
+			if old, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil && bytes.Equal(old, data) {
+				return filepath.Join(dir, e.Name()), nil
+			}
+		}
+	}
+	stamp := now().Format("20060102-150405")
+	for i := 0; ; i++ {
+		name := base + ".broken-" + stamp
+		if i > 0 {
+			name += "-" + strconv.Itoa(i)
+		}
+		backup := filepath.Join(dir, name)
+		f, err := os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			os.Remove(backup)
+			return "", err
+		}
+		if err := f.Sync(); err != nil {
+			f.Close()
+			os.Remove(backup)
+			return "", err
+		}
+		if err := f.Close(); err != nil {
+			os.Remove(backup)
+			return "", err
+		}
+		return backup, nil
+	}
+}
+
+// WithBrokenBackup 先备份损坏原文，再把备份位置附到原错误上。
+func WithBrokenBackup(path string, data []byte, err error) error {
+	backup, berr := BackupBroken(path, data)
+	if berr != nil {
+		return fmt.Errorf("%w（备份损坏文件失败: %v）", err, berr)
+	}
+	return fmt.Errorf("%w（原文件已备份到 %s）", err, backup)
+}

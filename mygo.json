@@ -1,0 +1,12 @@
+{
+  "icon": "assets/icon.png",
+  "identifier": "com.github.abcd789jk.liteshell",
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  },
+  "name": "LiteShell",
+  "version": "0.2.0",
+  "linux": {
+    "formats": []
+  }
+}

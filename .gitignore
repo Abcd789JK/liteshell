@@ -1,0 +1,49 @@
+# 密钥与环境变量（默认公开仓库，绝不提交）
+.env
+.env.*
+!.env.example
+.envrc
+*.pem
+*.key
+*.p12
+*.ppk
+*.keystore
+*.jks
+id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
+credentials.json
+service-account*.json
+*serviceaccount*.json
+firebase-adminsdk*.json
+secrets/
+
+# 依赖与构建产物
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+target/
+
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/
+
+# Go 构建产物
+*.exe
+/liteshell
+
+# 本地数据（和 exe 同目录，绝不提交）
+/config.json
+/known_hosts.json
+/commands.json
+/settings.json
+/history.json
+/crash.log
+/temp/
+*.bak
+*.tmp

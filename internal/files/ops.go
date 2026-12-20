@@ -1,0 +1,106 @@
+// 远程命令拼装：打包传输、服务器内复制、快速删除走 SSH exec。
+// 所有路径一律单引号转义，防文件名里的空格、引号、$() 注入。
+package files
+
+import (
+	"path"
+	"strings"
+)
+
+// ShellQuote 把字符串包成 POSIX shell 单引号字面量。
+func ShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// protectedPaths 快速删除直接拒绝的系统关键目录（精确匹配清理后的路径）。
+var protectedPaths = map[string]bool{
+	"/": true, "/bin": true, "/boot": true, "/dev": true, "/etc": true,
+	"/home": true, "/lib": true, "/lib64": true, "/opt": true,
+	"/proc": true, "/root": true, "/run": true, "/sbin": true,
+	"/srv": true, "/sys": true, "/usr": true, "/var": true,
+}
+
+// IsProtectedPath 路径是不是系统关键目录本身（子目录不算，如 /etc/nginx 可以删）。
+func IsProtectedPath(p string) bool {
+	return protectedPaths[path.Clean(p)]
+}
+
+// NoTarMarker 打包命令在服务器没 tar 时输出的标记，调用方据此给人话。
+const NoTarMarker = "__LITESHELL_NO_TAR__"
+
+// TarPackCmd 在 dir 里把 name 打成 tmp 处的 tar.gz。没 tar 时输出
+// NoTarMarker 并以 127 退出。name 用 -- 隔开，防 - 开头的名字被当选项。
+func TarPackCmd(dir, name, tmp string) string {
+	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
+		"tar -czf " + ShellQuote(tmp) + " -C " + ShellQuote(dir) + " -- " + ShellQuote(name)
+}
+
+// TarExtractCmd 把 tmp 处的压缩包解到 dir。没 tar 同 TarPackCmd。
+func TarExtractCmd(dir, tmp string) string {
+	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
+		"tar -xzf " + ShellQuote(tmp) + " -C " + ShellQuote(dir)
+}
+
+// CopyCmd 服务器内复制，目录递归。-- 防 - 开头的路径被当选项。
+func CopyCmd(src, dst string) string {
+	return "cp -r -- " + ShellQuote(src) + " " + ShellQuote(dst)
+}
+
+// RmCmd 快速删除。调用方先过 IsProtectedPath，这里只拼命令。
+func RmCmd(p string) string {
+	return "rm -rf -- " + ShellQuote(p)
+}
+
+// IsArchiveName 本地选的文件是不是能解的压缩包（打包上传用）。
+func IsArchiveName(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".tar.gz") ||
+		strings.HasSuffix(lower, ".tgz") ||
+		strings.HasSuffix(lower, ".tar")
+}
+
+// PasteName 粘贴重名时自动改名：name、name 副本、name 副本 2…
+// 扩展名保留在最后（config.yaml → config 副本.yaml），
+// 点开头文件不拆扩展名（.bashrc → .bashrc 副本）。
+func PasteName(name string, exists func(string) bool) string {
+	if !exists(name) {
+		return name
+	}
+	base, ext := name, ""
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		base, ext = name[:i], name[i:]
+	}
+	cand := base + " 副本" + ext
+	for n := 2; exists(cand); n++ {
+		cand = base + " 副本 " + itoa(n) + ext
+	}
+	return cand
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
+
+// Stat 查远程路径信息（目录树右键改权限时拿当前权限位）。
+func (c *Client) Stat(p string) (Entry, error) {
+	info, err := c.c.Stat(p)
+	if err != nil {
+		return Entry{}, err
+	}
+	e := Entry{
+		Name: info.Name(), Size: info.Size(),
+		ModTime: info.ModTime(), IsDir: info.IsDir(), Mode: info.Mode(),
+	}
+	if e.Name == "" || e.Name == "/" {
+		e.Name = p
+	}
+	return e, nil
+}

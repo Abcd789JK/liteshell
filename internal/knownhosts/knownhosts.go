@@ -1,0 +1,147 @@
+// Package knownhosts 存主机密钥指纹，首次确认、变了拒绝。
+package knownhosts
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"sync"
+
+	"github.com/Abcd789JK/liteshell/internal/configfile"
+)
+
+// Status 是指纹核对结果。
+type Status int
+
+const (
+	Unknown Status = iota
+	Match
+	Mismatch
+)
+
+var (
+	// ErrRejected 是用户拒绝了首次连接的主机密钥。
+	ErrRejected = errors.New("已取消连接")
+	// ErrMismatch 是主机密钥和保存的对不上。
+	ErrMismatch = errors.New("主机密钥变了，已拒绝连接")
+)
+
+// Store 是 known_hosts 文件，host:port 到 SHA256 指纹的映射。
+type Store struct {
+	path   string
+	mu     sync.Mutex
+	keys   map[string]string
+	extra  map[string]json.RawMessage // 读不懂的条目原文，写回时带上
+	broken bool                       // Load 失败过：拒绝 Record 覆盖坏文件
+}
+
+// New 建一个指向 path 的 Store，文件还不存在也能用。
+func New(path string) *Store {
+	return &Store{path: path, keys: map[string]string{}}
+}
+
+// Load 读指纹；不存在不算错，坏了备份再报错，非字符串条目只保留原文不核对。
+func (s *Store) Load() error {
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		s.mu.Lock()
+		s.broken = false
+		s.mu.Unlock()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		s.mu.Lock()
+		s.broken = true
+		s.mu.Unlock()
+		return configfile.WithBrokenBackup(s.path, data, fmt.Errorf("known_hosts 文件坏了: %w", err))
+	}
+	keys := map[string]string{}
+	extra := map[string]json.RawMessage{}
+	for host, v := range raw {
+		var fp string
+		if trimmed := bytes.TrimSpace(v); len(trimmed) > 0 && trimmed[0] == '"' && json.Unmarshal(v, &fp) == nil {
+			keys[host] = fp
+		} else {
+			extra[host] = v
+		}
+	}
+	s.mu.Lock()
+	s.keys, s.extra, s.broken = keys, extra, false
+	s.mu.Unlock()
+	return nil
+}
+
+// Check 核对指纹，不写文件。
+func (s *Store) Check(hostport, fingerprint string) Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	saved, ok := s.keys[hostport]
+	switch {
+	case !ok:
+		return Unknown
+	case saved == fingerprint:
+		return Match
+	default:
+		return Mismatch
+	}
+}
+
+// Saved 返回已保存的指纹（变更警告弹窗显示旧指纹用）。
+func (s *Store) Saved(hostport string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fp, ok := s.keys[hostport]
+	return fp, ok
+}
+
+// Record 保存指纹并原子落盘；写失败不算已记录，坏文件未修好前拒绝覆盖。
+func (s *Store) Record(hostport, fingerprint string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.broken {
+		return errors.New("known_hosts 文件是坏的，修好或删掉它再连接（原文件未覆盖）")
+	}
+	merged := make(map[string]json.RawMessage, len(s.extra)+len(s.keys)+1)
+	for host, v := range s.extra {
+		merged[host] = v
+	}
+	for host, fp := range s.keys {
+		merged[host], _ = json.Marshal(fp)
+	}
+	merged[hostport], _ = json.Marshal(fingerprint)
+	data, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := configfile.WriteAtomic(s.path, append(data, '\n')); err != nil {
+		return err
+	}
+	if s.keys == nil {
+		s.keys = map[string]string{}
+	}
+	s.keys[hostport] = fingerprint
+	delete(s.extra, hostport)
+	return nil
+}
+
+// Verify 核对指纹：对上放行，第一次问 confirm 后保存，变了直接拒绝。
+func (s *Store) Verify(hostport, fingerprint string, confirm func(hostport, fingerprint string) bool) error {
+	switch s.Check(hostport, fingerprint) {
+	case Match:
+		return nil
+	case Mismatch:
+		return ErrMismatch
+	default:
+		if !confirm(hostport, fingerprint) {
+			return ErrRejected
+		}
+		return s.Record(hostport, fingerprint)
+	}
+}

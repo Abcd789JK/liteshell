@@ -1,0 +1,801 @@
+// 左上监控面板：版式参考 FinalShell/Finallyshell，每 2 秒采一次当前标签。
+// 历史图每标签各自一份（网络/延迟各 60 点），切标签不串。
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Abcd789JK/liteshell/internal/monitor"
+	"github.com/Abcd789JK/liteshell/internal/settings"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// monRowH 监控小表行高，字号放大后 24，磁盘少露行靠表内滚动。
+const monRowH = 24
+
+// monView 是一次监控快照，界面只读它。
+type monView struct {
+	host    string // IP/主机，空为未连接
+	status  string // 已断开/采集失败等说明，正常为空
+	stale   bool   // status 是数据过期提示（次要色，不用红字）
+	uptime  string
+	load    [3]float64
+	hasData bool
+
+	cpuPct   float64
+	cpuKnown bool
+	memPct   float64
+	memText  string
+	swapPct  float64
+	swapText string
+
+	procs []monitor.Proc
+
+	iface     string
+	ifaces    []monitor.IfaceRate // 全部网卡速率，下拉每行显示
+	rxRate    float64
+	txRate    float64
+	rateKnown bool
+	netRx     []float64
+	netTx     []float64
+	netMax    float64
+
+	latencyMs float64
+	latKnown  bool
+	latHist   []float64
+	latMax    float64
+
+	disks   []monitor.Disk
+	histCap int
+}
+
+// monState 是每标签的采样状态，只在 monitorLoop 里访问。
+type monState struct {
+	prev     monitor.Sample
+	prevAt   time.Time
+	hasPrev  bool
+	rxHist   *monitor.History
+	txHist   *monitor.History
+	latHist  *monitor.History
+	disks    []monitor.Disk // 上次慢频采到的磁盘，快频轮沿用
+	diskAt   time.Time      // 上次采磁盘的时间，零值为还没采过
+	fails    int            // 连续采集失败次数，成功清零
+	lastGood *monView       // 上次成功快照，失败时继续显示不闪断开态
+}
+
+// diskInterval 磁盘慢频间隔：变化慢，30 秒采一轮够了。
+const diskInterval = 30 * time.Second
+
+func (a *app) mon() *monView {
+	if v := a.monData.Get(); v != nil {
+		return v
+	}
+	return &monView{}
+}
+
+func (a *app) monitorPane() {
+	a.setVer.Get() // 密度变了重画行高
+	ui.Column().Style(pane, s.Padding(space3), s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
+		// 不设「监控」标题，IP 行直接顶上；状态说明有才占一行。
+		ui.Dynamic(func() {
+			if st := a.mon().status; st != "" {
+				color := cRed
+				if a.mon().stale {
+					color = cMuted // 数据过期是提醒不是断开，次要色小字
+				}
+				ui.Text(st).Style(s.FontSize(textCaption), s.TextColor(color), s.MaxLines(1),
+					s.Padding(0, 0, space2, space3)).Role(ui.RoleStatus)
+			}
+		})
+		ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+			// Height Fill 让内容至少撑满视口，磁盘区 Grow 吃掉剩余高度；
+			// 矮窗口内容超高时列自然变高、外层滚动，磁盘区保最小高。
+			ui.Column().Style(s.Gap(3), s.Padding(4, scrollGutter, 2, 0),
+				s.Height(s.Fill)).Children(func() {
+				a.monitorBody()
+			})
+		})
+	})
+	// 网卡选择变了落盘并立即重采；程序同步同值不触发。
+	ui.Effect(func() {
+		sel := a.monIfaceSel.Get()
+		if sel != a.getSettings().MonitorIface {
+			a.updateSettings(func(st *settings.Settings) { st.MonitorIface = sel })
+			a.wakeMonitor()
+		}
+	})
+	// 数据变了重画条和图（Draw 不订阅信号，靠 Effect 触发 Repaint）。
+	ui.Effect(func() {
+		a.monData.Get()
+		for _, el := range a.monDraws {
+			if el != nil {
+				el.Repaint()
+			}
+		}
+	})
+}
+
+func (a *app) monitorBody() {
+	// IP + 复制
+	ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+		ui.Text(func() string {
+			if h := a.mon().host; h != "" {
+				return "IP  " + h
+			}
+			return "未连接"
+		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+		ui.Button("复制").Style(btnGhost, s.FontSize(textBody), s.Height(24), s.Padding(0, space2)).
+			Disabled(func() bool { return a.mon().host == "" }).
+			OnClick(func() {
+				if h := a.monData.Peek(); h != nil && h.host != "" {
+					mygo.Clipboard.WriteText(h.host)
+				}
+			})
+	})
+	ui.Button("系统信息").Style(btn, s.Width(s.Fill), s.FontSize(textBody), s.Height(26)).
+		Disabled(func() bool { return !a.mon().hasData }).
+		OnClick(a.showSysInfo)
+	// 运行 / 负载分两行，窄列不截断。
+	ui.Column().Style(s.Gap(1)).Children(func() {
+		ui.Text(func() string {
+			if v := a.mon(); v.hasData {
+				return "运行 " + v.uptime
+			}
+			return "运行 —"
+		}).Style(s.FontSize(textEmphasis), s.TextColor(cText), s.MaxLines(1))
+		ui.Text(func() string {
+			if v := a.mon(); v.hasData {
+				return fmt.Sprintf("负载 %.2f / %.2f / %.2f", v.load[0], v.load[1], v.load[2])
+			}
+			return "负载 —"
+		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cText), s.MaxLines(1))
+	})
+	// CPU / 内存 / 交换条
+	a.usageBar("CPU", cBarCPU, func(v *monView) (float64, bool, string) {
+		return v.cpuPct, v.cpuKnown, ""
+	})
+	a.usageBar("内存", cBarMem, func(v *monView) (float64, bool, string) {
+		return v.memPct, v.hasData, v.memText
+	})
+	a.usageBar("交换", cBarSwap, func(v *monView) (float64, bool, string) {
+		return v.swapPct, v.hasData, v.swapText
+	})
+	a.monDivider()
+	// 进程表
+	// 表头与数据列同宽：内存、CPU 固定宽，命令吃剩余，表头压在数据正上方。
+	// 点内存/CPU 切排序，当前列带 ↓；命令列不可点。
+	byCPU := a.procSortCPU.Get()
+	a.tableHead([]tableCol{
+		{label: "内存", width: procMemW, alignEnd: true, active: !byCPU, onClick: func() { a.setProcSort(false) }},
+		{label: "CPU", width: procCPUW, alignEnd: true, active: byCPU, onClick: func() { a.setProcSort(true) }},
+		{label: "命令"},
+	}, 0)
+	ui.Column().Style(s.Gap(0)).Children(func() {
+		ui.Dynamic(func() {
+			procs := a.mon().procs
+			if len(procs) == 0 {
+				ui.Text("暂无数据").Style(emptyText)
+				return
+			}
+			for i, p := range procs {
+				p, alt := p, i%2 == 1
+				cpu := "—"
+				if p.CPU >= 0 {
+					cpu = fmt.Sprintf("%.1f", p.CPU)
+				}
+				ui.Row().Style(a.monRow(alt)).Children(func() {
+					ui.Text(monitor.Compact(float64(p.RSSKB)*1024)).
+						Style(mono, s.FontSize(textCaption), s.TextColor(cText), s.Width(procMemW), s.NoShrink(true), s.MaxLines(1), s.TextAlign(s.End))
+					ui.Text(cpu).Style(mono, s.FontSize(textCaption), s.TextColor(cText), s.Width(procCPUW), s.NoShrink(true), s.MaxLines(1), s.TextAlign(s.End))
+					ui.Text(p.Name).Style(bodyText, s.FontSize(textCaption), s.Basis(0), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(p.Name)
+				})
+			}
+		})
+	})
+	a.monDivider()
+	// 网络速率 + 网卡选择 + 历史图
+	ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
+		ui.Text(func() string {
+			if v := a.mon(); v.rateKnown {
+				return "↑" + monitor.Compact(v.txRate)
+			}
+			return "↑—"
+		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cChartTx), s.MaxLines(1), s.NoShrink(true))
+		ui.Text(func() string {
+			if v := a.mon(); v.rateKnown {
+				return "↓" + monitor.Compact(v.rxRate)
+			}
+			return "↓—"
+		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cChartRx), s.MaxLines(1), s.NoShrink(true))
+		ui.Row().Style(s.Grow(1))
+		a.ifaceSelect()
+	})
+	// 两图上方各一行说明，结构一致：左标签、右峰值，不再三处各说一遍。
+	a.chartCaption(func() {
+		chartDot(cChartTx)
+		ui.Text("上行").Style(smallText, s.NoShrink(true), s.MaxLines(1))
+		chartDot(cChartRx)
+		ui.Text("下行").Style(smallText, s.NoShrink(true), s.MaxLines(1))
+	}, func() string {
+		if v := a.mon(); v.netMax > 0 {
+			return "峰值 " + monitor.Compact(v.netMax) + "/s"
+		}
+		return ""
+	})
+	a.chartBox(30, a.drawNetChart) // 历史图收小，给磁盘表留高
+	a.monDivider()
+	a.chartCaption(func() {
+		ui.Text("延迟").Style(smallText, s.NoShrink(true), s.MaxLines(1))
+		ui.Text(func() string {
+			if v := a.mon(); v.latKnown {
+				return fmt.Sprintf("%.0fms", v.latencyMs)
+			}
+			return "—"
+		}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cChartLat),
+			s.NoShrink(true), s.MaxLines(1))
+	}, func() string {
+		if v := a.mon(); v.latMax > 0 {
+			return fmt.Sprintf("峰值 %.0fms", v.latMax)
+		}
+		return ""
+	})
+	a.chartBox(26, a.drawLatChart)
+	a.monDivider()
+	// 磁盘表：全部挂载都列，撑满监控列剩余高度；装不下才表内滚动。
+	// 最小高留表头+6 行，矮窗口靠外层滚动看全，不挤没上面内容。
+	ui.Column().Style(s.Grow(1), s.MinHeight(22+6*monRowH), s.Gap(space2)).Children(func() {
+		a.tableHead([]tableCol{{label: "路径"}, {label: "可用/大小", width: 100, alignEnd: true}}, scrollGutter)
+		ui.Dynamic(func() {
+			disks := a.mon().disks
+			if len(disks) == 0 {
+				ui.Text("暂无数据").Style(emptyText)
+				return
+			}
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(6*monRowH)).Children(func() {
+				ui.Column().Style(s.Gap(0), s.PaddingRight(scrollGutter)).Children(func() {
+					for i, d := range disks {
+						d, alt := d, i%2 == 1
+						pct := 0.0
+						if d.TotalKB > 0 {
+							pct = float64(d.UsedKB) / float64(d.TotalKB) * 100
+						}
+						color, warn := cText, ""
+						if pct >= 95 {
+							color, warn = cRed, " !"
+						} else if pct >= 85 {
+							color, warn = cOrange, " !"
+						}
+						ui.Row().Style(a.monRow(alt)).Children(func() {
+							ui.Text(d.Mount).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
+								s.Grow(1), s.MinWidth(0), s.MaxLines(1)).TooltipTruncated().Description(d.Mount)
+							ui.Text(monitor.DiskSize(float64(d.AvailKB)*1024)+"/"+
+								monitor.DiskSize(float64(d.TotalKB)*1024)+warn).
+								Style(mono, s.FontSize(textCaption), s.TextColor(color), s.Width(100), s.MaxLines(1),
+									s.TextAlign(s.End))
+						})
+					}
+				})
+			})
+		})
+	})
+}
+
+// 进程表前两列定宽，表头和数据共用，命令列吃剩余。
+const (
+	procMemW = 46
+	procCPUW = 38
+)
+
+type tableCol struct {
+	label    string
+	width    float32 // 0 为 Grow
+	alignEnd bool    // 表头文字右对齐，压住右对齐的数字列
+	active   bool    // 当前排序列，表头带 ↓
+	onClick  func()  // 非空为可点表头（进程表排序）
+}
+
+// setProcSort 切进程排序并立即重排当前显示的进程；下一轮采集按新
+// 排序取前 N（按 CPU 时不会漏内存小但 CPU 高的）。不落盘，重启回内存序。
+func (a *app) setProcSort(byCPU bool) {
+	if a.procSortCPU.Peek() == byCPU {
+		return
+	}
+	a.procSortCPU.Set(byCPU)
+	if v := a.monData.Peek(); v != nil && len(v.procs) > 0 {
+		nv := *v
+		nv.procs = append([]monitor.Proc(nil), v.procs...)
+		sort.SliceStable(nv.procs, func(i, j int) bool {
+			if byCPU && nv.procs[i].CPU != nv.procs[j].CPU {
+				return nv.procs[i].CPU > nv.procs[j].CPU
+			}
+			return nv.procs[i].RSSKB > nv.procs[j].RSSKB
+		})
+		a.monData.Set(&nv)
+		if t := a.active(); t != nil {
+			t.monCache = &nv
+		}
+	}
+}
+
+// monDivider 监控各区块之间的细分隔线。
+func (a *app) monDivider() {
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(cDivider))
+}
+
+// tableHead 监控小表表头；extraRight 是表体在内层滚动区时表头同步
+// 多留的右侧宽度（scrollGutter），保证末列右缘对齐。
+func (a *app) tableHead(cols []tableCol, extraRight float32) {
+	ui.Row().Style(s.Height(22), s.Padding(0, 4+extraRight, 0, 4), s.Gap(space2), s.Align(s.Center),
+		s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
+		for _, c := range cols {
+			label := c.label
+			if c.active {
+				label += " ↓"
+			}
+			style := s.Of(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
+			if c.width > 0 {
+				style = s.Of(style, s.Width(c.width))
+			} else {
+				style = s.Of(style, s.Basis(0), s.Grow(1), s.MinWidth(0))
+			}
+			if c.alignEnd {
+				style = s.Of(style, s.TextAlign(s.End))
+			}
+			if c.onClick == nil {
+				ui.Text(label).Style(style)
+				continue
+			}
+			// 可点表头整格可点，悬停变底；宽度与数据列一致不挪位。
+			ui.Row().Style(s.Width(c.width), s.Height(24), s.Align(s.Center),
+				s.Radius(radiusSmall), s.Cursor(s.CursorPointer), s.NoShrink(true),
+				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).
+				Focusable().Role(ui.RoleButton).Label(func() string { if c.active { return "按" + c.label + "排序，当前降序" }; return "按" + c.label + "排序" }()).Checked(c.active).
+				Tooltip("按" + c.label + "排序").OnClick(c.onClick).
+				Children(func() { ui.Text(label).Style(style) })
+		}
+	})
+}
+
+func (a *app) monRow(alt bool) s.Attr {
+	row := s.Of(s.Direction(s.Horizontal), s.Height(monRowH), s.Padding(0, space2), s.Gap(space2),
+		s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider))
+	if alt {
+		return s.Of(row, s.Background(cZebra))
+	}
+	return row
+}
+
+// usageBar 一条占用条：标签在条左侧外面，条内左侧写百分比
+// （内存/交换带已用/总量，如「1% 119M/8.0G」），粉彩填充按占比，条高 22。
+func (a *app) usageBar(label string, fill s.Color, get func(*monView) (pct float64, known bool, right string)) {
+	ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
+		ui.Text(label).Style(bodyText, s.FontSize(textEmphasis), s.Width(32), s.MaxLines(1), s.NoShrink(true))
+		var box ui.Element
+		ui.Box().Ref(&box).Style(s.Grow(1), s.MinWidth(0), s.Height(22)).Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, cBarTrack, radiusSmall)
+			v := &monView{}
+			if cur := a.monData.Peek(); cur != nil {
+				v = cur
+			}
+			pct, known, _ := get(v)
+			if known && pct > 0 {
+				w := r.W * float32(min(pct, 100)) / 100
+				if w < 6 {
+					w = 6
+				}
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, barColor(fill, pct), radiusSmall)
+			}
+		}).Children(func() {
+			ui.Text(func() string {
+				pct, known, right := get(a.mon())
+				if !known {
+					return "—"
+				}
+				text := fmt.Sprintf("%.0f%%", pct)
+				if pct >= 90 {
+					text += " !" // 告警不只靠变色，带标记
+				}
+				if right != "" {
+					text += " " + right
+				}
+				return text
+			}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cText), s.Padding(0, space3), s.MaxLines(1))
+		})
+		a.monDraws = append(a.monDraws, &box)
+	})
+}
+
+// ifaceSelect 网卡下拉：默认 eth0，可手动切换，每行带速率。
+// 自绘触发框避开框架 Select 最小宽 140 把弹出层撑偏右的问题。
+func (a *app) ifaceSelect() {
+	sel := ui.SelectBaseOpen(a.monIfaceSel, a.monIfaceOpen)
+	sel.Trigger.Label("监控网卡").Style(s.Width(64), s.MinWidth(0),
+		s.Height(24), s.FontSize(textBody), s.Padding(0, space2), s.NoShrink(true), s.Radius(radiusSmall),
+		s.TextColor(cMuted), s.Hover(s.Background(cHover), s.TextColor(cText)),
+		s.BorderWidth(1), s.BorderColor(s.Transparent),
+		s.Direction(s.Horizontal), s.Gap(space1), s.Align(s.Center),
+		s.Justify(s.End), s.Cursor(s.CursorPointer)).Children(func() {
+		ui.Text(func() string {
+			// 显示实际在用的网卡（手动选的这台没有时是回退的那块）。
+			if name := a.mon().iface; name != "" {
+				return name
+			}
+			if v := a.monIfaceSel.Get(); v != "" {
+				return v
+			}
+			return "eth0"
+		}).Style(s.MaxLines(1), s.MinWidth(0))
+		ui.Icon(iconSized(iconChevD, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.NoShrink(true))
+	})
+	sel.Popup(func(panel ui.Element) {
+		panel.Style(popoverPanel, s.Width(196), s.Padding(space2), s.Gap(space1))
+		for _, name := range a.monIfaces.Peek() {
+			name := name
+			label := name
+			sel.Item(name).Label(label).Checked(a.mon().iface == name).Style(s.Direction(s.Horizontal), s.Height(24),
+				s.Padding(0, space4), s.Gap(space3), s.Align(s.Center), s.Radius(radiusSmall),
+				s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).Children(func() {
+				ui.Row().Style(s.Width(12), s.NoShrink(true)).Children(func() {
+					ui.Show(func() bool { return a.mon().iface == name }, func() {
+						ui.Icon(iconSized(iconCheck, 12)).Style(s.FontSize(textCaption), s.TextColor(cAccent))
+					})
+				})
+				ui.Text(label).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MaxLines(1))
+				ui.Text(func() string {
+					for _, r := range a.mon().ifaces {
+						if r.Name == name {
+							return "↑" + monitor.Compact(r.TxPerSec) + " ↓" + monitor.Compact(r.RxPerSec)
+						}
+					}
+					return ""
+				}).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+			})
+		}
+	})
+}
+
+// chartCaption 图上方一行：左标签、右峰值。两图共用，同高、基线对齐，
+// 标签和峰值同为 12px 次要字，左右缘和占用条、表头同一条线。
+func (a *app) chartCaption(left func(), right func() string) {
+	ui.Row().Style(s.Height(20), s.Gap(space3), s.Align(s.Baseline)).Children(func() {
+		left()
+		ui.Row().Style(s.Grow(1))
+		ui.Text(right).Style(smallText, s.NoShrink(true), s.MaxLines(1), s.TextAlign(s.End))
+	})
+}
+
+func (a *app) chartBox(height float32, draw func(p *ui.Painter, r ui.Rect)) {
+	var box ui.Element
+	ui.Box().Ref(&box).Style(s.Width(s.Fill), s.Height(height)).Draw(draw)
+	a.monDraws = append(a.monDraws, &box)
+}
+
+// chartDot 说明行里的小色点，和图线同色当图例。
+func chartDot(c s.Color) {
+	ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(c), s.NoShrink(true))
+}
+
+// chartPoints 历史点换算成图内坐标：铺满列宽、最新在右缘，
+// 顶部留 2px 给线宽，底部压在基线上方 1px。
+func chartPoints(r ui.Rect, vals []float64, scale float64) [][2]float32 {
+	n := len(vals)
+	pts := make([][2]float32, n)
+	for i, v := range vals {
+		x := r.X + r.W - 1
+		if n > 1 {
+			x = r.X + float32(i)*(r.W-1)/float32(n-1)
+		}
+		y := r.Y + r.H - 1 - float32(v/scale)*(r.H-3)
+		pts[i] = [2]float32{x, y}
+	}
+	return pts
+}
+
+// drawArea 细线 + 淡填充面积：填充同色 14% 透明，线宽 1.5。
+func drawArea(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
+	drawAreaFill(p, r, pts, c)
+	drawAreaLine(p, r, pts, c)
+}
+
+// drawAreaFill 线下淡填充，单点不填。
+func drawAreaFill(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
+	if len(pts) < 2 {
+		return
+	}
+	path := &ui.Path{}
+	path.MoveTo(pts[0][0], r.Y+r.H-1)
+	for _, pt := range pts {
+		path.LineTo(pt[0], pt[1])
+	}
+	path.LineTo(pts[len(pts)-1][0], r.Y+r.H-1)
+	path.Close()
+	p.FillPath(path, c.Alpha(0.14))
+}
+
+// drawAreaLine 1.5 线宽折线；只有一个点时画一小段横线，不留空白。
+func drawAreaLine(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
+	if len(pts) == 1 {
+		p.Line(r.X, pts[0][1], r.X+r.W-1, pts[0][1], 1.5, c)
+		return
+	}
+	p.StrokePolyline(pts, 1.5, c)
+}
+
+// drawNetChart 网络历史双线：上行蓝、下行灰绿，最新在右。
+// 先铺两层填充再画两条线，线不被对方填充盖住。
+func (a *app) drawNetChart(p *ui.Painter, r ui.Rect) {
+	p.Line(r.X, r.Y+r.H-0.5, r.X+r.W, r.Y+r.H-0.5, 1, cBorder)
+	v := a.monData.Peek()
+	if v == nil || len(v.netRx) == 0 {
+		return
+	}
+	scale := max(v.netMax, 1024)
+	rx := chartPoints(r, v.netRx, scale)
+	tx := chartPoints(r, v.netTx, scale)
+	drawAreaFill(p, r, rx, cChartRx)
+	drawAreaFill(p, r, tx, cChartTx)
+	drawAreaLine(p, r, rx, cChartRx)
+	drawAreaLine(p, r, tx, cChartTx)
+}
+
+// drawLatChart 延迟历史蓝灰细线面积图。
+func (a *app) drawLatChart(p *ui.Painter, r ui.Rect) {
+	p.Line(r.X, r.Y+r.H-0.5, r.X+r.W, r.Y+r.H-0.5, 1, cBorder)
+	v := a.monData.Peek()
+	if v == nil || len(v.latHist) == 0 {
+		return
+	}
+	drawArea(p, r, chartPoints(r, v.latHist, max(v.latMax, 10)), cChartLat)
+}
+
+// showSysInfo 点「系统信息」：exec 一次拉取，弹窗两列键值显示。
+func (a *app) showSysInfo() {
+	t := a.active()
+	if t == nil || t.sess == nil {
+		return
+	}
+	go func() {
+		defer recoverPanic("系统信息")
+		out, runErr := t.sess.Run(monitor.SysInfoCommand)
+		// 某个探针失败不全盘失败：有输出就先解析，拿到多少显示多少。
+		info, err := monitor.ParseSysInfo(out)
+		if err != nil {
+			msg := "没能从服务器拿到系统信息。确认连接正常后，再点一次「系统信息」重试。"
+			if runErr != nil {
+				errorDialogRaw("系统信息拉取失败", msg, runErr.Error())
+			} else {
+				errorDialog("系统信息拉取失败", msg)
+			}
+			return
+		}
+		mygo.RunOnMain(func() {
+			a.sysInfoData.Set(&info)
+			a.sysInfoOpen.Set(true)
+		})
+	}()
+}
+
+func (a *app) sysInfoDialog() {
+	ui.Dialog(a.sysInfoOpen, func(panel ui.Element) {
+		panel.Style(dlgPanel, s.Width(dlgL))
+		ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
+			ui.Text("系统信息").Style(dlgTitle, s.Grow(1))
+			ui.Row().Style(btn, s.Direction(s.Horizontal), s.Gap(space3), s.Align(s.Center),
+				s.Cursor(s.CursorPointer)).
+				Focusable().Role(ui.RoleButton).Label("复制").
+				OnClick(func() {
+					if info := a.sysInfoData.Peek(); info != nil {
+						mygo.Clipboard.WriteText(info.Format())
+					}
+				}).
+				Children(func() {
+					ui.Icon(iconSized(iconCopy, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cMuted))
+					ui.Text("复制")
+				})
+		})
+		// 行多时弹窗内滚动，右侧预留滚动条宽不压值。
+		ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.MaxHeight(420)).Children(func() {
+			ui.Column().Style(s.Gap(space4), s.PaddingRight(scrollGutter)).Children(func() {
+				ui.Dynamic(func() {
+					info := a.sysInfoData.Get()
+					if info == nil {
+						return
+					}
+					for _, r := range info.Rows() {
+						r := r
+						ui.Row().Style(s.Gap(space6)).Children(func() {
+							ui.Text(r[0]).Style(s.Width(72), s.FontSize(textBody), s.TextColor(cMuted))
+							ui.Text(r[1]).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1))
+						})
+					}
+				})
+			})
+		})
+		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.PrimaryButton("关闭").Style(dlgBtnPrimary).AutoFocus().
+				OnClick(func() { a.sysInfoOpen.Set(false) })
+		})
+	})
+}
+
+// monStaleAfter 连续失败几次才提示数据过期：偶发一两次静默保留上次
+// 数据（终端没断，监控闪断开态只会吓人），连败才小字标注。
+const monStaleAfter = 3
+
+// failView 采集失败时显示什么：有上次数据就继续显示它，连败到阈值
+// 才带过期标注；从没成功过才出采集失败占位。恢复成功由调用方清零。
+func (st *monState) failView(host string) *monView {
+	st.fails++
+	if st.lastGood == nil {
+		return &monView{host: host, status: "采集失败，检查连接后会自动重试"}
+	}
+	v := *st.lastGood
+	if st.fails >= monStaleAfter {
+		v.status = "数据更新失败，显示上次数据"
+		v.stale = true
+	} else {
+		v.status, v.stale = "", false
+	}
+	return &v
+}
+
+// monitorLoop 按设置间隔采当前标签的监控，并查终端 shell 的当前目录跟随 SFTP。
+// 界面更新一律回主线程；延迟用监控 exec 的往返耗时。
+func (a *app) monitorLoop() {
+	states := map[string]*monState{}
+	show := func(t *tab, v *monView) {
+		mygo.RunOnMain(func() {
+			if t != nil {
+				t.monCache = v
+			}
+			// 采集期间用户可能已切走：只更新缓存，不抢当前显示
+			if cur := a.active(); (t == nil && cur == nil) || (t != nil && cur == t) {
+				a.monData.Set(v)
+			}
+		})
+	}
+	for first := true; ; first = false {
+		// 切标签唤醒的这一轮全采（含磁盘），定时轮询按慢频决定带不带 df。
+		forceDisk := first
+		if !first {
+			// 等轮询间隔，或切标签唤醒立即采；间隔为关闭时只等唤醒
+			if sec := a.getSettings().MonitorIntervalSec; sec > 0 {
+				timer := time.NewTimer(time.Duration(sec) * time.Second)
+				select {
+				case <-timer.C:
+				case <-a.monWake:
+					timer.Stop()
+					forceDisk = true
+				}
+			} else {
+				<-a.monWake
+				forceDisk = true
+			}
+		}
+		var t *tab
+		mygo.RunOnMain(func() { t = a.active() })
+		// 清理已关标签的历史
+		alive := map[string]bool{}
+		for _, x := range a.tabs.Peek() {
+			alive[x.id] = true
+		}
+		for id := range states {
+			if !alive[id] {
+				delete(states, id)
+			}
+		}
+		switch {
+		case t == nil:
+			show(nil, &monView{})
+			continue
+		case t.exited.Peek():
+			show(t, &monView{host: t.host, status: "已断开"})
+			continue
+		}
+		if a.followCd.Peek() {
+			a.pollShellDir(t)
+		}
+		histCap := a.getSettings().HistoryPoints
+		st := states[t.id]
+		if st == nil {
+			st = &monState{
+				rxHist: monitor.NewHistory(histCap), txHist: monitor.NewHistory(histCap),
+				latHist: monitor.NewHistory(histCap),
+			}
+			states[t.id] = st
+		}
+		// 磁盘慢频：首轮/切标签全采，之后 30 秒一轮，其余轮不跑 df。
+		withDisk := forceDisk || st.diskAt.IsZero() || time.Since(st.diskAt) >= diskInterval
+		start := time.Now()
+		out, err := t.sess.Run(monitor.CommandFor(withDisk))
+		latency := time.Since(start)
+		if err != nil {
+			// 偶发失败/超时保留上次数据，不打回未连接占位闪 1-2 秒。
+			show(t, st.failView(t.host))
+			continue
+		}
+		cur, err := monitor.Parse(out)
+		if err != nil {
+			show(t, st.failView(t.host))
+			continue
+		}
+		st.rxHist.Resize(histCap)
+		st.txHist.Resize(histCap)
+		st.latHist.Resize(histCap)
+		now := time.Now()
+		v := &monView{host: t.host, hasData: true, uptime: monitor.UptimeShort(cur.Uptime),
+			load: cur.Load}
+		memUsed := cur.MemTotalKB - cur.MemAvailKB
+		v.memPct = float64(memUsed) / float64(cur.MemTotalKB) * 100
+		v.memText = monitor.Compact(float64(memUsed)*1024) + "/" +
+			monitor.Compact(float64(cur.MemTotalKB)*1024)
+		if cur.SwapTotalKB > 0 {
+			swapUsed := cur.SwapTotalKB - cur.SwapFreeKB
+			v.swapPct = float64(swapUsed) / float64(cur.SwapTotalKB) * 100
+			v.swapText = monitor.Compact(float64(swapUsed)*1024) + "/" +
+				monitor.Compact(float64(cur.SwapTotalKB)*1024)
+		} else {
+			v.swapText = "0/0"
+		}
+		var rates []monitor.IfaceRate
+		if st.hasPrev {
+			dt := now.Sub(st.prevAt)
+			r := monitor.Rates(st.prev, cur, dt)
+			v.cpuPct, v.cpuKnown = r.CPUPercent, true
+			rates = monitor.IfaceRates(st.prev, cur, dt)
+			v.procs = monitor.TopProcsBy(st.prev, cur, dt, a.getSettings().MonitorProcRows, a.procSortCPU.Peek())
+		} else {
+			// 首轮没有差值，速率类先空着，进程 CPU 显示 —
+			for _, i := range cur.Ifaces {
+				rates = append(rates, monitor.IfaceRate{Name: i.Name})
+			}
+			v.procs = monitor.TopProcsBy(monitor.Sample{}, cur, 0, a.getSettings().MonitorProcRows, a.procSortCPU.Peek())
+		}
+		v.iface = monitor.PickIface(rates, a.getSettings().MonitorIface)
+		v.ifaces = rates
+		for _, r := range rates {
+			if r.Name == v.iface && st.hasPrev {
+				v.rxRate, v.txRate, v.rateKnown = r.RxPerSec, r.TxPerSec, true
+			}
+		}
+		if v.rateKnown {
+			st.rxHist.Push(v.rxRate)
+			st.txHist.Push(v.txRate)
+		}
+		st.latHist.Push(float64(latency) / float64(time.Millisecond))
+		v.netRx, v.netTx = st.rxHist.Values(), st.txHist.Values()
+		v.netMax = max(st.rxHist.Max(), st.txHist.Max())
+		v.latencyMs = float64(latency) / float64(time.Millisecond)
+		v.latKnown = true
+		v.latHist, v.latMax = st.latHist.Values(), st.latHist.Max()
+		if cur.HasDisk {
+			st.diskAt = now
+			if len(cur.Disks) > 0 {
+				st.disks = cur.Disks
+			}
+		}
+		v.disks = st.disks // 快频轮沿用上次磁盘，不闪烁不清空
+		v.histCap = histCap
+		st.fails, st.lastGood = 0, v // 成功清连败计数，过期标注随之消失
+		st.prev, st.prevAt, st.hasPrev = cur, now, true
+		ifaces := make([]string, 0, len(cur.Ifaces))
+		for _, i := range cur.Ifaces {
+			ifaces = append(ifaces, i.Name)
+		}
+		mygo.RunOnMain(func() {
+			t.monCache, t.monIfaces = v, ifaces
+			if a.active() != t {
+				return // 已切走，只留缓存
+			}
+			a.monData.Set(v)
+			if strings.Join(a.monIfaces.Peek(), ",") != strings.Join(ifaces, ",") {
+				a.monIfaces.Set(ifaces)
+			}
+		})
+	}
+}

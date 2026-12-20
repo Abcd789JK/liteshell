@@ -1,0 +1,159 @@
+// Package dirtree 是文件页签左侧目录树的懒加载模型：逐层加载、缓存，
+// 隐藏目录不进树。只管结构，列目录的网络操作由调用方做。
+package dirtree
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/Abcd789JK/liteshell/internal/textfold"
+)
+
+type node struct {
+	children []string // 子目录完整路径
+	loaded   bool
+	expanded bool
+}
+
+// Tree 一棵远程目录树，根是 /，默认展开但未加载。
+type Tree struct {
+	nodes map[string]*node
+	rows  []Row // 缓存，结构变化时失效
+}
+
+func New() *Tree {
+	return &Tree{nodes: map[string]*node{"/": {expanded: true}}}
+}
+
+func (t *Tree) get(p string) *node {
+	n, ok := t.nodes[p]
+	if !ok {
+		n = &node{}
+		t.nodes[p] = n
+	}
+	return n
+}
+
+// SetChildren 记下某目录的子目录名（只传目录名），隐藏目录过滤掉，按名排序。
+func (t *Tree) SetChildren(dir string, names []string) {
+	dir = path.Clean(dir)
+	prefix := dir + "/"
+	if dir == "/" {
+		prefix = "/"
+	}
+	type kid struct{ name, full string }
+	list := make([]kid, 0, len(names))
+	for _, name := range names {
+		if name == "" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		list = append(list, kid{name, prefix + name})
+	}
+	slices.SortStableFunc(list, func(a, b kid) int {
+		return textfold.CompareFold(a.name, b.name)
+	})
+	kids := make([]string, len(list))
+	for i, k := range list {
+		kids[i] = k.full
+	}
+	t.rows = nil
+	n := t.get(dir)
+	n.children = kids
+	n.loaded = true
+	for _, k := range kids {
+		t.get(k)
+	}
+}
+
+// Toggle 展开/收起，返回展开后是否需要加载这一层。
+func (t *Tree) Toggle(p string) bool {
+	t.rows = nil
+	n := t.get(path.Clean(p))
+	n.expanded = !n.expanded
+	return n.expanded && !n.loaded
+}
+
+// Invalidate 让某层缓存失效，下次展开/确保祖先时重新加载。
+func (t *Tree) Invalidate(p string) {
+	if n, ok := t.nodes[path.Clean(p)]; ok {
+		t.rows = nil
+		n.loaded = false
+	}
+}
+
+// VisibleAncestor 当前目录在树里对应的节点：含隐藏段时落到最近的可见祖先。
+func VisibleAncestor(dir string) string {
+	dir = path.Clean(dir)
+	parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
+	cur := "/"
+	for _, part := range parts {
+		if part == "" || strings.HasPrefix(part, ".") {
+			break
+		}
+		cur = path.Join(cur, part)
+	}
+	return cur
+}
+
+// EnsureAncestors 展开 dir 的祖先链（不含 dir 本身，当前目录保持收起、
+// 只高亮，和 FinalShell 一致；dir 为根时展开根），
+// 返回其中还没加载、需要调用方去列的目录（浅到深）。
+func (t *Tree) EnsureAncestors(dir string) []string {
+	target := VisibleAncestor(dir)
+	if target != "/" {
+		target = path.Dir(target)
+	}
+	var chain []string
+	for p := target; ; p = path.Dir(p) {
+		chain = append([]string{p}, chain...)
+		if p == "/" {
+			break
+		}
+	}
+	t.rows = nil
+	var need []string
+	for _, p := range chain {
+		n := t.get(p)
+		n.expanded = true
+		if !n.loaded {
+			need = append(need, p)
+		}
+	}
+	return need
+}
+
+// Row 树里可见的一行。
+type Row struct {
+	Path     string
+	Name     string
+	Depth    int
+	Expanded bool
+	Loaded   bool
+}
+
+// Rows 按展开状态摊平可见行，根在第一行。
+func (t *Tree) Rows() []Row {
+	if t.rows != nil {
+		return t.rows
+	}
+	rows := make([]Row, 0, len(t.nodes))
+	var walk func(p string, depth int)
+	walk = func(p string, depth int) {
+		n := t.nodes[p]
+		name := path.Base(p)
+		if p == "/" {
+			name = "/"
+		}
+		rows = append(rows, Row{Path: p, Name: name, Depth: depth,
+			Expanded: n.expanded, Loaded: n.loaded})
+		if n.expanded {
+			for _, k := range n.children {
+				walk(k, depth+1)
+			}
+		}
+	}
+	walk("/", 0)
+	t.rows = rows
+	return rows
+}

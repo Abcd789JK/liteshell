@@ -1,0 +1,13 @@
+# Please see the documentation for all configuration options:
+# Dependabot 配置：https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"
+      timezone: "Asia/Shanghai"
+      time: "08:00"
+    pull-request-branch-name:
+      separator: "-"

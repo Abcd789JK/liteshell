@@ -1,0 +1,278 @@
+// Package store 存连接配置，JSON 落程序目录（便携版），绝不存密码。
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/Abcd789JK/liteshell/internal/configfile"
+	"github.com/Abcd789JK/liteshell/internal/sshconn"
+)
+
+// 认证方式。
+const (
+	AuthPassword = "password"
+	AuthKey      = "key"
+)
+
+// Connection 是一条保存的连接，密码在系统钥匙串里按 ID 存。
+type Connection struct {
+	ID      string           `json:"id"`
+	Name    string           `json:"name"`
+	Group   string           `json:"group,omitempty"` // 文件夹名，空为未分组
+	Host    string           `json:"host"`
+	Port    int              `json:"port"`
+	User    string           `json:"user"`
+	Auth    string           `json:"auth"`
+	KeyPath string           `json:"keyPath,omitempty"` // 手动填的私钥路径（旧方式）
+	KeyID   string           `json:"keyId,omitempty"`   // 密钥管理里登记的私钥，优先于 KeyPath
+	Note    string           `json:"note,omitempty"`
+	Deleted bool             `json:"deleted,omitempty"` // 软删除：默认隐藏，可恢复，密码保留
+	extra   configfile.Extra // 未知字段原文，写回时带上
+}
+
+// KeyEntry 是密钥管理里登记的一把私钥：只登记路径，口令进系统钥匙串，
+// 私钥内容绝不进配置文件。
+type KeyEntry struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	extra configfile.Extra
+}
+
+// Config 是配置文件内容。
+type Config struct {
+	Connections []Connection `json:"connections"`
+	Groups      []string     `json:"groups,omitempty"` // 文件夹清单，空文件夹靠它存在
+	Keys        []KeyEntry   `json:"keys,omitempty"`
+	extra       configfile.Extra
+}
+
+// sensitiveKeys 是未知字段里也不回写的凭据类字段名。
+var sensitiveKeys = []string{"password", "passphrase", "secret", "token"}
+
+func (c *Connection) UnmarshalJSON(data []byte) error {
+	type alias Connection
+	extra, err := configfile.Decode(data, (*alias)(c))
+	c.extra = extra.Strip(sensitiveKeys...)
+	return err
+}
+
+func (c Connection) MarshalJSON() ([]byte, error) {
+	type alias Connection
+	return configfile.Encode((*alias)(&c), c.extra)
+}
+
+func (k *KeyEntry) UnmarshalJSON(data []byte) error {
+	type alias KeyEntry
+	extra, err := configfile.Decode(data, (*alias)(k))
+	k.extra = extra.Strip(sensitiveKeys...)
+	return err
+}
+
+func (k KeyEntry) MarshalJSON() ([]byte, error) {
+	type alias KeyEntry
+	return configfile.Encode((*alias)(&k), k.extra)
+}
+
+func (c *Config) UnmarshalJSON(data []byte) error {
+	type alias Config
+	extra, err := configfile.Decode(data, (*alias)(c))
+	c.extra = extra.Strip(sensitiveKeys...)
+	return err
+}
+
+func (c Config) MarshalJSON() ([]byte, error) {
+	type alias Config
+	return configfile.Encode((*alias)(&c), c.extra)
+}
+
+// Dir 是配置目录：优先程序所在目录（便携版，配置跟 exe 走）；
+// 程序目录不可写（如装在 Program Files）才退回用户配置目录。
+// 便携目录还没有配置、旧位置有的话，自动把旧配置拷过来。
+func Dir() (string, error) {
+	dirOnce.Do(func() { dirCache, dirErr = resolveDir() })
+	return dirCache, dirErr
+}
+
+var (
+	dirOnce  sync.Once
+	dirCache string
+	dirErr   error
+)
+
+func resolveDir() (string, error) {
+	exe, err := os.Executable()
+	if err == nil {
+		if real, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = real
+		}
+		exeDir := filepath.Dir(exe)
+		if writable(exeDir) {
+			migrate(filepath.Join(userDir(), "LiteShell"), exeDir)
+			return exeDir, nil
+		}
+	}
+	base := userDir()
+	if base == "" {
+		return "", errors.New("找不到配置目录")
+	}
+	return filepath.Join(base, "LiteShell"), nil
+}
+
+func userDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return base
+}
+
+func writable(dir string) bool {
+	f, err := os.CreateTemp(dir, ".liteshell-write-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	f.Close()
+	os.Remove(name)
+	return true
+}
+
+// migrate 把旧配置目录的文件拷到便携目录，只补缺失的，不覆盖。
+func migrate(oldDir, newDir string) {
+	if oldDir == "" || oldDir == newDir {
+		return
+	}
+	for _, name := range []string{"config.json", "known_hosts.json", "commands.json", "settings.json"} {
+		dst := filepath.Join(newDir, name)
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(oldDir, name))
+		if err == nil {
+			_ = configfile.WriteAtomic(dst, data)
+		}
+	}
+}
+
+// DefaultPath 是 config.json 的默认位置。
+func DefaultPath() (string, error) {
+	dir, err := Dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "config.json"), nil
+}
+
+// Load 读配置；文件不存在返回空配置，坏 JSON 报错不覆盖。
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &Config{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, configfile.WithBrokenBackup(path, data, fmt.Errorf("配置文件坏了: %w", err))
+	}
+	return &cfg, nil
+}
+
+// Save 原子写配置，权限 0600，未知字段一并带上。
+func (c *Config) Save(path string) error {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return configfile.WriteAtomic(path, append(data, '\n'))
+}
+
+// Validate 检查连接字段是否齐全合法。
+func (c Connection) Validate() error {
+	switch {
+	case strings.TrimSpace(c.Name) == "":
+		return errors.New("名称不能为空")
+	case strings.TrimSpace(c.Host) == "":
+		return errors.New("主机不能为空")
+	case c.Port < 1 || c.Port > 65535:
+		return errors.New("端口要在 1-65535 之间")
+	case strings.TrimSpace(c.User) == "":
+		return errors.New("用户名不能为空")
+	case c.Auth == AuthPassword:
+	case c.Auth == AuthKey:
+		if strings.TrimSpace(c.KeyPath) == "" && strings.TrimSpace(c.KeyID) == "" {
+			return errors.New("密钥登录要选私钥")
+		}
+	default:
+		return errors.New("认证方式不对")
+	}
+	return nil
+}
+
+// Upsert 按 ID 新增或更新一条连接；表单新建的条目继承旧条目的未知字段。
+func (c *Config) Upsert(conn Connection) {
+	for i := range c.Connections {
+		if c.Connections[i].ID == conn.ID {
+			if conn.extra == "" {
+				conn.extra = c.Connections[i].extra
+			}
+			c.Connections[i] = conn
+			return
+		}
+	}
+	c.Connections = append(c.Connections, conn)
+}
+
+// Delete 按 ID 删一条连接，删到了返回 true。
+func (c *Config) Delete(id string) bool {
+	for i := range c.Connections {
+		if c.Connections[i].ID == id {
+			c.Connections = append(c.Connections[:i], c.Connections[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// DialConfig 把连接和凭据组装成拨号参数；密码认证没密码就报错。
+// keyPath 是解析好的私钥路径（登记密钥查表或手动路径），keyPassphrase 是私钥口令。
+func (c Connection) DialConfig(password, keyPath, keyPassphrase string) (sshconn.Config, error) {
+	if err := c.Validate(); err != nil {
+		return sshconn.Config{}, err
+	}
+	d := sshconn.Config{Host: c.Host, Port: c.Port, User: c.User}
+	switch c.Auth {
+	case AuthPassword:
+		if password == "" {
+			return sshconn.Config{}, errors.New("还没有保存密码，编辑连接填一下")
+		}
+		d.Password = password
+	case AuthKey:
+		if strings.TrimSpace(keyPath) == "" {
+			return sshconn.Config{}, errors.New("这个连接用的密钥找不到了，去密钥管理里看看，或编辑连接重新选")
+		}
+		d.Key = keyPath
+		d.KeyPassphrase = keyPassphrase
+	}
+	return d, nil
+}
+
+// NewID 生成一个随机连接 ID。
+func NewID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}

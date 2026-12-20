@@ -1,0 +1,262 @@
+// 自定义苹果风格弹窗：替代框架原生 Message/Error 对话框。
+// 每个窗口一个 alertCenter，请求排队逐个显示；阻塞确认走 result 通道。
+// 文件选择/保存（Dialog.Open/Save）和系统通知仍是系统原生，无法自定义。
+package main
+
+import (
+	"sync"
+	"sync/atomic"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+type alertKind int
+
+const (
+	alertError alertKind = iota
+	alertConfirm
+	alertHostKey  // 首次连接：完整指纹 + 复制 + 信任
+	alertMismatch // 指纹变更：红色警示，旧/新指纹
+)
+
+type alertButton struct {
+	label   string
+	primary bool
+	danger  bool
+}
+
+type alertReq struct {
+	kind     alertKind
+	title    string
+	body     string
+	detail   string
+	hostport string
+	fp       string
+	oldFP    string
+	buttons  []alertButton
+	result   chan int // nil 为非阻塞（错误提示）
+	done     bool
+}
+
+type alertCenter struct {
+	mu      sync.Mutex
+	queue   []*alertReq
+	current *alertReq
+	open    *ui.Signal[bool]
+	ver     *ui.Signal[int]
+	onShow  func() // 弹窗显示前把所属窗口提到前面，免得被其他窗口挡住
+}
+
+func newAlertCenter() *alertCenter {
+	return &alertCenter{open: ui.NewSignal(false), ver: ui.NewSignal(0)}
+}
+
+// currentApp 供 recoverPanic 等无 app 上下文处弹错误；没有时退回原生。
+var currentApp atomic.Pointer[app]
+
+// errHuman 原始错误类弹窗的通用人话正文，原始错误单独成块。
+const errHuman = "操作没完成，可以重试一次；还不行，复制下面的原始错误排查。"
+
+// errorDialog 非阻塞错误弹窗（主窗口），body 是人话正文。
+func errorDialog(title, body string) {
+	if a := currentApp.Load(); a != nil {
+		a.alertsMain.error(title, body)
+		return
+	}
+	mygo.Dialog.Error(title, body)
+}
+
+// errorDialogRaw 人话正文 + 原始错误块（带复制）。
+func errorDialogRaw(title, body, raw string) {
+	if a := currentApp.Load(); a != nil {
+		a.alertsMain.errorRaw(title, body, raw)
+		return
+	}
+	mygo.Dialog.Error(title, body+"\n原始错误："+raw)
+}
+
+// error 错误弹窗：正文说人话（什么错了、怎么办）。
+func (c *alertCenter) error(title, body string) {
+	c.enqueue(&alertReq{kind: alertError, title: title, body: body,
+		buttons: []alertButton{{label: "知道了", primary: true}}})
+}
+
+// errorRaw 人话正文 + 原始错误单独成块带复制，不甩一脸英文报错。
+func (c *alertCenter) errorRaw(title, body, raw string) {
+	c.enqueue(&alertReq{kind: alertError, title: title, body: body, detail: raw,
+		buttons: []alertButton{{label: "知道了", primary: true}}})
+}
+
+// ask 阻塞等用户点按钮，返回按钮下标；Esc/点外关闭返回 0。
+func (c *alertCenter) ask(req *alertReq) int {
+	req.result = make(chan int, 1)
+	c.enqueue(req)
+	return <-req.result
+}
+
+func (c *alertCenter) enqueue(req *alertReq) {
+	c.mu.Lock()
+	c.queue = append(c.queue, req)
+	c.mu.Unlock()
+	mygo.RunOnMain(c.pump)
+}
+
+// pump 主线程：没在显示的就取队首显示。
+func (c *alertCenter) pump() {
+	c.mu.Lock()
+	if c.current != nil || len(c.queue) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	c.current = c.queue[0]
+	c.queue = c.queue[1:]
+	c.mu.Unlock()
+	if c.onShow != nil {
+		c.onShow()
+	}
+	c.ver.Set(c.ver.Peek() + 1)
+	c.open.Set(true)
+}
+
+// finish 关闭当前弹窗并回结果，再显示下一个。主线程调用。
+func (c *alertCenter) finish(idx int) {
+	c.mu.Lock()
+	req := c.current
+	if req == nil || req.done {
+		c.mu.Unlock()
+		return
+	}
+	req.done = true
+	c.current = nil
+	c.mu.Unlock()
+	c.open.Set(false)
+	if req.result != nil {
+		req.result <- idx
+	}
+	c.pump()
+}
+
+// mount 挂到某个窗口的 view 里。
+func (c *alertCenter) mount() {
+	// Esc/点外把 open 关掉时当取消（按钮 0）。
+	ui.Effect(func() {
+		if !c.open.Get() {
+			c.mu.Lock()
+			req := c.current
+			c.mu.Unlock()
+			if req != nil && !req.done {
+				c.finish(0)
+			}
+		}
+	})
+	ui.Dialog(c.open, func(panel ui.Element) {
+		c.ver.Get()
+		c.mu.Lock()
+		req := c.current
+		c.mu.Unlock()
+		if req == nil {
+			return
+		}
+		width := float32(dlgM)
+		if req.kind == alertHostKey || req.kind == alertMismatch {
+			width = dlgL
+		}
+		panel.Style(dlgPanel, s.Width(width), s.MaxWidth(520))
+		if req.kind == alertMismatch {
+			ui.Text("⚠ "+req.title).Style(dlgTitle, s.TextColor(cRed))
+		} else {
+			ui.Text(req.title).Style(dlgTitle)
+		}
+		if req.body != "" {
+			ui.Text(req.body).Style(bodyText)
+		}
+		switch req.kind {
+		case alertHostKey:
+			fpBox("主机密钥指纹", req.fp)
+		case alertMismatch:
+			fpBox("保存的指纹", req.oldFP)
+			fpBox("现在的指纹", req.fp)
+		}
+		if req.detail != "" {
+			if req.kind == alertError {
+				// 原始错误块：等宽小字 + 复制按钮，和正文分开。
+				ui.Column().Style(s.Gap(space3)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(space4)).Children(func() {
+						ui.Text("原始错误").Style(s.FontSize(textCaption), s.TextColor(cMuted))
+						ui.Spacer()
+						ui.Button("复制").Style(btnGhost, s.Height(24), s.FontSize(textCaption)).
+							OnClick(func() { mygo.Clipboard.WriteText(req.detail) })
+					})
+					ui.Text(req.detail).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted),
+						s.Background(cMaterial), s.Radius(radiusControl), s.Padding(10, 12))
+				})
+			} else {
+				ui.Text(req.detail).Style(smallText, s.FontSize(textBody))
+			}
+		}
+		ui.Row().Style(s.Gap(space5), s.Padding(space2, 0, 0, 0)).Children(func() {
+			for i, b := range req.buttons {
+				i, b := i, b
+				style := dlgBtn
+				if b.primary {
+					style = dlgBtnPrimary
+				} else if b.danger {
+					style = dlgBtnDanger
+				}
+				// 初始焦点给第一个按钮（取消/知道了），不落在「复制」上。
+				btnEl := ui.Button(b.label).Style(style).OnClick(func() { c.finish(i) })
+				if i == 0 {
+					btnEl.AutoFocus()
+				}
+			}
+		})
+	})
+}
+
+// fpBox 指纹完整显示：等宽、自动换行不截断，带复制按钮。
+func fpBox(label, fp string) {
+	ui.Column().Style(s.Gap(space3)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(space4)).Children(func() {
+			ui.Text(label).Style(s.FontSize(textCaption), s.TextColor(cMuted))
+			ui.Spacer()
+			ui.Button("复制").Style(btnGhost, s.Height(24), s.FontSize(textCaption)).
+				OnClick(func() { mygo.Clipboard.WriteText(fp) })
+		})
+		ui.Text(fp).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
+			s.Background(cMaterial), s.Radius(radiusControl), s.Padding(10, 12))
+	})
+}
+
+// alertDialog 自定义确认框（替代 ui.AlertDialog），信号驱动、按钮回调。
+func alertDialog(open *ui.Signal[bool], title string, msg func() string, buttons ...ui.AlertButton) {
+	ui.Dialog(open, func(panel ui.Element) {
+		panel.Style(dlgPanel, s.Width(dlgM), s.MaxWidth(480))
+		ui.Text(title).Style(dlgTitle)
+		if m := msg(); m != "" {
+			ui.Text(m).Style(bodyText)
+		}
+		ui.Row().Style(s.Gap(space5), s.Padding(space2, 0, 0, 0)).Children(func() {
+			for i, b := range buttons {
+				b := b
+				style := dlgBtn
+				if b.Destructive {
+					style = dlgBtnDanger
+				} else if i == len(buttons)-1 {
+					style = dlgBtnPrimary
+				}
+				btnEl := ui.Button(b.Label).Style(style)
+				if i == 0 {
+					btnEl.AutoFocus()
+				}
+				btnEl.OnClick(func() {
+					open.Set(false)
+					if b.OnClick != nil {
+						b.OnClick()
+					}
+				})
+			}
+		})
+	})
+}

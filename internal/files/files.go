@@ -1,0 +1,776 @@
+// Package files 是 SFTP 文件面板的客户端封装与路径/格式化工具。
+package files
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Abcd789JK/liteshell/internal/textfold"
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// Entry 是远程目录里的一项。
+type Entry struct {
+	Name    string
+	Size    int64
+	ModTime time.Time
+	IsDir   bool
+	Mode    os.FileMode
+	UID     uint32 // SFTP stat 的属主/属组，服务器不给时为 0
+	GID     uint32
+}
+
+// TypeName 类型列文案：文件夹/链接/扩展名类型（如 YAML 文件）。
+func (e Entry) TypeName() string {
+	if e.IsDir {
+		return "文件夹"
+	}
+	if e.Mode&os.ModeSymlink != 0 {
+		return "链接"
+	}
+	if i := strings.LastIndexByte(e.Name, '.'); i > 0 && i < len(e.Name)-1 {
+		return strings.ToUpper(e.Name[i+1:]) + " 文件"
+	}
+	return "文件"
+}
+
+// Join 拼远程路径（远程一律用 /，不用 filepath）。
+func Join(dir, name string) string { return path.Join(dir, name) }
+
+// Parent 上一级目录，根目录的上一级还是根。
+func Parent(dir string) string {
+	p := path.Dir(path.Clean(dir))
+	if p == "." {
+		return "/"
+	}
+	return p
+}
+
+// Resolve 把用户输入的路径解析成绝对路径：~ 展开 home，相对路径按当前目录。
+func Resolve(in, cur, home string) string {
+	in = strings.TrimSpace(in)
+	if in == "" {
+		return cur
+	}
+	if in == "~" {
+		return home
+	}
+	if strings.HasPrefix(in, "~/") {
+		return path.Clean(path.Join(home, in[2:]))
+	}
+	if path.IsAbs(in) {
+		return path.Clean(in)
+	}
+	return path.Clean(path.Join(cur, in))
+}
+
+// SortEntries 目录在前，各自按名字不区分大小写排序。
+func SortEntries(entries []Entry) { SortBy(entries, SortName, false) }
+
+// SortKey 列表排序字段。
+type SortKey int
+
+const (
+	SortName SortKey = iota
+	SortSize
+	SortTime
+)
+
+// SortBy 目录始终在前，组内按字段排序，desc 为降序；同值按名字升序兜底。
+func SortBy(entries []Entry, key SortKey, desc bool) {
+	n := len(entries)
+	if n < 2 {
+		return
+	}
+	// 小写名拼进一块内存，省掉每条一次分配；含非 ASCII 时退回逐条 Lower。
+	var lowerBuf []byte
+	var lowerOff []int
+	var lower []string
+	if key == SortName {
+		ascii := true
+		total := 0
+		for _, e := range entries {
+			total += len(e.Name)
+			for i := 0; i < len(e.Name); i++ {
+				if e.Name[i] >= 0x80 {
+					ascii = false
+				}
+			}
+		}
+		if ascii {
+			lowerBuf = make([]byte, 0, total)
+			lowerOff = make([]int, n+1)
+			for i, e := range entries {
+				lowerOff[i] = len(lowerBuf)
+				for j := 0; j < len(e.Name); j++ {
+					c := e.Name[j]
+					if c >= 'A' && c <= 'Z' {
+						c += 'a' - 'A'
+					}
+					lowerBuf = append(lowerBuf, c)
+				}
+			}
+			lowerOff[n] = len(lowerBuf)
+		} else {
+			lower = make([]string, n)
+			for i, e := range entries {
+				lower[i] = textfold.Lower(e.Name)
+			}
+		}
+	}
+	nameCmp := func(ia, ib int) int {
+		if lowerBuf != nil {
+			return bytes.Compare(lowerBuf[lowerOff[ia]:lowerOff[ia+1]], lowerBuf[lowerOff[ib]:lowerOff[ib+1]])
+		}
+		if lower != nil {
+			return strings.Compare(lower[ia], lower[ib])
+		}
+		return textfold.CompareFold(entries[ia].Name, entries[ib].Name)
+	}
+	idx := make([]int, n)
+	for i := range idx {
+		idx[i] = i
+	}
+	slices.SortStableFunc(idx, func(ia, ib int) int {
+		a, b := &entries[ia], &entries[ib]
+		if a.IsDir != b.IsDir {
+			if a.IsDir {
+				return -1
+			}
+			return 1
+		}
+		cmp := 0
+		switch key {
+		case SortSize:
+			cmp = compareInt64(a.Size, b.Size)
+		case SortTime:
+			cmp = a.ModTime.Compare(b.ModTime)
+		default:
+			cmp = nameCmp(ia, ib)
+		}
+		if cmp == 0 {
+			return nameCmp(ia, ib)
+		}
+		if desc {
+			return -cmp
+		}
+		return cmp
+	})
+	sorted := make([]Entry, n)
+	for i, j := range idx {
+		sorted[i] = entries[j]
+	}
+	copy(entries, sorted)
+}
+
+func compareInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// FilterEntries 按文件名子串过滤，不区分大小写；空查询返回全部。
+func FilterEntries(entries []Entry, query string) []Entry {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return entries
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		if textfold.ContainsFold(e.Name, q) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// FormatMode 权限字符串，如 drwxr-xr-x、-rw-r--r--。
+func FormatMode(m os.FileMode) string {
+	var b [10]byte
+	switch {
+	case m&os.ModeDir != 0:
+		b[0] = 'd'
+	case m&os.ModeSymlink != 0:
+		b[0] = 'l'
+	case m&os.ModeNamedPipe != 0:
+		b[0] = 'p'
+	case m&os.ModeSocket != 0:
+		b[0] = 's'
+	case m&os.ModeDevice != 0 && m&os.ModeCharDevice != 0:
+		b[0] = 'c'
+	case m&os.ModeDevice != 0:
+		b[0] = 'b'
+	default:
+		b[0] = '-'
+	}
+	const rwx = "rwxrwxrwx"
+	for i := 0; i < 9; i++ {
+		if m&(1<<uint(8-i)) != 0 {
+			b[1+i] = rwx[i]
+		} else {
+			b[1+i] = '-'
+		}
+	}
+	if m&os.ModeSetuid != 0 {
+		b[3] = map[bool]byte{true: 's', false: 'S'}[b[3] == 'x']
+	}
+	if m&os.ModeSetgid != 0 {
+		b[6] = map[bool]byte{true: 's', false: 'S'}[b[6] == 'x']
+	}
+	if m&os.ModeSticky != 0 {
+		b[9] = map[bool]byte{true: 't', false: 'T'}[b[9] == 'x']
+	}
+	return string(b[:])
+}
+
+// History 目录浏览历史栈，后退/前进用。
+type History struct {
+	dirs []string
+	pos  int // 当前位置下标，空栈为 -1（零值靠 len 判断）
+}
+
+// Push 记一次跳转：与当前相同不重复记，截断前进栈。
+func (h *History) Push(dir string) {
+	if dir == "" {
+		return
+	}
+	if len(h.dirs) > 0 && h.dirs[h.pos] == dir {
+		return
+	}
+	if len(h.dirs) == 0 {
+		h.dirs = append(h.dirs, dir)
+	} else {
+		h.dirs = append(h.dirs[:h.pos+1], dir)
+	}
+	h.pos = len(h.dirs) - 1
+	if len(h.dirs) > 100 { // 只留最近 100 条
+		h.dirs = h.dirs[len(h.dirs)-100:]
+		h.pos = len(h.dirs) - 1
+	}
+}
+
+func (h *History) CanBack() bool    { return h.pos > 0 }
+func (h *History) CanForward() bool { return h.pos < len(h.dirs)-1 }
+
+// BackTarget 后退目标，只看不移（加载成功后再 Back 落位）。
+func (h *History) BackTarget() (string, bool) {
+	if !h.CanBack() {
+		return "", false
+	}
+	return h.dirs[h.pos-1], true
+}
+
+// ForwardTarget 前进目标，只看不移。
+func (h *History) ForwardTarget() (string, bool) {
+	if !h.CanForward() {
+		return "", false
+	}
+	return h.dirs[h.pos+1], true
+}
+
+// Back 后退一步，返回目标目录。
+func (h *History) Back() (string, bool) {
+	if !h.CanBack() {
+		return "", false
+	}
+	h.pos--
+	return h.dirs[h.pos], true
+}
+
+// Forward 前进一步，返回目标目录。
+func (h *History) Forward() (string, bool) {
+	if !h.CanForward() {
+		return "", false
+	}
+	h.pos++
+	return h.dirs[h.pos], true
+}
+
+// FormatSize 人读大小。
+func FormatSize(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// Client 包一层 pkg/sftp，方法都是阻塞的，调用方放后台 goroutine。
+// 目录列表带缓存：文件表与目录树共用，同目录并发请求合并成一次。
+type Client struct {
+	c *sftp.Client
+
+	mu       sync.Mutex
+	cache    map[string]dirCacheEntry
+	order    []string
+	inflight map[string]*dirCall
+	gen      map[string]uint64
+	now      func() time.Time
+}
+
+type dirCacheEntry struct {
+	entries []Entry
+	at      time.Time
+}
+
+type dirCall struct {
+	done    chan struct{}
+	gen     uint64
+	entries []Entry
+	err     error
+}
+
+// 目录缓存 30 秒；增删改/上传等写操作按目录失效，手动刷新走 ListFresh。
+const (
+	dirCacheTTL = 30 * time.Second
+	dirCacheMax = 128
+)
+
+func newClient(c *sftp.Client) *Client {
+	return &Client{c: c, cache: map[string]dirCacheEntry{},
+		inflight: map[string]*dirCall{}, gen: map[string]uint64{}, now: time.Now}
+}
+
+// New 在已有 SSH 连接上开 SFTP，不二次登录。
+// 并发写打开：大文件上传不再等每个包的往返（下载的并发读库默认就开）。
+func New(conn *ssh.Client) (*Client, error) {
+	c, err := sftp.NewClient(conn, sftp.UseConcurrentWrites(true))
+	if err != nil {
+		return nil, err
+	}
+	return newClient(c), nil
+}
+
+// Wrap 包现成的 sftp 客户端（测试用）。
+func Wrap(c *sftp.Client) *Client { return newClient(c) }
+
+func (c *Client) Close() error { return c.c.Close() }
+
+// Home 远程 home 目录。
+func (c *Client) Home() (string, error) { return c.c.Getwd() }
+
+// List 列目录，目录在前按名排序。30 秒内同目录直接给缓存，
+// 并发请求合并；失败不进缓存。
+func (c *Client) List(dir string) ([]Entry, error) { return c.list(dir, false) }
+
+// ListFresh 跳过缓存真列一遍并更新缓存（手动刷新、跟随 cd 用）。
+func (c *Client) ListFresh(dir string) ([]Entry, error) { return c.list(dir, true) }
+
+// Cached 只看缓存有没有（界面判断要不要出加载态），不发请求。
+func (c *Client) Cached(dir string) ([]Entry, bool) {
+	dir = path.Clean(dir)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.cache[dir]
+	if !ok || c.now().Sub(e.at) >= dirCacheTTL {
+		return nil, false
+	}
+	return slices.Clone(e.entries), true
+}
+
+func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
+	dir = path.Clean(dir)
+	c.mu.Lock()
+	if !fresh {
+		if e, ok := c.cache[dir]; ok && c.now().Sub(e.at) < dirCacheTTL {
+			out := slices.Clone(e.entries)
+			c.mu.Unlock()
+			return out, nil
+		}
+	}
+	gen := c.gen[dir]
+	if call, ok := c.inflight[dir]; ok && call.gen == gen {
+		c.mu.Unlock()
+		<-call.done
+		return slices.Clone(call.entries), call.err
+	}
+	call := &dirCall{done: make(chan struct{}), gen: gen}
+	c.inflight[dir] = call
+	c.mu.Unlock()
+
+	entries, err := c.listRemote(dir)
+
+	c.mu.Lock()
+	call.entries, call.err = entries, err
+	if c.inflight[dir] == call {
+		delete(c.inflight, dir)
+	}
+	if err == nil && c.gen[dir] == gen {
+		if _, ok := c.cache[dir]; !ok {
+			c.order = append(c.order, dir)
+		}
+		c.cache[dir] = dirCacheEntry{entries: slices.Clone(entries), at: c.now()}
+		for len(c.order) > dirCacheMax {
+			delete(c.cache, c.order[0])
+			c.order = c.order[1:]
+		}
+	}
+	close(call.done)
+	c.mu.Unlock()
+	return slices.Clone(entries), err
+}
+
+func (c *Client) listRemote(dir string) ([]Entry, error) {
+	infos, err := c.c.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Entry, len(infos))
+	for i, info := range infos {
+		e := Entry{
+			Name: info.Name(), Size: info.Size(),
+			ModTime: info.ModTime(), IsDir: info.IsDir(), Mode: info.Mode(),
+		}
+		if st, ok := info.Sys().(*sftp.FileStat); ok && st != nil {
+			e.UID, e.GID = st.UID, st.GID
+		}
+		entries[i] = e
+	}
+	SortEntries(entries)
+	return entries, nil
+}
+
+// Invalidate 让某目录缓存失效（写操作后、手动刷新前）。
+func (c *Client) Invalidate(dir string) {
+	dir = path.Clean(dir)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.cache, dir)
+	c.gen[dir]++
+}
+
+// invalidateTree 让 dir、其父目录和全部已缓存子目录失效（递归写用）。
+func (c *Client) invalidateTree(dir string) {
+	dir = path.Clean(dir)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for cached := range c.cache {
+		if cached == dir || strings.HasPrefix(cached, dir+"/") {
+			delete(c.cache, cached)
+			c.gen[cached]++
+		}
+	}
+	parent := Parent(dir)
+	delete(c.cache, parent)
+	c.gen[parent]++
+	c.gen[dir]++
+}
+
+// Exists 远程路径在不在。
+func (c *Client) Exists(p string) bool {
+	_, err := c.c.Stat(p)
+	return err == nil
+}
+
+func (c *Client) Mkdir(p string) error {
+	err := c.c.Mkdir(p)
+	c.Invalidate(Parent(p))
+	return err
+}
+func (c *Client) Rename(old, new string) error {
+	err := c.c.Rename(old, new)
+	c.invalidateTree(old)
+	c.Invalidate(Parent(new))
+	return err
+}
+
+// RemoveAll 删文件或整个目录。
+func (c *Client) RemoveAll(p string) error {
+	err := c.c.RemoveAll(p)
+	c.invalidateTree(p)
+	return err
+}
+
+// Progress 传输进度回调，done/total 字节。
+type Progress func(done, total int64)
+
+// Upload 本地文件传到远程，同名直接覆盖（确认由调用方做）。
+func (c *Client) Upload(local, remote string, progress Progress) error {
+	src, err := os.Open(local)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	dst, err := c.c.Create(remote)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	pr := &progressReader{r: src, total: info.Size(), progress: progress}
+	_, err = dst.ReadFrom(pr) // 并发写，见 New
+	pr.finish()
+	c.Invalidate(Parent(remote))
+	return err
+}
+
+// Download 远程文件下到本地，同名直接覆盖（确认由调用方做）。
+func (c *Client) Download(remote, local string, progress Progress) error {
+	src, err := c.c.Open(remote)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	dst, err := os.Create(local)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	pw := &progressWriter{w: dst, total: info.Size(), progress: progress}
+	_, err = src.WriteTo(pw) // 库内并发读，高延迟下吞吐差数倍
+	pw.finish()
+	return err
+}
+
+// 进度回调节流：最多每 100ms 报一次（旧实现每 64KB 一次，
+// 大文件会把 UI 信号刷爆），结束时补报最终值。
+type progressReader struct {
+	r        io.Reader
+	done     int64
+	total    int64
+	progress Progress
+	last     time.Time
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 {
+		p.done += int64(n)
+		p.report(false)
+	}
+	return n, err
+}
+
+func (p *progressReader) report(force bool) {
+	if p.progress == nil {
+		return
+	}
+	now := time.Now()
+	if force || now.Sub(p.last) >= 100*time.Millisecond {
+		p.last = now
+		p.progress(p.done, p.total)
+	}
+}
+
+func (p *progressReader) finish() { p.report(true) }
+
+type progressWriter struct {
+	w        io.Writer
+	done     int64
+	total    int64
+	progress Progress
+	last     time.Time
+}
+
+func (p *progressWriter) Write(buf []byte) (int, error) {
+	n, err := p.w.Write(buf)
+	if n > 0 {
+		p.done += int64(n)
+		now := time.Now()
+		if p.progress != nil && now.Sub(p.last) >= 100*time.Millisecond {
+			p.last = now
+			p.progress(p.done, p.total)
+		}
+	}
+	return n, err
+}
+
+func (p *progressWriter) finish() {
+	if p.progress != nil {
+		p.progress(p.done, p.total)
+	}
+}
+
+// FullPath 选中项的完整远程路径（复制路径用）。
+func FullPath(dir, name string) string { return Join(dir, name) }
+
+// LocalTarget 递归下载时远程路径对应的本地路径，保留目录结构。
+func LocalTarget(localBase, remoteRoot, remotePath string) string {
+	rel := strings.TrimPrefix(remotePath, path.Dir(path.Clean(remoteRoot)))
+	rel = strings.TrimPrefix(rel, "/")
+	return filepath.Join(localBase, filepath.FromSlash(rel))
+}
+
+// RemoteTarget 递归上传时本地路径对应的远程路径，保留目录结构。
+func RemoteTarget(remoteBase, localRoot, localPath string) string {
+	rel, err := filepath.Rel(filepath.Dir(localRoot), localPath)
+	if err != nil {
+		rel = filepath.Base(localPath)
+	}
+	return path.Join(remoteBase, filepath.ToSlash(rel))
+}
+
+// DirProgress 递归传输进度：当前文件名、已传/总字节。
+type DirProgress func(name string, done, total int64)
+
+// CreateFile 建空文件，同名报错不覆盖。
+func (c *Client) CreateFile(p string) error {
+	f, err := c.c.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	err = f.Close()
+	c.Invalidate(Parent(p))
+	return err
+}
+
+type dirItem struct {
+	remote string
+	size   int64
+	isDir  bool
+}
+
+// DownloadDir 把远程目录整个下到本地目录下（保留结构），同名覆盖由调用方先确认。
+func (c *Client) DownloadDir(remote, localBase string, progress DirProgress) error {
+	var items []dirItem
+	var total int64
+	walker := c.c.Walk(remote)
+	for walker.Step() {
+		if err := walker.Err(); err != nil {
+			return fmt.Errorf("%s: %w", walker.Path(), err)
+		}
+		info := walker.Stat()
+		items = append(items, dirItem{walker.Path(), info.Size(), info.IsDir()})
+		if !info.IsDir() {
+			total += info.Size()
+		}
+	}
+	var done int64
+	for _, it := range items {
+		local := LocalTarget(localBase, remote, it.remote)
+		if it.isDir {
+			if err := os.MkdirAll(local, 0o755); err != nil {
+				return fmt.Errorf("%s: %w", it.remote, err)
+			}
+			continue
+		}
+		base := done
+		err := c.Download(it.remote, local, func(d, _ int64) {
+			if progress != nil {
+				progress(path.Base(it.remote), base+d, total)
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("%s: %w", it.remote, err)
+		}
+		done += it.size
+		if progress != nil {
+			progress(path.Base(it.remote), done, total)
+		}
+	}
+	return nil
+}
+
+// UploadDir 把本地目录整个传到远程目录下（保留结构），同名覆盖由调用方先确认。
+func (c *Client) UploadDir(local, remoteBase string, progress DirProgress) error {
+	type item struct {
+		local string
+		size  int64
+		isDir bool
+	}
+	var items []item
+	var total int64
+	err := filepath.WalkDir(local, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		var size int64
+		if !d.IsDir() {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			size = info.Size()
+			total += size
+		}
+		items = append(items, item{p, size, d.IsDir()})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	var done int64
+	for _, it := range items {
+		remote := RemoteTarget(remoteBase, local, it.local)
+		if it.isDir {
+			if err := c.c.MkdirAll(remote); err != nil {
+				return fmt.Errorf("%s: %w", it.local, err)
+			}
+			continue
+		}
+		base := done
+		err := c.Upload(it.local, remote, func(d, _ int64) {
+			if progress != nil {
+				progress(filepath.Base(it.local), base+d, total)
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("%s: %w", it.local, err)
+		}
+		done += it.size
+		if progress != nil {
+			progress(filepath.Base(it.local), done, total)
+		}
+	}
+	c.invalidateTree(remoteBase)
+	return nil
+}
+
+// ReadFile 读远程文件全文（编辑器用），超过 limit 直接报错不读。
+func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
+	info, err := c.c.Stat(remote)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("文件 %s，超过 %s", FormatSize(info.Size()), FormatSize(limit))
+	}
+	f, err := c.c.Open(remote)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit+1))
+}
+
+// WriteFile 把内容写回远程文件（编辑器保存用），同名覆盖。
+func (c *Client) WriteFile(remote string, data []byte) error {
+	f, err := c.c.Create(remote)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		c.Invalidate(Parent(remote))
+		return err
+	}
+	err = f.Close()
+	c.Invalidate(Parent(remote))
+	return err
+}
