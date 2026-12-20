@@ -37,6 +37,10 @@ type Record struct {
 	Err      string
 	Started  time.Time
 	Finished time.Time
+	Speed    float64 // 字节/秒：进行中是采样差平滑值，完成是平均速度
+
+	lastDone int64     // 上次采样已传字节（算速度用）
+	lastAt   time.Time // 上次采样时刻
 }
 
 // Percent 完成百分比；排队中未开始、总量未知且未完成时返回 -1（界面按 Status 显示排队中）。
@@ -81,8 +85,9 @@ func (r *Registry) add(dir Direction, name, local, remote string, size int64, st
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq++
+	now := r.now()
 	rec := &Record{ID: r.seq, Dir: dir, Name: name, Local: local,
-		Remote: remote, Size: size, Status: status, Started: r.now()}
+		Remote: remote, Size: size, Status: status, Started: now, lastAt: now}
 	r.records = append([]*Record{rec}, r.records...)
 	return rec.ID
 }
@@ -97,6 +102,7 @@ func (r *Registry) MarkRunning(id int64) bool {
 	}
 	rec.Status = Running
 	rec.Started = r.now()
+	rec.lastDone, rec.lastAt = rec.Done, rec.Started
 	return true
 }
 
@@ -116,6 +122,17 @@ func (r *Registry) Progress(id, done, total int64) {
 	rec := r.find(id)
 	if rec == nil || rec.Status != Running {
 		return
+	}
+	// 速度：两次进度回调的采样差，间隔太短不算，指数平滑防抖。
+	now := r.now()
+	if dt := now.Sub(rec.lastAt).Seconds(); dt >= 0.2 && done >= rec.lastDone {
+		inst := float64(done-rec.lastDone) / dt
+		if rec.Speed > 0 {
+			rec.Speed = rec.Speed*0.5 + inst*0.5
+		} else {
+			rec.Speed = inst
+		}
+		rec.lastDone, rec.lastAt = done, now
 	}
 	rec.Done = done
 	if total > 0 {
@@ -140,6 +157,10 @@ func (r *Registry) Finish(id int64, err error) {
 	rec.Status = Done
 	if rec.Size > 0 {
 		rec.Done = rec.Size
+	}
+	// 完成显示平均速度：总字节 / 耗时。
+	if el := rec.Finished.Sub(rec.Started).Seconds(); el > 0 {
+		rec.Speed = float64(rec.Done) / el
 	}
 }
 

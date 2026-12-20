@@ -107,6 +107,14 @@ func (a *app) bottomTabBtn(tab int, icon *ui.SVG, label string, first bool) {
 					return s.TextColor(cMuted)
 				}))
 			ui.Text(label).Style(s.MaxLines(1), s.NoShrink(true))
+			// 传输页签数量角标：有记录显示总数，无记录不显示。
+			if tab == bottomTransfers {
+				ui.Show(func() bool { return len(a.transferList.Get()) > 0 }, func() {
+					ui.Text(func() string { return fmt.Sprint(len(a.transferList.Get())) }).
+						Style(s.FontSize(textCaption), s.TextColor(cWhite), s.Background(cAccentBtn),
+							s.Padding(0, 6), s.Radius(9), s.NoShrink(true), s.MaxLines(1))
+				})
+			}
 		})
 }
 
@@ -300,7 +308,7 @@ func (a *app) treeLoadFailed(t *tab, dir string, err error) {
 	})
 }
 
-// transfersPane 传输页签：记录列表，最新在前。
+// transfersPane 传输页签：表格记录列表，最新在前。
 func (a *app) transfersPane() {
 	ui.Column().Style(s.Padding(space5), s.Gap(space4), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
@@ -328,72 +336,118 @@ func (a *app) transfersPane() {
 	})
 }
 
+// 传输表列宽：大小列按最宽「1023.9G / 1023.9G」17 字符量测 136 再留边。
+const (
+	transferDirW      = 68
+	transferProgressW = 110
+	transferSizeW     = 144
+	transferSpeedW    = 84
+	transferStatusW   = 88
+	transferTimeW     = 72
+)
+
+// transferHead 表头：次要灰字浅底，数值列右对齐与表体一致。
+func transferHead() {
+	head := func(label string, w float32, end bool) {
+		st := s.Of(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+		if w > 0 {
+			st = s.Of(st, s.Width(w))
+		} else {
+			st = s.Of(st, s.Grow(1), s.MinWidth(0))
+		}
+		if end {
+			st = s.Of(st, s.TextAlign(s.End))
+		}
+		ui.Text(label).Style(st)
+	}
+	ui.Row().Style(s.Height(28), s.Padding(0, space4), s.Gap(space4), s.Align(s.Center),
+		s.Background(cTableHead), s.Radius(radiusSmall)).Children(func() {
+		head("文件名", 0, false)
+		head("方向", transferDirW, false)
+		head("远程路径", 0, false)
+		head("进度", transferProgressW, false)
+		head("大小", transferSizeW, true)
+		head("速度", transferSpeedW, true)
+		head("状态", transferStatusW, true)
+		head("时间", transferTimeW, true)
+	})
+}
+
 func (a *app) transferRows() {
 	records := a.transferList.Get()
 	if len(records) == 0 {
 		emptyState(iconTransfer, "还没有传输记录", "上传或下载文件后会出现在这里。", nil)
 		return
 	}
+	transferHead()
+	compact := func(v int64) string {
+		t := files.FormatSize(v)
+		for _, u := range []string{" KB", " MB", " GB", " TB"} {
+			t = strings.Replace(t, u, u[1:2], 1)
+		}
+		return t
+	}
 	for i, rec := range records {
 		rec, alt := rec, i%2 == 1
-		verb, arrow, arrowColor := "上传", "↑", cMuted
-		route := rec.Local + " → " + rec.Remote
+		verb, arrow, dirColor := "上传", "↑", cAccent
 		if rec.Dir == transfers.Download {
-			verb, arrow, arrowColor = "下载", "↓", cMuted
-			route = rec.Remote + " → " + rec.Local
+			verb, arrow, dirColor = "下载", "↓", cGreen
 		}
-		status := ""
+		status, statusColor := "", cMuted
 		switch rec.Status {
 		case transfers.Queued:
 			status = "排队中"
 		case transfers.Running:
+			statusColor = cAccent
 			if p := rec.Percent(); p >= 0 {
 				status = fmt.Sprintf("传输中 %d%%", p)
 			} else {
 				status = "传输中"
 			}
 		case transfers.Done:
-			status = "完成"
+			status, statusColor = "已完成", cGreen
 		case transfers.Failed:
-			status = "失败，点看原因"
-		}
-		statusColor := cMuted
-		if rec.Status == transfers.Failed {
-			statusColor = cRed
-		}
-		compact := func(v int64) string {
-			t := files.FormatSize(v)
-			for _, u := range []string{" KB", " MB", " GB", " TB"} {
-				t = strings.Replace(t, u, u[1:2], 1)
-			}
-			return t
+			status, statusColor = "失败", cRed
 		}
 		size := compact(rec.Done)
 		if rec.Size > 0 {
 			size += " / " + compact(rec.Size)
 		}
+		speed := "—"
+		if (rec.Status == transfers.Running || rec.Status == transfers.Done) && rec.Speed > 0 {
+			speed = compact(int64(rec.Speed)) + "/s"
+		}
 		frac := float32(rec.Percent()) / 100
-		if rec.Percent() < 0 {
+		if rec.Status == transfers.Queued {
+			frac = 0 // 排队中空轨道，不出活动条
+		} else if rec.Percent() < 0 {
 			frac = -1 // 总量未知，活动条
 		}
 		ui.Row().Style(s.Dynamic(func() s.Attr {
 			if alt {
-				return s.Of(fileRowAlt, s.Height(40))
+				return s.Of(fileRowAlt, s.Height(36))
 			}
-			return s.Of(fileRow, s.Height(40))
+			return s.Of(fileRow, s.Height(36))
 		})).Children(func() {
-			ui.Text(arrow).Style(s.FontSize(textBody), s.Width(16), s.TextColor(arrowColor))
-			ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(space1)).Children(func() {
-				ui.Text(verb+" "+rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1)).TooltipTruncated().Description(verb+" "+rec.Name)
-				ui.Text(route).Style(muted, mono, s.FontSize(textCaption), s.MaxLines(1)).TooltipTruncated().Description(route)
+			ui.Text(rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).
+				TooltipTruncated().Description(rec.Name)
+			ui.Row().Style(s.Width(transferDirW), s.NoShrink(true), s.Gap(space2), s.Align(s.Center)).Children(func() {
+				ui.Text(arrow).Style(s.FontSize(textBody), s.TextColor(dirColor), s.NoShrink(true))
+				ui.Text(verb).Style(s.FontSize(textCaption), s.TextColor(dirColor), s.NoShrink(true))
 			})
-			ui.Text(size).Style(muted, mono, s.FontSize(textCaption), s.Width(104), s.TextAlign(s.End), s.MaxLines(1))
-			ui.Row().Style(s.Width(96)).Children(func() { progressBar(float64(frac), verb+" "+rec.Name+" "+status) })
-			st := ui.Text(status).Style(s.FontSize(textCaption), s.Width(110), s.MaxLines(1), s.TextColor(statusColor)).Role(ui.RoleStatus)
+			// 远程路径悬停看本地路径，本地信息不丢。
+			ui.Text(rec.Remote).Style(muted, mono, s.FontSize(textCaption), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).
+				Tooltip("本地路径：" + rec.Local).Description(rec.Remote)
+			ui.Row().Style(s.Width(transferProgressW), s.NoShrink(true)).Children(func() {
+				progressBar(float64(frac), verb+" "+rec.Name+" "+status)
+			})
+			ui.Text(size).Style(muted, mono, s.FontSize(textCaption), s.Width(transferSizeW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
+			ui.Text(speed).Style(muted, mono, s.FontSize(textCaption), s.Width(transferSpeedW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
+			st := ui.Text(status).Style(s.FontSize(textCaption), s.Width(transferStatusW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1), s.TextColor(statusColor)).Role(ui.RoleStatus)
 			if rec.Err != "" {
 				st.Tooltip(rec.Err).Focusable().Role(ui.RoleButton).Label(status+"，查看原因").OnClick(func() { errorDialogRaw("传输失败 "+rec.Name, "这次传输没有完成。", rec.Err) })
 			}
-			ui.Text(rec.Started.Format("15:04:05")).Style(muted, mono, s.FontSize(textCaption), s.Width(60))
+			ui.Text(rec.Started.Format("15:04:05")).Style(muted, mono, s.FontSize(textCaption), s.Width(transferTimeW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
 		})
 	}
 }

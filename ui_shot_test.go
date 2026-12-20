@@ -504,7 +504,29 @@ func TestUIShots(t *testing.T) {
 	a.transferList.Set([]transfers.Record{{ID: 1, Dir: transfers.Download, Name: "backup.tar.gz", Local: "/tmp/backup.tar.gz", Remote: "/root/backup.tar.gz", Size: 1048576, Done: 524288, Status: transfers.Running, Started: time.Now()}})
 	shot(t, "transfers-running", a.transfersPane, 900, 420, "下载 backup.tar.gz", "传输中 50%")
 	a.transferList.Set([]transfers.Record{{ID: 2, Dir: transfers.Upload, Name: "config.yaml", Local: "/tmp/config.yaml", Remote: "/root/config.yaml", Size: 8192, Done: 1024, Status: transfers.Failed, Err: "permission denied", Started: time.Now()}})
-	shot(t, "transfers-failed", a.transfersPane, 900, 420, "上传 config.yaml", "失败，点看原因")
+	shot(t, "transfers-failed", a.transfersPane, 900, 420, "config.yaml", "失败")
+	// 表格三态+排队：表头八列、大小 GB 量级完整、速度、状态色文案。
+	a.transferList.Set([]transfers.Record{
+		{ID: 3, Dir: transfers.Download, Name: "backup.tar.gz", Local: "/tmp/backup.tar.gz", Remote: "/root/backup.tar.gz", Size: 107374182400, Done: 53687091200, Status: transfers.Running, Speed: 5242880, Started: time.Now()},
+		{ID: 4, Dir: transfers.Upload, Name: "app.zip", Local: "/tmp/app.zip", Remote: "/srv/app.zip", Size: 104857600, Done: 104857600, Status: transfers.Done, Speed: 10485760, Started: time.Now()},
+		{ID: 5, Dir: transfers.Download, Name: "big.iso", Local: "/tmp/big.iso", Remote: "/root/big.iso", Size: 1073741824, Status: transfers.Queued, Started: time.Now()},
+	})
+	shot(t, "transfers-table", a.transfersPane, 1100, 420, "文件名", "方向", "远程路径", "进度", "大小", "速度", "状态", "时间", "50.0G / 100.0G", "5.0M/s", "已完成", "10.0M/s", "排队中")
+	{
+		// 大小列定宽不截断：最宽文本量测 136，列宽须盖住；窄窗缩路径不缩大小。
+		tt := ui.NewTester(a.transfersPane, 700, 420)
+		tt.Frame()
+		tt.Frame()
+		if r, ok := tt.Find("50.0G / 100.0G"); !ok || r.W < 136 {
+			t.Errorf("窄窗大小列应完整显示，实测 ok=%v W=%v", ok, r.W)
+		}
+		saveTesterShot(t, "transfers-narrow", tt)
+		tt.Close()
+	}
+	// 页签角标：有记录显示总数。
+	a.bottomTab.Set(bottomTransfers)
+	shot(t, "transfers-badge", a.bottomPane, 1100, 420, "传输", "3", "传输记录")
+	a.bottomTab.Set(bottomFiles)
 	a.transferList.Set(nil)
 	// 命令页两态：「全部」右侧保留分组标题，选单个分类不重复标题；
 	// 右上角不显示总数（左侧「全部」已带数量）。Texts 含行 Label，故计数多 1。
