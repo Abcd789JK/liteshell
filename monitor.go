@@ -731,25 +731,37 @@ func drawChartGrid(p *ui.Painter, r ui.Rect) {
 	p.Line(r.X, r.Y+r.H-0.5, r.X+r.W, r.Y+r.H-0.5, 1, cBorder)
 }
 
-// drawEndDot 最新点高光圆点：柔光晕 + 实心点。
-func drawEndDot(p *ui.Painter, pts [][2]float32, c s.Color) {
+// drawEndDot 最新点高光圆点：柔光晕 + 实心点，钳制在绘图区内不溢出边缘。
+func drawEndDot(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
 	if len(pts) == 0 {
 		return
 	}
-	last := pts[len(pts)-1]
-	p.Fill(ui.Rect{X: last[0] - 4, Y: last[1] - 4, W: 8, H: 8}, c.Alpha(0.22), 4)
-	p.Fill(ui.Rect{X: last[0] - 2, Y: last[1] - 2, W: 4, H: 4}, c, 2)
+	cx, cy := clampEndDot(r, pts[len(pts)-1])
+	p.Fill(ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}, c.Alpha(0.22), 4)
+	p.Fill(ui.Rect{X: cx - 2, Y: cy - 2, W: 4, H: 4}, c, 2)
+}
+
+// clampEndDot 把端点圆心钳进绘图区内缩 4 的范围，光晕不出界。
+func clampEndDot(r ui.Rect, pt [2]float32) (float32, float32) {
+	cx, cy := pt[0], pt[1]
+	if r.W > 8 {
+		cx = min(max(cx, r.X+4), r.X+r.W-4)
+	}
+	if r.H > 8 {
+		cy = min(max(cy, r.Y+4), r.Y+r.H-4)
+	}
+	return cx, cy
 }
 
 // drawAreaLine 1.75 线宽折线 + 最新点圆点；单点画横线。
 func drawAreaLine(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
 	if len(pts) == 1 {
 		p.Line(r.X, pts[0][1], r.X+r.W-1, pts[0][1], 1.75, c)
-		drawEndDot(p, pts, c)
+		drawEndDot(p, r, pts, c)
 		return
 	}
 	p.StrokePolyline(pts, 1.75, c)
-	drawEndDot(p, pts, c)
+	drawEndDot(p, r, pts, c)
 }
 
 // drawNetChart 网络历史双线：上行蓝、下行绿，最新在右。

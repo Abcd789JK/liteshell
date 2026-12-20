@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/update"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 // fakeHist 造一条起伏的历史序列（截图看细线密度），峰值正好 peak。
@@ -656,6 +658,34 @@ func TestUIShots(t *testing.T) {
 		"dial tcp 192.0.2.10:22: connect: connection refused")
 	a.alertsMain.open.Set(false)
 	a.alertsMain.current = nil
+	// 编辑器 VS Code 样式：标签条/面包屑/状态栏，浅深、未保存、查找三态。
+	fakeEditor := func(modified, find bool) *editorWin {
+		content := "# 示例配置\nserver:\n  host: 192.0.2.10\n  port: 8443\n  # 注释一行\nlog:\n  level: info\n  file: /var/log/app.log\n"
+		buf := editor.NewBuffer(content)
+		lang := languageFor("config.yaml")
+		buf.SetLanguage(lang)
+		st := &editor.State{Buffer: buf, LineNumbers: editor.LineNumbersOn, KeepScrollbars: true,
+			Font: editor.Font{Size: textBody}, LineHeight: 1.5, BracketColors: true,
+			Theme: vscodeEditorTheme(), RenderFindBar: vscodeFindBar}
+		ed := &editorWin{alerts: newAlertCenter(), app: a, name: "config.yaml",
+			remote: "/etc/app/config.yaml", ending: "LF", buf: buf, st: st, lang: lang,
+			status: ui.NewSignal("已打开"), closed: &atomic.Bool{}}
+		if modified {
+			buf.Edit(editor.Edit{Start: 0, End: 0, Text: "# 改了一行\n"})
+		}
+		if find {
+			st.Find("server")
+		}
+		return ed
+	}
+	shot(t, "editor", fakeEditor(false, false).view, 900, 640,
+		"config.yaml", "etc", "app", "保存", "行 1，列 1", "UTF-8", "LF")
+	shotDark(t, "editor-dark", fakeEditor(false, false).view, 900, 640, true,
+		"config.yaml", "etc", "保存", "UTF-8")
+	shot(t, "editor-unsaved", fakeEditor(true, false).view, 900, 640,
+		"config.yaml", "未保存", "保存")
+	shot(t, "editor-find", fakeEditor(false, true).view, 900, 640,
+		"config.yaml", "查找", "区分大小写", "关闭查找")
 }
 
 // TestMonitorDiskFillsHeight 磁盘表撑满剩余高度：高窗 16 行全在视口内；

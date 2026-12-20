@@ -1,4 +1,4 @@
-// 远程文件编辑器：独立窗口，保存写回远程。
+// 远程文件编辑器：独立窗口，VS Code 样式（标签条/面包屑/状态栏），保存写回远程。
 // 大文件和二进制不打开；换行风格保留原样，保存失败不丢内容。
 package main
 
@@ -50,12 +50,15 @@ func (a *app) openEditor(t *tab, e files.Entry) {
 // Buffer 记住每行换行，保存时 WriteTo 原样写回。
 func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 	buf := editor.NewBuffer(content)
-	buf.SetLanguage(languageFor(name))
-	st := &editor.State{Buffer: buf, LineNumbers: editor.LineNumbersOn, KeepScrollbars: true}
+	lang := languageFor(name)
+	buf.SetLanguage(lang)
+	st := &editor.State{Buffer: buf, LineNumbers: editor.LineNumbersOn, KeepScrollbars: true,
+		Font: editor.Font{Size: textBody}, LineHeight: 1.5, BracketColors: true,
+		Theme: vscodeEditorTheme(), RenderFindBar: vscodeFindBar}
 	status := ui.NewSignal("已打开")
 	closed := &atomic.Bool{}
 	ed := &editorWin{alerts: newAlertCenter(), app: a, tab: t, name: name, remote: remote, ending: ending,
-		buf: buf, status: status, closed: closed}
+		buf: buf, st: st, lang: lang, status: status, closed: closed}
 	st.OnInput = func(ev editor.InputEvent) bool {
 		if ev.Kind == editor.InputKeyDown && ev.Key == ui.KeyS && ev.Mods&ui.Cmd != 0 {
 			ed.save(false)
@@ -70,21 +73,7 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 		Height:          640,
 		Content: ui.View(func() {
 			installThemes()
-			ui.Column().Style(fill, s.Background(cPanel)).Children(func() {
-				ui.Row().Style(bar).Children(func() {
-					ui.PrimaryButton("保存").Style(btnPrimary).OnClick(func() { ed.save(false) })
-					ui.Text(func() string {
-						_ = st.Version() // 跟随编辑刷新未保存标记
-						mark := ""
-						if buf.Modified() {
-							mark = "● 未保存  "
-						}
-						return mark + remote + endingLabel(ending)
-					}).Style(muted, mono, s.FontSize(textCaption), s.Grow(1), s.MaxLines(1))
-					ui.Text(func() string { return status.Get() }).Style(muted, s.FontSize(textCaption)).Role(ui.RoleStatus)
-				})
-				editor.View(st).Style(s.Grow(1), s.Width(s.Fill)).Focus()
-			})
+			ed.view()
 			ed.alerts.mount()
 		}),
 	})
@@ -97,19 +86,7 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 			return
 		}
 		e.PreventDefault()
-		go func() {
-			defer recoverPanic("编辑")
-			switch ed.alerts.ask(&alertReq{kind: alertConfirm, title: "未保存的修改",
-				body: name + " 改了还没保存。",
-				buttons: []alertButton{{label: "取消"}, {label: "不保存关闭", danger: true},
-					{label: "保存并关闭", primary: true}}}) {
-			case 1:
-				closed.Store(true)
-				win.Destroy()
-			case 2:
-				ed.save(true)
-			}
-		}()
+		ed.confirmClose()
 	})
 	win.OnClosed(func() {
 		closed.Store(true)
@@ -154,6 +131,8 @@ type editorWin struct {
 	remote string
 	ending string
 	buf    *editor.Buffer
+	st     *editor.State
+	lang   *editor.Language
 	status *ui.Signal[string]
 	closed *atomic.Bool
 	saving atomic.Bool
@@ -207,4 +186,262 @@ func languageFor(name string) *editor.Language {
 		return editor.LanguageFor("x.ini")
 	}
 	return nil
+}
+
+// view 编辑器窗口：圆角卡片（标签条+面包屑+编辑区）+ VS Code 蓝状态栏。
+func (ed *editorWin) view() {
+	ui.Column().Style(fill, s.Background(cWindow)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4, space4, space2)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
+				s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
+				s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.06)})).Children(func() {
+				ed.tabBar()
+				ed.breadcrumb()
+				editor.View(ed.st).Style(s.Grow(1), s.Width(s.Fill)).Focus()
+			})
+		})
+		ed.statusBar()
+	})
+}
+
+// tabBar 顶部标签条：文件名标签（未保存圆点/关闭钮）+ 保存按钮。
+func (ed *editorWin) tabBar() {
+	ui.Row().Style(s.Height(36), s.Padding(0, space3, 0, 0), s.Gap(space3), s.Align(s.Center),
+		s.Background(cMaterial), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder),
+		s.Radius(radiusPanel, radiusPanel, 0, 0)).Children(func() {
+		ui.Row().Style(s.Height(36), s.Padding(0, space3, 0, space5), s.Gap(space3), s.Align(s.Center),
+			s.Background(cPanel), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cAccent),
+			s.NoShrink(true)).Children(func() {
+			ui.Icon(iconSized(iconFile, 14)).Style(s.FontSize(textBody), s.TextColor(cFileConfig), s.NoShrink(true))
+			ui.Text(ed.name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1))
+			// 未保存圆点与关闭钮同位：改了显圆点（点它也走关闭确认），没改显 ×。
+			ui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center),
+				s.Radius(radiusSmall), s.Cursor(s.CursorPointer), s.NoShrink(true),
+				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).
+				Focusable().Role(ui.RoleButton).Label("关闭编辑器").Tooltip("关闭").
+				OnClick(ed.requestClose).Children(func() {
+				ui.Show(func() bool { _ = ed.st.Version(); return ed.buf.Modified() }, func() {
+					ui.Text("●").Style(s.FontSize(9), s.TextColor(cMuted)).Label("未保存")
+				})
+				ui.Show(func() bool { _ = ed.st.Version(); return !ed.buf.Modified() }, func() {
+					ui.Icon(iconSized(iconClose, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted))
+				})
+			})
+		})
+		ui.Spacer()
+		ui.PrimaryButton("保存").Style(btnPrimary, s.Height(28)).OnClick(func() { ed.save(false) })
+	})
+}
+
+// breadcrumb 面包屑：远程路径分段，末段是文件名。
+func (ed *editorWin) breadcrumb() {
+	segs := breadcrumbSegs(ed.remote)
+	ui.Row().Style(s.Height(26), s.Padding(0, space5), s.Gap(space2), s.Align(s.Center),
+		s.Background(cPanel), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+		for i, seg := range segs {
+			if i > 0 {
+				ui.Icon(iconSized(iconChevR, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.NoShrink(true))
+			}
+			col := cMuted
+			if i == len(segs)-1 {
+				col = cText
+			}
+			ui.Text(seg).Style(s.FontSize(textCaption), s.TextColor(col), s.MaxLines(1),
+				s.NoShrink(i == len(segs)-1))
+		}
+	})
+}
+
+// breadcrumbSegs 把远程路径拆成面包屑段：/etc/app/config.yaml → [/, etc, app, config.yaml]。
+func breadcrumbSegs(remote string) []string {
+	parts := strings.FieldsFunc(remote, func(r rune) bool { return r == '/' })
+	if strings.HasPrefix(remote, "/") {
+		return append([]string{"/"}, parts...)
+	}
+	if len(parts) == 0 {
+		return []string{remote}
+	}
+	return parts
+}
+
+// statusBar 底部状态栏：VS Code 蓝底白字，左保存状态，右行列/编码/换行/语言。
+func (ed *editorWin) statusBar() {
+	white := s.TextColor(cWhite)
+	ui.Row().Style(s.Height(24), s.Padding(0, space5), s.Gap(space5), s.Align(s.Center),
+		s.Background(s.Hex("#007ACC"))).Children(func() {
+		ui.Text(func() string {
+			_ = ed.st.Version()
+			if ed.buf.Modified() {
+				return "● 未保存"
+			}
+			return ed.status.Get()
+		}).Style(white, s.FontSize(textCaption), s.MaxLines(1)).Role(ui.RoleStatus)
+		ui.Spacer()
+		ui.Text(func() string {
+			p := ed.st.CursorPos()
+			return fmt.Sprintf("行 %d，列 %d", p.Line+1, p.Col+1)
+		}).Style(white, s.FontSize(textCaption), s.MaxLines(1), s.NoShrink(true))
+		ui.Text("UTF-8").Style(white, s.FontSize(textCaption), s.NoShrink(true))
+		ending := ed.ending
+		if ending == "" {
+			ending = "LF"
+		}
+		ui.Text(ending).Style(white, s.FontSize(textCaption), s.NoShrink(true))
+		ui.Text(languageLabel(ed.lang, ed.name)).Style(white, s.FontSize(textCaption), s.MaxLines(1), s.NoShrink(true))
+	})
+}
+
+// languageLabel 状态栏语言名：识别到的用语言名，没有按纯文本。
+func languageLabel(lang *editor.Language, name string) string {
+	if lang != nil && lang.Name != "" {
+		return lang.Name
+	}
+	return "纯文本"
+}
+
+// requestClose 标签关闭钮：未保存先确认，和窗口关闭同一套。
+func (ed *editorWin) requestClose() {
+	if !ed.buf.Modified() {
+		ed.closed.Store(true)
+		if ed.win != nil {
+			ed.win.Destroy()
+		}
+		return
+	}
+	ed.confirmClose()
+}
+
+// confirmClose 未保存确认弹窗。
+func (ed *editorWin) confirmClose() {
+	go func() {
+		defer recoverPanic("编辑")
+		switch ed.alerts.ask(&alertReq{kind: alertConfirm, title: "未保存的修改",
+			body: ed.name + " 改了还没保存。",
+			buttons: []alertButton{{label: "取消"}, {label: "不保存关闭", danger: true},
+				{label: "保存并关闭", primary: true}}}) {
+		case 1:
+			ed.closed.Store(true)
+			if ed.win != nil {
+				ed.win.Destroy()
+			}
+		case 2:
+			ed.save(true)
+		}
+	}()
+}
+
+// vscodeEditorTheme 高亮配色向 VS Code Dark+/Light+ 靠，粗细全常规。
+func vscodeEditorTheme() *editor.Theme {
+	th := &editor.Theme{
+		Background:        s.LightDark(s.Hex("#FFFFFF"), s.Hex("#1E1E1E")),
+		Text:              s.LightDark(s.Hex("#1F1F1F"), s.Hex("#D4D4D4")),
+		LineNumber:        s.LightDark(s.Hex("#237893"), s.Hex("#858585")),
+		ActiveLineNumber:  s.LightDark(s.Hex("#0B216F"), s.Hex("#C6C6C6")),
+		ActiveLine:        s.LightDark(s.Hex("#F5F5F5"), s.Hex("#2A2D2E")),
+		ActiveLineGutter:  s.LightDark(s.Hex("#F5F5F5"), s.Hex("#2A2D2E")),
+		Selection:         s.LightDark(s.Hex("#ADD6FF"), s.Hex("#264F78")),
+		InactiveSelection: s.LightDark(s.Hex("#E5EBF1"), s.Hex("#3A3D41")),
+		Cursor:            s.LightDark(s.Hex("#000000"), s.Hex("#AEAFAD")),
+		MatchingBracket:   s.LightDark(s.Hex("#B9D9B9"), s.Hex("#515C6A")),
+		Brackets: [4]s.Color{
+			s.LightDark(s.Hex("#0431FA"), s.Hex("#FFD700")),
+			s.LightDark(s.Hex("#319331"), s.Hex("#DA70D6")),
+			s.LightDark(s.Hex("#7B3814"), s.Hex("#179FFF")),
+			s.LightDark(s.Hex("#0431FA"), s.Hex("#FFD700")),
+		},
+		Match:             s.LightDark(s.RGBA(234, 92, 0, 0.33), s.RGBA(234, 92, 0, 0.33)),
+		CurrentMatch:      s.LightDark(s.RGBA(165, 113, 0, 0.45), s.RGBA(165, 113, 0, 0.55)),
+		Occurrence:        s.LightDark(s.RGBA(173, 214, 255, 0.45), s.RGBA(38, 79, 120, 0.45)),
+		IndentGuide:       s.LightDark(s.Hex("#D3D3D3"), s.Hex("#404040")),
+		ActiveIndentGuide: s.LightDark(s.Hex("#939393"), s.Hex("#707070")),
+		Whitespace:        s.LightDark(s.Hex("#BFBFBF"), s.Hex("#525252")),
+	}
+	tok := func(k editor.TokenKind, light, dark string) {
+		th.Tokens[k].Color = s.LightDark(s.Hex(light), s.Hex(dark))
+	}
+	tok(editor.TokenKeyword, "#0000FF", "#569CD6")
+	tok(editor.TokenOperator, "#000000", "#D4D4D4")
+	tok(editor.TokenType, "#267F99", "#4EC9B0")
+	tok(editor.TokenFunction, "#795E26", "#DCDCAA")
+	tok(editor.TokenVariable, "#001080", "#9CDCFE")
+	tok(editor.TokenProperty, "#001080", "#9CDCFE")
+	tok(editor.TokenConstant, "#0070C1", "#4FC1FF")
+	tok(editor.TokenNumber, "#098658", "#B5CEA8")
+	tok(editor.TokenString, "#A31515", "#CE9178")
+	tok(editor.TokenEscape, "#EE0000", "#D7BA7D")
+	tok(editor.TokenRegexp, "#811F3F", "#D16969")
+	tok(editor.TokenComment, "#008000", "#6A9955")
+	tok(editor.TokenTag, "#800000", "#569CD6")
+	tok(editor.TokenAttribute, "#FF0000", "#9CDCFE")
+	tok(editor.TokenMeta, "#0000FF", "#569CD6")
+	tok(editor.TokenHeading, "#000080", "#569CD6")
+	tok(editor.TokenLink, "#267F99", "#4EC9B0")
+	tok(editor.TokenCode, "#A31515", "#CE9178")
+	tok(editor.TokenInserted, "#098658", "#B5CEA8")
+	tok(editor.TokenDeleted, "#A31515", "#CE9178")
+	tok(editor.TokenInvalid, "#CD3131", "#F44747")
+	th.Tokens[editor.TokenEmphasis].Italic = true
+	return th
+}
+
+// vscodeFindBar 查找条照 VS Code 量级：描边小面板、Aa/ab/.* 开关、计数、上下/关闭。
+func vscodeFindBar(bar ui.Element, f *editor.FindBar) {
+	bar.Style(s.Padding(space2, space3), s.Gap(space2), s.Background(cPanel),
+		s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusSmall),
+		s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(15, 23, 42, 0.18)}))
+	size := f.Size()
+	field := s.Of(inputStyle, s.Width(220), s.MinWidth(0), s.Height(26), s.FontSize(textCaption), s.Radius(radiusSmall))
+	iconBtn := func(icon *ui.SVG, tip string, fn func()) {
+		ui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center),
+			s.Radius(radiusSmall), s.Cursor(s.CursorPointer), s.NoShrink(true), s.TextColor(cMuted),
+			s.Hover(s.Background(cHover), s.TextColor(cText)), s.Pressed(s.Background(cPressed))).
+			Focusable().Role(ui.RoleButton).Label(tip).Tooltip(tip).OnClick(fn).Children(func() {
+			ui.Icon(iconSized(icon, 14)).Style(s.FontSize(textBody))
+		})
+	}
+	toggle := func(on *ui.Signal[bool], label, tip string) {
+		ui.Button(label).Label(tip).Tooltip(tip).
+			Style(s.Padding(2, 6), s.MinHeight(24), s.FontSize(textCaption), s.NoShrink(true),
+				s.Radius(radiusSmall), s.TextColor(cMuted),
+				s.Checked(s.Background(cSelection), s.TextColor(cAccent), s.BorderColor(cAccent))).
+			Checked(on).OnClick(func() { on.Set(!on.Peek()) })
+	}
+	ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
+		in := f.QueryInput(ui.TextInput(f.Query()).Placeholder("查找"))
+		in.Label("查找").Style(s.Dynamic(func() s.Attr {
+			if f.Invalid().Get() {
+				return s.Of(field, s.BorderColor(cRed))
+			}
+			return field
+		}))
+		ui.Show(func() bool { return size.Get() > 0 }, func() {
+			toggle(f.CaseSensitive(), "Aa", "区分大小写")
+			toggle(f.WholeWord(), "ab", "全字匹配")
+			toggle(f.Regexp(), ".*", "正则表达式")
+			toggle(f.InSelection(), "[ ]", "在选区中查找")
+		})
+		ui.Show(func() bool { return size.Get() > 1 }, func() {
+			ui.Text(f.Status()).Style(muted, s.FontSize(textCaption), s.MinWidth(64)).Role(ui.RoleStatus)
+		})
+		ui.Show(func() bool { return size.Get() > 0 }, func() {
+			iconBtn(iconChevU, "上一个", f.Previous)
+			iconBtn(iconChevD, "下一个", f.Next)
+		})
+		if f.CanReplace() {
+			r := f.Replacing()
+			ui.Button("替换").Label("替换").Tooltip("替换").
+				Style(s.Padding(2, 6), s.MinHeight(24), s.FontSize(textCaption), s.NoShrink(true), s.Radius(radiusSmall)).
+				OnClick(func() { r.Set(!r.Peek()) })
+		}
+		iconBtn(iconClose, "关闭查找", f.Close)
+	})
+	ui.Show(f.Replacing(), func() {
+		ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
+			f.ReplacementInput(ui.TextInput(f.Replacement()).Placeholder("替换为")).Label("替换为").Style(field)
+			ui.Show(func() bool { return size.Get() > 0 }, func() {
+				ui.Button("替换").Style(s.Padding(2, 8), s.MinHeight(24), s.FontSize(textCaption), s.NoShrink(true), s.Radius(radiusSmall)).OnClick(f.Replace)
+				ui.Button("全部替换").Style(s.Padding(2, 8), s.MinHeight(24), s.FontSize(textCaption), s.NoShrink(true), s.Radius(radiusSmall)).OnClick(f.ReplaceAll)
+			})
+		})
+	})
 }
