@@ -106,20 +106,11 @@ func (a *app) downloadUpdate(asset update.Asset) {
 			u.detail.Set("下载失败，稍后再试。\n" + err.Error())
 			return
 		}
-		if sha, ok := update.SHAAsset(rel.Assets, asset.Name); ok {
-			text, ferr := update.FetchText(ctx, sha.URL)
-			if ferr != nil {
-				os.Remove(path)
-				u.status.Set("error")
-				u.detail.Set("校验文件拉不到，下载包已删除，稍后再试。\n" + ferr.Error())
-				return
-			}
-			if verr := update.VerifySHA256(path, text); verr != nil {
-				os.Remove(path)
-				u.status.Set("error")
-				u.detail.Set("校验没通过，下载包已删除，不要用它替换。\n" + verr.Error())
-				return
-			}
+		if verr := update.VerifyAsset(ctx, rel.Assets, asset.Name, path); verr != nil {
+			os.Remove(path)
+			u.status.Set("error")
+			u.detail.Set(verr.Error() + "，下载包已删除，不要用它替换。")
+			return
 		}
 		u.donePath = path
 		u.progress.Set(1)
@@ -192,8 +183,8 @@ func (a *app) updateDialog() {
 					})
 				case "done":
 					ui.Text("下载完成，校验通过").Style(dlgTitle)
-					ui.Text("文件在：\n" + u.detail.Get() +
-						"\n\n手动替换：关掉 LiteShell，解压覆盖旧程序（安装包则直接运行安装），再重新打开。配置和 exe 同目录，不受影响。").
+					ui.Text("文件在：\n"+u.detail.Get()+
+						"\n\n手动替换：关掉 LiteShell，解压覆盖旧程序（安装包则直接运行安装），再重新打开。配置不受影响。").
 						Style(s.FontSize(textBody), s.TextColor(cText))
 					ui.Row().Style(s.Gap(space4)).Children(func() {
 						ui.Button("打开所在文件夹").Style(dlgBtnPrimary).OnClick(func() {

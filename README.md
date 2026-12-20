@@ -6,13 +6,14 @@
 Go + MyGo 原生界面，终端用 Ghostty 的 libghostty-vt。
 不用装 Java，也没有 WebView。界面全中文。
 
-现在是 0.3.1，还在改。
+还在改，最新版本看 Releases。
 
 ## 功能
 
 - 左侧监控：CPU、内存、交换、进程、网速、延迟、磁盘，跟随当前标签
 - 多标签终端：Ctrl+F 查找，8 套配色，字号字体可调
 - SFTP 文件：目录树加文件列表，拖拽上传，内置编辑器，右键用 VS Code 打开
+  （macOS/Linux 需装有 VS Code 应用或 `code` 命令）
 - 文件面板跟随终端 cd，不用改服务器配置
 - 快捷命令：分类管理，点一下发到当前标签，默认一条不带
 - 传输队列：上传下载并行跑，记录和进度在传输页签，可取消、失败重试、断点续传（.part 临时文件）
@@ -36,7 +37,7 @@ Windows 两种包：
 
 两种包都没签名，第一次打开会弹 SmartScreen，点「更多信息 → 仍要运行」。
 
-macOS 是 universal dmg，Intel 和 Apple 芯片都能跑。
+macOS 是 universal dmg，Intel 和 Apple 芯片都能跑，需要 macOS 13 或更高。
 没签名公证，第一次打开会被拦：右键选「打开」，
 或跑 `xattr -dr com.apple.quarantine /Applications/LiteShell.app`。
 
@@ -45,11 +46,13 @@ Linux 是 tar.gz，解压后 `./liteshell` 直接跑，
 
 ## 配置
 
-配置和程序放同一目录：`config.json`、`settings.json`、`commands.json` 等。
+Windows/Linux 配置和程序放同一目录：`config.json`、`settings.json`、`commands.json` 等，
 整个文件夹拷走就能换电脑用，备份也是拷文件夹。
-只有程序目录不可写时，才退回系统应用数据目录。
+程序目录不可写时退回系统应用数据目录。
+macOS 配置在 `~/Library/Application Support/LiteShell`，升级替换 .app 不丢。
 
-密码不在配置文件里，存系统凭据管理器（Windows 凭据管理器、macOS 钥匙串）。
+密码不在配置文件里，存系统凭据管理器（Windows 凭据管理器、macOS 钥匙串；
+Linux 需要 Secret Service，如 gnome-keyring）。
 换电脑要重输。私钥只存路径，口令同样进凭据管理器。
 
 ## 开发
@@ -73,7 +76,7 @@ dmg 要在 macOS 上打。
 
 发版：升 `mygo.json` 的 version，CHANGELOG 写好对应章节，push main。
 Actions 自动建 Tag 和 Release，三平台资产带 SHA-256 校验文件。
-版本没变不发，资产不齐不发。
+升版才发，Tag 缺失或 Release 资产不齐会自动补发，资产不齐不转正式发布。
 
 ## 参考
 

@@ -63,7 +63,7 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: 安装 Go（版本按 go.mod）
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -94,6 +94,8 @@ jobs:
     outputs:
       action: ${{ steps.target.outputs.action }}
       exists: ${{ steps.check.outputs.exists }}
+      state: ${{ steps.check.outputs.state }}
+      release_id: ${{ steps.check.outputs.release_id }}
       version: ${{ steps.target.outputs.version }}
       tag: ${{ steps.target.outputs.tag }}
       commit: ${{ steps.snapshot.outputs.commit }}
@@ -165,8 +167,9 @@ jobs:
             else
               OLD="$(read_version "$BEFORE_SHA")" || exit 1
               if [ "$VERSION" = "$OLD" ] && git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-                ACTION="skip"
-                REASON="version 未变化（${OLD}）且 Tag 已存在，普通提交不发布"
+                # Tag 已建但 Release 缺失/残缺时要能补发：先放行，check 步查资产，
+                # 齐全才跳过。资产按 Tag 快照构建，修复提交不进本版，带修复请升版。
+                REASON="version 未变化（${OLD}）且 Tag 已存在，检查 Release 是否齐全"
               elif [ "$VERSION" = "$OLD" ]; then
                 # 升版那次发布失败没建 Tag，后续修复提交要能补发当前版
                 REASON="version 未变化（${OLD}）但 Tag 不存在，补发当前版"
@@ -301,46 +304,64 @@ jobs:
           fi
           echo "Tag $TAG 存在、属于 main 历史且内含版本一致"
 
-      - name: 检查 Release 是否已存在
+      - name: 检查 Release 是否已存在且资产齐全
         id: check
         if: steps.target.outputs.action == 'publish'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.target.outputs.version }}
         run: |
           set -euo pipefail
-          # 建 Tag 前预检，防打出无法回收的 Tag
-          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
-          code="$(curl -sS --connect-timeout 10 --max-time 30 \
-            -o "$RUNNER_TEMP/release.json" -w '%{http_code}' \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "$api")"
-          # draft 不出现在 releases/tags 接口里，必须列 releases 按 tag_name 查
-          if curl -fsS --connect-timeout 10 --max-time 30 \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              | jq -e --arg tag "$TAG" '[.[] | select(.tag_name == $tag and .draft == true)] | length > 0' >/dev/null; then
-            echo "::error::Tag $TAG 有未发布的 draft Release，请先在 GitHub 发布或删除它再重试"
-            exit 1
+          # 查同 Tag 的 Release（含 draft）：齐全才跳过，缺失/残缺/draft 都走补发，
+          # 中途失败下次 push 或 retry 能自愈，不留残缺公开版。
+          auth=(-H "Authorization: Bearer $GH_TOKEN"
+                -H "Accept: application/vnd.github+json"
+                -H "X-GitHub-Api-Version: 2022-11-28")
+          curl -fsS --connect-timeout 10 --max-time 30 "${auth[@]}" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            > "$RUNNER_TEMP/releases.json"
+          rel="$(jq -c --arg tag "$TAG" \
+            '[.[] | select(.tag_name == $tag)] | first // empty' \
+            "$RUNNER_TEMP/releases.json")"
+          if [ -z "$rel" ]; then
+            # 超过 100 个 Release 时旧 Tag 可能不在第一页，再按 Tag 直查已发布的
+            code="$(curl -sS --connect-timeout 10 --max-time 30 "${auth[@]}" \
+              -o "$RUNNER_TEMP/release.json" -w '%{http_code}' \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG")"
+            case "$code" in
+              200) rel="$(cat "$RUNNER_TEMP/release.json")" ;;
+              404) ;;
+              *) echo "::error::查询 Release 失败，HTTP $code（401/403 为鉴权失败）"; exit 1 ;;
+            esac
           fi
-          case "$code" in
-            200)
-              echo "exists=true" >> "$GITHUB_OUTPUT"
-              echo "::notice::Tag $TAG 已有 Release，跳过创建（不覆盖已有正文）"
-              ;;
-            404)
-              echo "exists=false" >> "$GITHUB_OUTPUT"
-              echo "Tag $TAG 尚无 Release，准备创建"
-              ;;
-            *)
-              echo "::error::查询 Release 失败，HTTP $code（401/403 为鉴权失败），不继续创建"
-              exit 1
-              ;;
-          esac
+          if [ -z "$rel" ]; then
+            { echo "exists=false"; echo "state=none"; echo "release_id="; } >> "$GITHUB_OUTPUT"
+            echo "Tag $TAG 尚无 Release，准备创建"
+            exit 0
+          fi
+          # 期望 8 个资产：4 个包 + 各自 .sha256，且大小非零
+          missing="$(printf '%s' "$rel" | jq -r --arg v "$VERSION" '
+            [.assets[] | select(.size > 0) | .name] as $have
+            | ["liteshell-\($v)-windows-amd64.zip",
+               "liteshell-\($v)-windows-amd64-setup.exe",
+               "liteshell-\($v)-linux-amd64.tar.gz",
+               "liteshell-\($v)-macos-universal.dmg"]
+            | map(., . + ".sha256")
+            | map(select(. as $n | $have | index($n) | not))
+            | join(",")')"
+          draft="$(printf '%s' "$rel" | jq -r '.draft')"
+          rid="$(printf '%s' "$rel" | jq -r '.id')"
+          if [ "$draft" = "true" ]; then
+            { echo "release_id=$rid"; echo "exists=false"; echo "state=draft"; } >> "$GITHUB_OUTPUT"
+            echo "::notice::Tag $TAG 有 draft Release，补齐资产后转正式发布"
+          elif [ -n "$missing" ]; then
+            { echo "release_id=$rid"; echo "exists=false"; echo "state=incomplete"; } >> "$GITHUB_OUTPUT"
+            echo "::warning::Tag $TAG 的 Release 资产不齐（缺 $missing），本次补传"
+          else
+            { echo "release_id=$rid"; echo "exists=true"; echo "state=complete"; } >> "$GITHUB_OUTPUT"
+            echo "::notice::Tag $TAG 已有完整 Release，跳过（不覆盖正文与资产）"
+          fi
 
       - name: 创建或复用 annotated Tag（push 升版 / 手动重试，幂等）
         id: createtag
@@ -374,10 +395,29 @@ jobs:
             emit
             exit 1
           }
+          # 已有 Tag 复用校验：指向可早于当前 head（补发），但必须在 main 历史上
+          # 且 Tag 内版本与本版一致；资产按 Tag 快照构建，修复提交不进本版。
+          check_existing_tag() {
+            TAG_COMMIT="$(git rev-parse "refs/tags/$TAG^{commit}")"
+            if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/main; then
+              fail "Tag $TAG 指向的提交（${TAG_COMMIT:0:7}）不在 main 历史中，禁止复用"
+            fi
+            inner="$(git show "refs/tags/$TAG:mygo.json" 2>/dev/null | jq -r '.version // empty')"
+            if [ "$inner" != "$VERSION" ]; then
+              fail "Tag $TAG 内版本为 ${inner:-未知}，与本版 $VERSION 不一致，禁止复用"
+            fi
+          }
 
           # 1) CHANGELOG 必须存在且唯一命中该版本章节，否则不得创建 Tag
+          # Tag 已存在（补发）时查 Tag 自带的 CHANGELOG，与发布说明同源
+          changelog_src="CHANGELOG.md"
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git show "refs/tags/$TAG:CHANGELOG.md" > "$RUNNER_TEMP/tag-changelog.md" \
+              || fail "Tag $TAG 内没有 CHANGELOG.md，禁止补发"
+            changelog_src="$RUNNER_TEMP/tag-changelog.md"
+          fi
           rc=0
-          awk -v ver="$VERSION" -f "$PROG" CHANGELOG.md > "$RUNNER_TEMP/precheck.md" || rc=$?
+          awk -v ver="$VERSION" -f "$PROG" "$changelog_src" > "$RUNNER_TEMP/precheck.md" || rc=$?
           case "$rc" in
             0) ;;
             3) fail "CHANGELOG.md 中没有 $VERSION 的章节，禁止创建 Tag" ;;
@@ -448,17 +488,11 @@ jobs:
             if [ "$local_obj" != "$remote_obj" ]; then
               fail "取回的 Tag $TAG 与远程对象不一致（取回=$local_obj 远程=$remote_obj），已终止"
             fi
-            remote_commit="$(git rev-parse "refs/tags/$TAG^{commit}")"
-            if [ "$remote_commit" != "$head" ]; then
-              fail "远程 Tag $TAG 已指向其他提交（${remote_commit:0:7}，目标 ${head:0:7}），禁止覆盖或移动"
-            fi
+            check_existing_tag
             TAG_STATE="reused"
           else
-            # 3D 双方都存在 → 对象必须完全一致；对象一致即指向同一提交，无需依赖 peeled 引用
-            local_peeled="$(git rev-parse "refs/tags/$TAG^{commit}")"
-            if [ "$local_peeled" != "$head" ]; then
-              fail "Tag $TAG 已指向其他提交（${local_peeled:0:7}，目标 ${head:0:7}），禁止覆盖或移动"
-            fi
+            # 3D 双方都存在 → 对象必须完全一致，指向按复用规则校验
+            check_existing_tag
             if [ "$local_obj" != "$remote_obj" ]; then
               fail "Tag $TAG 本地与远程对象不一致（本地=$local_obj 远程=$remote_obj），视为冲突，已终止"
             fi
@@ -470,10 +504,10 @@ jobs:
 
           STAGE="done"
           TAG_READY="true"
-          COMMIT="$head"
+          COMMIT="${TAG_COMMIT:-$head}"
           TAG_OBJECT="$(git rev-parse "refs/tags/$TAG")"
           emit
-          echo "Tag $TAG 状态=$TAG_STATE，指向 ${head:0:7}"
+          echo "Tag $TAG 状态=$TAG_STATE，指向 ${COMMIT:0:7}"
 
       - name: 检出目标 Tag 的代码快照
         id: snapshot
@@ -583,7 +617,7 @@ jobs:
 
       - name: 上传发布说明（供 publish job 使用）
         if: steps.target.outputs.action == 'publish' && steps.check.outputs.exists == 'false'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: ${{ steps.notes.outputs.notes }}
@@ -777,7 +811,7 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
 
       - name: 安装 Go（版本按 go.mod）
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -833,7 +867,7 @@ jobs:
           ls -lh
 
       - name: 上传构建资产
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.platform }}
           path: release-assets/
@@ -847,19 +881,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: 下载发布说明
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
           path: notes
 
       - name: 下载三平台资产
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           path: release-assets
           merge-multiple: true
 
-      - name: 核对资产齐全
+      - name: 核对资产齐全并校验哈希
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -869,18 +903,51 @@ jobs:
                    "liteshell-$VERSION-windows-amd64-setup.exe" \
                    "liteshell-$VERSION-linux-amd64.tar.gz" \
                    "liteshell-$VERSION-macos-universal.dmg"; do
-            test -f "release-assets/$f" || { echo "::error::缺少资产 $f，不发布残缺 Release"; exit 1; }
-            test -f "release-assets/$f.sha256" || { echo "::error::缺少校验文件 $f.sha256"; exit 1; }
+            test -s "release-assets/$f" || { echo "::error::资产缺失或为空 $f，不发布残缺 Release"; exit 1; }
+            test -s "release-assets/$f.sha256" || { echo "::error::校验文件缺失或为空 $f.sha256"; exit 1; }
           done
+          (cd release-assets && sha256sum -c ./*.sha256)
 
-      - name: 创建并发布 Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          name: LiteShell ${{ needs.prepare.outputs.tag }}
-          # 正文直接使用该 Tag 自带的 CHANGELOG.md 章节，不使用自动生成的提交记录 Notes
-          body_path: notes/release-notes.md
-          draft: false
-          prerelease: false
-          make_latest: ${{ needs.prepare.outputs.latest }}
-          files: release-assets/liteshell-*
+      # 先 draft 上传、核对齐全再转正式；残缺/draft 下次补传自愈，不留残缺公开版
+      - name: 创建或补齐 Release 并发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          STATE: ${{ needs.prepare.outputs.state }}
+          LATEST: ${{ needs.prepare.outputs.latest }}
+        run: |
+          set -euo pipefail
+          files=(release-assets/liteshell-"$VERSION"-*)
+          test "${#files[@]}" -eq 8
+          if [ "$STATE" = "none" ]; then
+            gh release create "$TAG" --draft --title "LiteShell $TAG" \
+              --notes-file notes/release-notes.md "${files[@]}"
+          else
+            # draft 或已发布但残缺：覆盖补传全部资产，正文不动
+            gh release upload "$TAG" "${files[@]}" --clobber
+          fi
+          # 发布前核对远端 8 个资产齐全且非空
+          rid="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
+          test -n "$rid" && test "$rid" != "null"
+          missing="$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid" | jq -r --arg v "$VERSION" '
+            [.assets[] | select(.size > 0) | .name] as $have
+            | ["liteshell-\($v)-windows-amd64.zip",
+               "liteshell-\($v)-windows-amd64-setup.exe",
+               "liteshell-\($v)-linux-amd64.tar.gz",
+               "liteshell-\($v)-macos-universal.dmg"]
+            | map(., . + ".sha256")
+            | map(select(. as $n | $have | index($n) | not))
+            | join(",")')"
+          if [ -n "$missing" ]; then
+            echo "::error::远端资产仍不齐（缺 $missing），保持未发布，下次重试补传"
+            exit 1
+          fi
+          if [ "$STATE" = "incomplete" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" \
+              -f make_latest="$LATEST" > /dev/null
+          else
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" \
+              -F draft=false -f make_latest="$LATEST" > /dev/null
+          fi
+          echo "Release $TAG 已发布，8 个资产齐全"

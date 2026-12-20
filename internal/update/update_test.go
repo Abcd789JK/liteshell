@@ -3,8 +3,8 @@ package update
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -129,13 +129,66 @@ func TestFetchLatestRateLimitFallbackFails(t *testing.T) {
 func TestTagFromLocation(t *testing.T) {
 	cases := map[string]string{
 		"https://github.com/Abcd789JK/liteshell/releases/tag/v0.4.0": "v0.4.0",
-		"/Abcd789JK/liteshell/releases/tag/v1.2.3":                    "v1.2.3",
-		"https://github.com/Abcd789JK/liteshell/releases":             "",
+		"/Abcd789JK/liteshell/releases/tag/v1.2.3":                   "v1.2.3",
+		"https://github.com/Abcd789JK/liteshell/releases":            "",
 		"": "",
 	}
 	for in, want := range cases {
 		if got := tagFromLocation(in); got != want {
 			t.Errorf("tagFromLocation(%q)=%q want %q", in, got, want)
 		}
+	}
+}
+
+func TestVerifyAssetMissingSHA(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pkg.zip")
+	if err := os.WriteFile(path, []byte("fake package"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	assets := []Asset{{Name: "pkg.zip", URL: "https://example.invalid/pkg.zip"}}
+	if err := VerifyAsset(context.Background(), assets, "pkg.zip", path); err == nil {
+		t.Fatal("missing .sha256 asset accepted")
+	}
+}
+
+func TestVerifyAssetOK(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pkg.zip")
+	data := []byte("fake package")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(hex.EncodeToString(sum[:]) + "  pkg.zip\n"))
+	}))
+	defer srv.Close()
+	assets := []Asset{
+		{Name: "pkg.zip", URL: srv.URL + "/pkg.zip"},
+		{Name: "pkg.zip.sha256", URL: srv.URL + "/pkg.zip.sha256"},
+	}
+	if err := VerifyAsset(context.Background(), assets, "pkg.zip", path); err != nil {
+		t.Fatalf("good asset rejected: %v", err)
+	}
+}
+
+func TestDownloadSizeLimit(t *testing.T) {
+	old := maxDownloadBytes
+	maxDownloadBytes = 4
+	defer func() { maxDownloadBytes = old }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("0123456789"))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	if _, err := Download(context.Background(), srv.URL+"/pkg.zip", dir, "pkg.zip", nil); err == nil {
+		t.Fatal("oversized download accepted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pkg.zip")); !os.IsNotExist(err) {
+		t.Fatalf("oversized file left behind: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pkg.zip.part")); !os.IsNotExist(err) {
+		t.Fatalf("oversized .part left behind: %v", err)
 	}
 }

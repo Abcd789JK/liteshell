@@ -3,10 +3,10 @@ package update
 
 import (
 	"context"
-	"errors"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -136,6 +136,22 @@ func VerifySHA256(path, shaText string) error {
 	return nil
 }
 
+// VerifyAsset 校验下载包：缺 .sha256 资产直接报错，不当校验通过。
+func VerifyAsset(ctx context.Context, assets []Asset, name, path string) error {
+	sha, ok := SHAAsset(assets, name)
+	if !ok {
+		return fmt.Errorf("校验文件 %s.sha256 缺失", name)
+	}
+	text, err := FetchText(ctx, sha.URL)
+	if err != nil {
+		return fmt.Errorf("校验文件拉不到：%w", err)
+	}
+	if err := VerifySHA256(path, text); err != nil {
+		return fmt.Errorf("校验没通过：%w", err)
+	}
+	return nil
+}
+
 func client() *http.Client { return &http.Client{Timeout: 30 * time.Second} }
 
 // FetchLatest 拉最新 Release；url 可注入便于测试替身，空用官方地址。
@@ -240,6 +256,9 @@ func tagFromLocation(loc string) string {
 	return ""
 }
 
+// maxDownloadBytes 下载大小上限，防异常响应写满磁盘。
+var maxDownloadBytes int64 = 512 << 20
+
 // Download 下载到 dir/name，先写 .part，成功改名；progress 回调已下/总字节。
 func Download(ctx context.Context, url, dir, name string, progress func(done, total int64)) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -258,6 +277,9 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("下载返回 %s", resp.Status)
 	}
+	if resp.ContentLength > maxDownloadBytes {
+		return "", fmt.Errorf("下载包过大（%d 字节，上限 %d）", resp.ContentLength, maxDownloadBytes)
+	}
 	part := filepath.Join(dir, name+".part")
 	f, err := os.Create(part)
 	if err != nil {
@@ -274,6 +296,11 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 				return "", werr
 			}
 			done += int64(n)
+			if done > maxDownloadBytes {
+				f.Close()
+				os.Remove(part)
+				return "", fmt.Errorf("下载包过大（超过上限 %d 字节）", maxDownloadBytes)
+			}
 			if progress != nil {
 				progress(done, resp.ContentLength)
 			}

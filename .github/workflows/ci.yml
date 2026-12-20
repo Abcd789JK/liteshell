@@ -1,5 +1,5 @@
 # name   : .github/workflows/ci.yml
-# desc   : push/PR 跑 go vet + go test
+# desc   : push/PR 跑 gofmt 检查 + go vet（含跨平台）+ go test
 # usage  : 自动触发；手动也可在 Actions 页运行
 
 name: CI
@@ -30,7 +30,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: 安装 Go（版本按 go.mod）
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -38,8 +38,23 @@ jobs:
       - name: 安装中文字体
         run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk && fc-cache -f
 
+      - name: gofmt 检查
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "::error::以下文件未 gofmt："
+            echo "$files"
+            exit 1
+          fi
+
       - name: go vet
         run: go vet ./...
+
+      # 平台相关 breakage 提前暴露，不等发版构建才红
+      - name: 跨平台 go vet（windows/darwin）
+        run: |
+          GOOS=windows go vet ./internal/...
+          GOOS=darwin go vet ./internal/...
 
       - name: go test
         run: |
