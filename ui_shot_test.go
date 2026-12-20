@@ -417,6 +417,7 @@ func TestUIShots(t *testing.T) {
 	withTab.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: term, exited: ui.NewSignal(false)}})
 	withTab.activeTab.Set("t1")
 	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "发送", "历史")
+	shotDark(t, "main-tab-dark", withTab.view, 1440, 900, true, "hk", "发送", "历史")
 	ttTab := ui.NewTester(withTab.view, 1440, 900)
 	ttTab.Frame()
 	// 图标按钮的无障碍 Label 是「连接管理」，HasText 能查到它；

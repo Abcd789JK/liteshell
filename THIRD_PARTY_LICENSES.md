@@ -36,6 +36,8 @@
 | `iconChevD` | `chevron-down` |
 | `iconRestore` | `rotate-ccw` |
 | `iconConnect` | `play` |
+| `iconEnter` | `corner-down-left` |
+| `iconHistory` | `history` |
 
 Lucide 许可全文（取自官方仓库 `LICENSE`；其中部分图标源自 Feather 项目，
 附带 MIT 许可一并保留）：

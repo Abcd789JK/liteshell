@@ -175,7 +175,7 @@ type app struct {
 	transferList      *ui.Signal[[]transfers.Record]
 	finishedTransfers *ui.Signal[int]
 	transferUndo      *ui.Signal[[]transfers.Record] // 刚清空的已完成传输，可撤销
-	treeLoading       map[string]bool // 目录树在飞的层，主线程访问
+	treeLoading       map[string]bool                // 目录树在飞的层，主线程访问
 
 	// 连接表单
 	formOpen          *ui.Signal[bool]
@@ -215,7 +215,7 @@ type app struct {
 	fileSort        *ui.Signal[int] // 排序字段*2+降序，见 files.SortKey
 	fileOrder       *ui.Signal[ui.SortOrder]
 	fileColLayout   *ui.Signal[ui.TableLayout] // 文件表列宽（拖拽调过才有值）
-	fileNav         *ui.Signal[int] // 历史栈变化计数，刷新后退/前进可用态
+	fileNav         *ui.Signal[int]            // 历史栈变化计数，刷新后退/前进可用态
 	followCd        *ui.Signal[bool]
 	nameOpen        *ui.Signal[bool]
 	nameInput       *ui.Signal[string]
@@ -414,7 +414,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		fileSearch:       ui.NewSignal(false),
 		fileSort:         ui.NewSignal(0),
 		fileOrder:        ui.NewSignal(ui.SortOrder{Column: "name"}),
-		fileColLayout:     ui.NewSignalFunc(ui.TableLayout{Widths: set.FileColumnWidths}, ui.TableLayout.Equal),
+		fileColLayout:    ui.NewSignalFunc(ui.TableLayout{Widths: set.FileColumnWidths}, ui.TableLayout.Equal),
 		fileNav:          ui.NewSignal(0),
 		followCd:         ui.NewSignal(set.FollowCd),
 		nameOpen:         ui.NewSignal(false),
@@ -774,15 +774,13 @@ func (a *app) termPane() {
 			a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
 		})
 		a.findBar()
-		// 右松：终端四周留 8 内边距（底色同终端配色，不加边框卡片）；
-		// 快速连接态不留，免得白面板被终端底色框一圈。
+		// 右松：终端做成圆角卡片，外层窗口底留白 8，卡片内边距 8；
+		// 快速连接态不套卡片，免得白面板被框一圈。
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Dynamic(func() s.Attr {
-			a.setVer.Get() // 配色变了终端区底色跟着变
 			if a.activeTab.Get() == "" {
 				return s.Of(s.Padding(0), s.Background(cPanel))
 			}
-			return s.Of(s.Padding(space4),
-				s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background)))
+			return s.Of(s.Padding(space4, space4, space2), s.Background(cWindow))
 		})).Children(func() {
 			ui.DynamicOn(a.activeTab.Get, func(id string) {
 				t := a.tabByID(id)
@@ -790,7 +788,14 @@ func (a *app) termPane() {
 					a.connPicker()
 					return
 				}
-				terminal.View(t.term).Style(fill).Ref(&a.termEl).Focus()
+				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4),
+					s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
+					s.Dynamic(func() s.Attr {
+						a.setVer.Get() // 配色变了卡片底色跟着变
+						return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
+					})).Children(func() {
+					terminal.View(t.term).Style(fill).Ref(&a.termEl).Focus()
+				})
 			})
 		})
 		// 命令框属于终端列、贴终端底部（照 FinalShell），宽度跟终端列走，
