@@ -282,7 +282,7 @@ func Default() Settings {
 		ShowHiddenFiles:     true,
 		TransferConcurrency: 3,
 		Window: WindowState{
-			Width: 1440, Height: 900, LeftW: 244, BottomH: 280, TreeW: 200,
+			Width: 1680, Height: 1020, LeftW: 280, BottomH: 316, TreeW: 238,
 		},
 	}
 }
@@ -424,7 +424,7 @@ func DefaultLayout(winW, winH int) (leftW, bottomH, treeW float32) {
 	return leftW, bottomH, treeW
 }
 
-// FitToWorkArea 把窗口大小钳进工作区，小屏幕上默认 1440×900 不会超出。
+// FitToWorkArea 把窗口大小钳进工作区，小屏幕上默认 1680×1020 不会超出。
 // 有保存位置时按与窗口重叠最多的那块屏算，没有就按主屏（primary 下标）算；
 // 位置也拉回工作区内。areas 为空原样返回。
 func FitToWorkArea(state WindowState, areas []Rect, primary int) WindowState {

@@ -493,16 +493,16 @@ func (a *app) openFolderForm(old string) {
 func (a *app) folderDialog() {
 	ui.Dialog(a.folderFormOpen, func(panel ui.Element) {
 		panel.Style(dlgPanel, s.Width(dlgS))
-		ui.Text(func() string {
-			if a.folderEditOld == "" {
-				return "新建文件夹"
-			}
-			return "重命名文件夹"
-		}).Style(dlgTitle)
-		ui.TextInput(a.fFolderName).Placeholder("文件夹名，比如 VPS").
-			OnSubmit(a.saveFolderForm).Label("文件夹名").Style(inputStyle, s.Width(s.Fill))
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		title := "新建文件夹"
+		if a.folderEditOld != "" {
+			title = "重命名文件夹"
+		}
+		a.dlgHeader(title, "", func() { a.folderFormOpen.Set(false) })
+		dlgField("文件夹名", func() {
+			ui.TextInput(a.fFolderName).Placeholder("文件夹名，比如 VPS").
+				OnSubmit(a.saveFolderForm).Label("文件夹名").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+		})
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.folderFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveFolderForm)
 		})

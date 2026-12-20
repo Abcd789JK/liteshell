@@ -269,6 +269,14 @@ func (a *app) dlgHeader(title, subtitle string, close func()) {
 	})
 }
 
+// dlgField 弹窗字段：标签上方左对齐小字，和连接表单同规格。
+func dlgField(label string, build func()) {
+	ui.Column().Style(s.Gap(space2), s.MinWidth(0)).Children(func() {
+		ui.Text(label).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
+		build()
+	})
+}
+
 // dlgFooter 弹窗底部按钮区：顶部分割线，按钮右对齐。
 func dlgFooter(build func()) {
 	ui.Row().Style(s.Gap(space4), s.Align(s.Center), s.Padding(space4, 0, 0, 0),

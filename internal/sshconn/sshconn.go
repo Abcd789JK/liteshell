@@ -20,7 +20,7 @@ type Config struct {
 	Port int
 	User string
 	Key  string // 私钥文件路径，与 Password 至少设一个
-	// KeyPassphrase 私钥口令，从系统钥匙串来，不落盘不进日志。
+	// KeyPassphrase 私钥口令，从系统凭据库来，不落盘不进日志。
 	KeyPassphrase string
 	Password      string // 登录密码，不落盘不进日志
 	// Timeout 拨号与 SSH 握手超时，<=0 用默认 15 秒。

@@ -683,8 +683,7 @@ func (a *app) passwordPromptDialog() {
 		ui.TextInput(a.pwPromptText).Password(true).Placeholder("输入密码，不保存").
 			OnSubmit(func() { finish(a.pwPromptText.Peek()) }).Label("密码").
 			Style(inputStyle, s.Width(s.Fill)).AutoFocus()
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).OnClick(func() { finish("") })
 			ui.PrimaryButton("连接").Style(dlgBtnPrimary).
 				OnClick(func() { finish(a.pwPromptText.Peek()) })
@@ -1717,31 +1716,10 @@ func (a *app) formDialog() {
 			return "编辑连接"
 		}).Style(dlgTitle)
 
-		// 一行字段：标签右对齐定宽，控件在右。
-		field := func(label string, build func()) {
-			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Text(label).Style(s.Width(76), s.FontSize(textBody), s.TextColor(cMuted),
-					s.TextAlign(s.End), s.MaxLines(1), s.NoShrink(true))
-				build()
-			})
-		}
-		// 说明小字与输入框左缘对齐。
-		hint := func(text string) {
-			ui.Row().Style(s.Gap(10)).Children(func() {
-				ui.Box().Style(s.Width(72), s.MinWidth(0), s.NoShrink(true))
-				ui.Text(text).Style(smallText, s.Grow(1))
-			})
-		}
 		section := func(title string, build func()) {
 			ui.Column().Style(s.Gap(space4)).Children(func() {
 				ui.Text(title).Style(s.FontSize(textEmphasis), s.TextColor(cText))
 				build()
-			})
-		}
-		input := func(label, key string, sig *ui.Signal[string], ph string) {
-			field(label, func() {
-				a.formEls[key] = ui.TextInput(sig).Placeholder(ph).Label(key).
-					Style(inputStyle, s.Grow(1), s.MinWidth(0))
 			})
 		}
 		// 两列字段：标签在字段上方小字，列宽由调用方给（Grow 或定宽）。
@@ -1852,7 +1830,7 @@ func (a *app) formDialog() {
 		}
 
 		pageProxy := func() {
-			ui.Column().Style(s.Gap(space6)).Children(func() {
+			ui.Column().Style(s.Gap(space5)).Children(func() {
 				section("代理", func() {
 					pair(func() {
 						fieldCol("类型", s.Grow(1), func() {
@@ -1863,23 +1841,31 @@ func (a *app) formDialog() {
 					})
 					ui.Text("经 SOCKS5 或 HTTP 代理连接这台服务器；和跳板机同时用时，代理在最外层。").Style(smallText)
 					ui.Show(func() bool { return a.fProxyType.Get() != "" }, func() {
-						input("地址", "代理地址", a.fProxyHost, "比如 127.0.0.1")
-						field("端口", func() {
-							a.formEls["代理端口"] = ui.TextInput(a.fProxyPort).Placeholder("比如 7890").Label("代理端口").
-								Style(inputStyle, s.Width(120), s.NoShrink(true), mono)
+						ui.Column().Style(s.Gap(space4)).Children(func() {
+							pair(func() {
+								colInput("地址", "代理地址", a.fProxyHost, "比如 127.0.0.1")
+								// 端口定宽靠右，和连接页端口同规格。
+								fieldCol("端口", s.Of(s.Width(180), s.NoShrink(true)), func() {
+									a.formEls["代理端口"] = ui.TextInput(a.fProxyPort).Placeholder("比如 7890").Label("代理端口").
+										Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
+								})
+							})
+							ph := "代理密码"
+							if a.formNeedsPassword {
+								ph = "副本不带代理密码，需要就填一下"
+							} else if a.editingID != "" {
+								ph = "留空不改已保存的代理密码"
+							}
+							pair(func() {
+								colInput("用户名", "代理用户", a.fProxyUser, "可空，无认证就不用填")
+								// 密码定宽靠右，和连接页密码列同规格。
+								fieldCol("密码", s.Of(s.Width(232), s.NoShrink(true)), func() {
+									a.formEls["代理密码"] = ui.TextInput(a.fProxyPassword).Password(true).Placeholder(ph).Label("代理密码").
+										Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+								})
+							})
+							ui.Text("保存在系统凭据库，不写入配置文件。").Style(smallText)
 						})
-						input("用户名", "代理用户", a.fProxyUser, "可空，无认证就不用填")
-						ph := "代理密码"
-						if a.formNeedsPassword {
-							ph = "副本不带代理密码，需要就填一下"
-						} else if a.editingID != "" {
-							ph = "留空不改已保存的代理密码"
-						}
-						field("密码", func() {
-							a.formEls["代理密码"] = ui.TextInput(a.fProxyPassword).Password(true).Placeholder(ph).Label("代理密码").
-								Style(inputStyle, s.Grow(1), s.MinWidth(0))
-						})
-						hint("保存在系统凭据库，不写入配置文件。")
 					})
 				})
 			})
@@ -1887,7 +1873,7 @@ func (a *app) formDialog() {
 
 		pageTunnel := func() {
 			ui.Column().Style(s.Gap(space4)).Children(func() {
-				ui.Text("隧道").Style(s.FontSize(textTitle), s.TextColor(cText))
+				ui.Text("隧道").Style(s.FontSize(textEmphasis), s.TextColor(cText))
 				ui.Text("经过这个主机的连接转发的端口。已启用的隧道在会话连接时启动，断开时停止。").Style(smallText)
 				// 表格：边框圆角，空白点击取消选中，行点击选中、双击编辑。
 				ui.Column().Style(s.Background(cPanel), s.BorderWidth(1), s.BorderColor(cBorder),
@@ -2127,12 +2113,15 @@ func (a *app) saveFwdEdit() {
 
 // fwdEditDialog 添加/编辑隧道弹窗，挂在连接表单同窗口。
 func (a *app) fwdEditDialog() {
-	field := func(label string, build func()) {
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(label).Style(s.Width(76), s.FontSize(textBody), s.TextColor(cMuted),
-				s.TextAlign(s.End), s.MaxLines(1), s.NoShrink(true))
+	// 标签上方左对齐小字，和连接表单同规格。
+	fieldCol := func(label string, col s.Attr, build func()) {
+		ui.Column().Style(s.Gap(space2), s.MinWidth(0), col).Children(func() {
+			ui.Text(label).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
 			build()
 		})
+	}
+	pair := func(build func()) {
+		ui.Row().Style(s.Gap(space4), s.Align(s.Start)).Children(build)
 	}
 	ui.Dialog(a.fwdEditOpen, func(panel ui.Element) {
 		panel.Style(dlgPanel, s.Width(dlgL), s.MaxWidth(s.Percent(94)))
@@ -2141,34 +2130,40 @@ func (a *app) fwdEditDialog() {
 			title = "编辑隧道"
 		}
 		a.dlgHeader(title, "", func() { a.fwdEditOpen.Set(false) })
-		field("类型", func() {
-			a.fwdEditEls["类型"] = ui.SelectNamed(a.eFwdType, fwdTypeOptions, fwdTypeLabel).
-				Label("转发类型").Style(inputStyle, s.Grow(1), s.MinWidth(0))
+		pair(func() {
+			fieldCol("类型", s.Grow(1), func() {
+				a.fwdEditEls["类型"] = ui.SelectNamed(a.eFwdType, fwdTypeOptions, fwdTypeLabel).
+					Label("转发类型").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+			})
+			ui.Box().Style(s.Grow(1), s.MinWidth(0))
 		})
-		field("监听地址", func() {
-			a.fwdEditEls["监听地址"] = ui.TextInput(a.eFwdListenAddr).Placeholder("127.0.0.1").
-				Label("监听地址").Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
-		})
-		field("监听端口", func() {
-			a.fwdEditEls["监听端口"] = ui.TextInput(a.eFwdListenPort).Placeholder("比如 8080").
-				Label("监听端口").Style(inputStyle, s.Width(140), s.MinWidth(0), mono)
+		pair(func() {
+			fieldCol("监听地址", s.Grow(1), func() {
+				a.fwdEditEls["监听地址"] = ui.TextInput(a.eFwdListenAddr).Placeholder("127.0.0.1").
+					Label("监听地址").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
+			})
+			// 端口定宽靠右，和连接表单端口同规格。
+			fieldCol("监听端口", s.Of(s.Width(180), s.NoShrink(true)), func() {
+				a.fwdEditEls["监听端口"] = ui.TextInput(a.eFwdListenPort).Placeholder("比如 8080").
+					Label("监听端口").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
+			})
 		})
 		ui.Show(func() bool { return a.eFwdType.Get() != store.ForwardDynamic }, func() {
-			field("目标主机", func() {
-				a.fwdEditEls["目标地址"] = ui.TextInput(a.eFwdTargetAddr).Placeholder("目标主机").
-					Label("目标地址").Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
-			})
-			field("目标端口", func() {
-				a.fwdEditEls["目标端口"] = ui.TextInput(a.eFwdTargetPort).Placeholder("比如 80").
-					Label("目标端口").Style(inputStyle, s.Width(140), s.MinWidth(0), mono)
+			pair(func() {
+				fieldCol("目标主机", s.Grow(1), func() {
+					a.fwdEditEls["目标地址"] = ui.TextInput(a.eFwdTargetAddr).Placeholder("目标主机").
+						Label("目标地址").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
+				})
+				fieldCol("目标端口", s.Of(s.Width(180), s.NoShrink(true)), func() {
+					a.fwdEditEls["目标端口"] = ui.TextInput(a.eFwdTargetPort).Placeholder("比如 80").
+						Label("目标端口").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
+				})
 			})
 		}, func() {
 			ui.Text("动态隧道在本机开 SOCKS 代理，不用填目标。").Style(smallText)
 		})
-		field("启用", func() {
-			ui.Checkbox(a.eFwdEnabled, "连接时启动这条隧道").
-				Style(s.FontSize(textBody), s.TextColor(cText))
-		})
+		ui.Checkbox(a.eFwdEnabled, "连接时启动这条隧道").
+			Style(s.FontSize(textBody), s.TextColor(cText))
 		ui.Show(func() bool { return a.fwdEditErr.Get() != "" }, func() {
 			ui.Text(func() string { return a.fwdEditErr.Get() }).
 				Style(s.FontSize(textBody), s.TextColor(cRed))

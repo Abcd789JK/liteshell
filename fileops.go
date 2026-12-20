@@ -211,8 +211,7 @@ func (a *app) rmDialog() {
 		ui.Text(func() string {
 			return "将执行 rm -rf -- '" + a.rmPath + "'，整个删掉不可恢复。"
 		})
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.rmOpen.Set(false) })
 			ui.Button("快速删除").Style(dlgBtnDanger).OnClick(func() {
 				a.rmOpen.Set(false)

@@ -850,9 +850,11 @@ func (a *app) nameDialog() {
 				return "新建文件夹"
 			}
 		}).Style(dlgTitle)
-		ui.TextInput(a.nameInput).Placeholder("名称").OnSubmit(a.submitName).Label("名称").Style(inputStyle)
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		dlgField("名称", func() {
+			ui.TextInput(a.nameInput).Placeholder("名称").OnSubmit(a.submitName).Label("名称").
+				Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+		})
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.nameOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.submitName)
 		})
@@ -911,8 +913,7 @@ func (a *app) deleteFileDialog() {
 			}
 			return "文件 " + a.delTarget.Name + " 删了找不回来。"
 		})
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.delFileOpen.Set(false) })
 			ui.Button("删除").Style(dlgBtnDanger).OnClick(func() {
 				a.delFileOpen.Set(false)
@@ -1008,8 +1009,7 @@ func (a *app) chmodDialog() {
 			})
 		}
 		// 文件夹默认递归应用到子项，不设勾选；弹窗不写说明，应用时弹确认报项数。
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
+		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.chmodOpen.Set(false) })
 			ui.PrimaryButton("应用权限").Style(dlgBtnPrimary).OnClick(a.submitChmod)
 		})

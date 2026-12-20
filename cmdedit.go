@@ -175,12 +175,6 @@ func (a *app) askDeleteGroup(name string) {
 
 // cmdDialogs 命令/分类表单与删除确认，挂在主窗口 view 里。
 func (a *app) cmdDialogs() {
-	field := func(label string, build func()) {
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text(label).Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
-			build()
-		})
-	}
 	ui.Dialog(a.cmdFormOpen, func(panel ui.Element) {
 		panel.Style(dlgPanel, s.Width(dlgL))
 		title := "新建命令"
@@ -188,22 +182,22 @@ func (a *app) cmdDialogs() {
 			title = "编辑命令"
 		}
 		a.dlgHeader(title, "", func() { a.cmdFormOpen.Set(false) })
-		field("名称", func() {
-			ui.TextInput(a.fCmdName).Placeholder("比如 磁盘占用").Label("命令名称").Style(inputStyle, s.Grow(1))
+		dlgField("名称", func() {
+			ui.TextInput(a.fCmdName).Placeholder("比如 磁盘占用").Label("命令名称").Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
-		field("命令", func() {
+		dlgField("命令", func() {
 			ui.TextArea(a.fCmdBody).Placeholder("发送到终端的命令，可多行").
-				Lines(3, 8).Label("命令内容").Style(inputStyle, s.Grow(1), s.Height(88), s.Padding(8, 10), mono)
+				Lines(3, 8).Label("命令内容").Style(inputStyle, s.Grow(1), s.MinWidth(0), s.Height(88), s.Padding(8, 10), mono)
 		})
-		field("分类", func() {
+		dlgField("分类", func() {
 			ui.Select(a.fCmdGroup, a.cmdGroupNames).Label("分类").Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
 		ui.Show(func() bool { return a.fCmdGroup.Get() == newGroupOption }, func() {
-			field("新分类", func() {
+			dlgField("新分类", func() {
 				ui.TextInput(a.fCmdNewGroup).Placeholder("分类名").Label("新分类").Style(inputStyle, s.Grow(1))
 			})
 		})
-		field("确认", func() {
+		dlgField("确认", func() {
 			ui.Switch(a.fCmdConfirm, "危险命令，发送前先确认")
 		})
 		dlgFooter(func() {
@@ -218,9 +212,9 @@ func (a *app) cmdDialogs() {
 			title = "重命名分类"
 		}
 		a.dlgHeader(title, "", func() { a.groupFormOpen.Set(false) })
-		field("分类名", func() {
+		dlgField("分类名", func() {
 			ui.TextInput(a.fGroupName).Placeholder("比如 Docker").
-				OnSubmit(a.saveGroupForm).Label("分类名").Style(inputStyle, s.Grow(1))
+				OnSubmit(a.saveGroupForm).Label("分类名").Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
 		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.groupFormOpen.Set(false) })

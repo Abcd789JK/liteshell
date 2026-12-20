@@ -177,38 +177,34 @@ func (a *app) keyFormDialog() {
 	ui.Dialog(a.keyFormOpen, func(panel ui.Element) {
 		panel.Style(dlgPanel, s.Width(dlgL))
 		a.dlgHeader("新建密钥", "仅登记本地私钥路径，口令存入系统凭据库", func() { a.keyFormOpen.Set(false) })
-		field := func(label string, build func()) {
-			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-				ui.Text(label).Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
-				build()
-			})
-		}
-		field("名称", func() {
+		dlgField("名称", func() {
 			ui.TextInput(a.fKeyName).Placeholder("比如 主密钥").Label("密钥名称").
-				Style(inputStyle, s.Grow(1))
+				Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
-		field("私钥文件", func() {
-			ui.TextInput(a.fKeyFile).Placeholder("私钥文件路径").Label("私钥文件").
-				Style(inputStyle, s.Grow(1), mono)
-			ui.Button("选择…").Style(btn).OnClick(func() {
-				parent := a.keyWin
-				if parent == nil {
-					parent = a.win
-				}
-				paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-					Parent: parent, Title: "选私钥文件"})
-				if err == nil && len(paths) > 0 {
-					a.fKeyFile.Set(paths[0])
-					if strings.TrimSpace(a.fKeyName.Peek()) == "" {
-						a.fKeyName.Set(filepath.Base(paths[0]))
+		dlgField("私钥文件", func() {
+			ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+				ui.TextInput(a.fKeyFile).Placeholder("私钥文件路径").Label("私钥文件").
+					Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
+				ui.Button("选择…").Style(btn, s.Width(96), s.Padding(0), s.NoShrink(true)).OnClick(func() {
+					parent := a.keyWin
+					if parent == nil {
+						parent = a.win
 					}
-				}
+					paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+						Parent: parent, Title: "选私钥文件"})
+					if err == nil && len(paths) > 0 {
+						a.fKeyFile.Set(paths[0])
+						if strings.TrimSpace(a.fKeyName.Peek()) == "" {
+							a.fKeyName.Set(filepath.Base(paths[0]))
+						}
+					}
+				})
 			})
 		})
-		field("口令", func() {
+		dlgField("口令", func() {
 			ui.TextInput(a.fKeyPass).Password(true).
 				Placeholder("私钥没口令就留空；有口令存系统凭据库").Label("私钥口令").
-				Style(inputStyle, s.Grow(1))
+				Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
 		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.keyFormOpen.Set(false) })

@@ -13,8 +13,8 @@ func TestDefaults(t *testing.T) {
 		!d.FollowCd || !d.ConfirmCloseWindow || d.ConfirmCloseSession || d.SchemeFollowAppearance || !d.AutoSelectTab || !d.DangerConfirm {
 		t.Errorf("defaults = %+v", d)
 	}
-	if d.Window.Width != 1440 || d.Window.Height != 900 || d.Window.LeftW != 244 ||
-		d.Window.BottomH != 280 || d.Window.TreeW != 200 || d.Window.Maximized {
+	if d.Window.Width != 1680 || d.Window.Height != 1020 || d.Window.LeftW != 280 ||
+		d.Window.BottomH != 316 || d.Window.TreeW != 238 || d.Window.Maximized {
 		t.Errorf("window defaults = %+v", d.Window)
 	}
 }
@@ -33,7 +33,7 @@ func TestLoadMissingAndPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.Theme != ThemeDark || s.FollowCd || s.TerminalFontSize != 14 ||
-		s.Window.Width != 1000 || s.Window.X != 10 || !s.Window.HasPos || s.Window.LeftW != 244 {
+		s.Window.Width != 1000 || s.Window.X != 10 || !s.Window.HasPos || s.Window.LeftW != 280 {
 		t.Errorf("partial = %+v", s)
 	}
 }

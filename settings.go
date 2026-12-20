@@ -713,7 +713,7 @@ func (a *app) trackWindow() {
 }
 
 // windowOptions 按保存的状态建主窗口：大小先钳进工作区（小屏幕上
-// 默认 1440×900 不超出），位置露得不够就居中。
+// 默认 1680×1020 不超出），位置露得不够就居中。
 func windowOptions(state settings.WindowState) mygo.WindowOptions {
 	var areas []settings.Rect
 	primary := 0
