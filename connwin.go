@@ -524,10 +524,8 @@ func (a *app) syncRecent() {
 }
 
 // clearRecent 清空最近记录，清完保持空，不提供撤销。
+// 没最近记录也执行：从未连过时列表列的是全部连接，清空同样要能清掉。
 func (a *app) clearRecent() {
-	if len(a.recent.Peek()) == 0 {
-		return
-	}
 	a.updateSettings(func(st *settings.Settings) { st.ClearRecent() })
 	a.syncRecent()
 }
@@ -565,11 +563,8 @@ func (a *app) connPicker() {
 				ui.Show(func() bool { return len(a.quickConns()) > 0 }, func() {
 					ui.Button("连接管理").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.openConnWindow)
 				})
-				// 清空直接清、不弹窗不撤销：只是最近记录，连接本身不动；
-				// 没最近记录（空状态）就不出按钮，不留禁用噪声。
-				ui.Show(func() bool { return len(a.recent.Get()) > 0 }, func() {
-					ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
-				})
+				// 清空常驻标题行：直接清、不弹窗不撤销，只是最近记录，连接本身不动。
+				ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
 			})
 			ui.Dynamic(func() {
 				// 一条连接都没有：中间放大按钮引导首次新建；有连接只列列表。
