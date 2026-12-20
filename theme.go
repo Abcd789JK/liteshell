@@ -279,7 +279,7 @@ var (
 	// 弹窗：圆角 14、柔和阴影，标题 15，内容区留白 18。
 	dlgPanel = s.Of(s.Padding(18), s.Gap(space5), s.Background(cPanel), s.Radius(radiusPanel),
 		s.BorderWidth(1), s.BorderColor(cBorder),
-		s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.18)}),
+		s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: s.RGBA(15, 23, 42, 0.16)}),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseOut},
 			ExitDuration: 150 * time.Millisecond}),
 		s.Enter(s.Opacity(0), s.Scale(0.98)), s.Exit(s.Opacity(0), s.Scale(0.99)))
@@ -289,9 +289,9 @@ var (
 	dlgBtnPrimary = s.Of(btnPrimary, s.Grow(1), s.Height(36), s.FontSize(textEmphasis))
 	dlgBtnDanger  = s.Of(btnDanger, s.Grow(1), s.Height(36), s.FontSize(textEmphasis))
 	// 浮层（历史/下拉/菜单面板）统一：圆角 10、边框、阴影、150ms 进 100ms 出。
-	popoverPanel = s.Of(s.Background(cPanel), s.Radius(radiusControl),
+	popoverPanel = s.Of(s.Background(cPanel), s.Radius(radiusControl+2),
 		s.BorderWidth(1), s.BorderColor(cBorder),
-		s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.16)}),
+		s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(15, 23, 42, 0.16)}),
 		ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut},
 			ExitDuration: 100 * time.Millisecond, Flip: true}),
 		s.Enter(s.Opacity(0), s.Y(4)), s.Exit(s.Opacity(0), s.Y(4)))
@@ -380,9 +380,9 @@ func installThemes() {
 
 // menuStyle 右键/弹出菜单面板与行样式统一到浮层体系；菜单瞬时开不做进出动效。
 func menuStyle(m *ui.Menu) *ui.Menu {
-	m.Style(s.Background(cPanel), s.Radius(radiusControl),
+	m.Style(s.Background(cPanel), s.Radius(radiusControl+2),
 		s.BorderWidth(1), s.BorderColor(cBorder),
-		s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.16)}))
+		s.Shadow(s.BoxShadow{Y: 10, Blur: 28, Color: s.RGBA(15, 23, 42, 0.18)}))
 	m.ItemStyle(s.Radius(radiusSmall), s.MinHeight(controlH), s.FontSize(textBody))
 	return m
 }

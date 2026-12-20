@@ -596,6 +596,8 @@ func nearestChartIdx(x, w float32, n int) int {
 func (a *app) chartBox(height float32, draw func(p *ui.Painter, r ui.Rect),
 	hover *ui.Signal[int], count func() int, tip func(int) []tipLine) {
 	var box ui.Element
+	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 6, 4, 6), s.Background(cWindow),
+		s.Radius(radiusControl), s.BorderWidth(1), s.BorderColor(cDivider)).Children(func() {
 	ui.Box().Ref(&box).Style(s.Width(s.Fill), s.Height(height)).Draw(draw).
 		OnPointerMove(func(x, y float32) {
 			n := count()
@@ -646,6 +648,7 @@ func (a *app) chartBox(height float32, draw func(p *ui.Painter, r ui.Rect),
 				})
 			})
 		})
+	})
 	a.monDraws = append(a.monDraws, &box)
 }
 
@@ -698,19 +701,40 @@ func drawAreaFill(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
 	p.FillPath(path, c.Alpha(0.14))
 }
 
-// drawAreaLine 1.5 线宽折线；只有一个点时画一小段横线，不留空白。
-func drawAreaLine(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
-	if len(pts) == 1 {
-		p.Line(r.X, pts[0][1], r.X+r.W-1, pts[0][1], 1.5, c)
+// drawChartGrid 极淡两条水平参考线 + 底基线。
+func drawChartGrid(p *ui.Painter, r ui.Rect) {
+	for _, frac := range []float32{0.33, 0.66} {
+		y := r.Y + r.H*frac
+		p.Line(r.X, y, r.X+r.W, y, 1, cBorder.Alpha(0.5))
+	}
+	p.Line(r.X, r.Y+r.H-0.5, r.X+r.W, r.Y+r.H-0.5, 1, cBorder)
+}
+
+// drawEndDot 最新点高光圆点：柔光晕 + 实心点。
+func drawEndDot(p *ui.Painter, pts [][2]float32, c s.Color) {
+	if len(pts) == 0 {
 		return
 	}
-	p.StrokePolyline(pts, 1.5, c)
+	last := pts[len(pts)-1]
+	p.Fill(ui.Rect{X: last[0] - 4, Y: last[1] - 4, W: 8, H: 8}, c.Alpha(0.22), 4)
+	p.Fill(ui.Rect{X: last[0] - 2, Y: last[1] - 2, W: 4, H: 4}, c, 2)
+}
+
+// drawAreaLine 1.75 线宽折线 + 最新点圆点；单点画横线。
+func drawAreaLine(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
+	if len(pts) == 1 {
+		p.Line(r.X, pts[0][1], r.X+r.W-1, pts[0][1], 1.75, c)
+		drawEndDot(p, pts, c)
+		return
+	}
+	p.StrokePolyline(pts, 1.75, c)
+	drawEndDot(p, pts, c)
 }
 
 // drawNetChart 网络历史双线：上行蓝、下行绿，最新在右。
 // 先铺两层填充再画两条线，线不被对方填充盖住。
 func (a *app) drawNetChart(p *ui.Painter, r ui.Rect) {
-	p.Line(r.X, r.Y+r.H-0.5, r.X+r.W, r.Y+r.H-0.5, 1, cBorder)
+	drawChartGrid(p, r)
 	v := a.monData.Peek()
 	if v == nil || len(v.netRx) == 0 {
 		return
@@ -730,7 +754,7 @@ func (a *app) drawNetChart(p *ui.Painter, r ui.Rect) {
 
 // drawLatChart 延迟历史灰色细线面积图。
 func (a *app) drawLatChart(p *ui.Painter, r ui.Rect) {
-	p.Line(r.X, r.Y+r.H-0.5, r.X+r.W, r.Y+r.H-0.5, 1, cBorder)
+	drawChartGrid(p, r)
 	v := a.monData.Peek()
 	if v == nil || len(v.latHist) == 0 {
 		return

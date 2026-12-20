@@ -148,10 +148,11 @@ func (a *app) connWindowView() {
 		})
 		// 五列表格：白面板细边框，表头次要灰小字
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
-			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
+			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
+			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.04)})).Children(func() {
 			// 一条连接都没有时藏表头，和密钥管理一致；只是过滤无结果时留着。
 			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
-				ui.Row().Style(s.Height(28), s.Padding(0, 12+scrollGutter, 0, 12), s.Gap(space4), s.Align(s.Center),
+				ui.Row().Style(s.Height(32), s.Padding(0, 12+scrollGutter, 0, 12), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(200), s.MaxWidth(520), s.Padding(0, 0, 0, 32))

@@ -79,10 +79,11 @@ func (a *app) keyWindowView() {
 				Style(muted, s.FontSize(textCaption))
 		})
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
-			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
+			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
+			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.04)})).Children(func() {
 			// 整表空时藏表头，和连接管理一致；有数据才出列名。
 			ui.Show(func() bool { a.keyVer.Get(); return len(a.cfg.Keys) > 0 }, func() {
-				ui.Row().Style(s.Height(28), s.Padding(0, 12+scrollGutter, 0, 12), s.Gap(space4), s.Align(s.Center),
+				ui.Row().Style(s.Height(32), s.Padding(0, 12+scrollGutter, 0, 12), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
 					s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Text("名称").Style(head, s.Width(160), s.Padding(0, 0, 0, 24))

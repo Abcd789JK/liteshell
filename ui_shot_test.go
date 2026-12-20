@@ -22,6 +22,7 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/store"
 	"github.com/Abcd789JK/liteshell/internal/transfers"
+	"github.com/Abcd789JK/liteshell/internal/update"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -480,11 +481,26 @@ func TestUIShots(t *testing.T) {
 		3: {"刷新间隔", "进程表行数", "历史图点数"},
 		4: {"跟随终端 cd", "显示隐藏文件", "下载默认目录", "传输完成提示", "并行传输数"},
 		5: {"危险命令确认", "关闭窗口确认", "关闭标签确认"},
-		6: {"版本", "打开配置目录"},
+		6: {"版本", "检查更新", "打开配置目录"},
 	} {
 		a.setPage.Set(page)
 		shot(t, "settings-"+setPages[page], a.settingsWindowView, 760, 560, want...)
 	}
+	a.setPage.Set(6)
+	// 在线升级：假 Release 注入发现新版与下载中两态。
+	a.upd.rel = &update.Release{Tag: "v0.3.0", Body: "示例更新说明：监控改版与传输表格。", Assets: []update.Asset{
+		{Name: "liteshell-0.3.0-windows-amd64.zip"}, {Name: "liteshell-0.3.0-windows-amd64-setup.exe"},
+		{Name: "liteshell-0.3.0-macos-universal.dmg"}, {Name: "liteshell-0.3.0-linux-amd64.tar.gz"},
+	}}
+	a.upd.status.Set("available")
+	a.upd.open.Set(true)
+	shot(t, "update-available", a.settingsWindowView, 760, 560, "发现新版 v0.3.0", "示例更新说明")
+	a.upd.status.Set("downloading")
+	a.upd.detail.Set("liteshell-0.3.0-windows-amd64.zip")
+	a.upd.progress.Set(0.42)
+	shot(t, "update-downloading", a.settingsWindowView, 760, 560, "正在下载", "42%", "取消下载")
+	a.upd.open.Set(false)
+	a.upd.status.Set("idle")
 	a.setPage.Set(0)
 	// 连接中：工具栏转圈 + 名字，拨号期间不像没反应。
 	a.connecting.Set([]string{"hk"})

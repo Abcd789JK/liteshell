@@ -343,6 +343,7 @@ func (a *app) settingsWindowView() {
 		})
 	})
 	a.alertsSet.mount()
+	a.updateDialog()
 }
 
 // setRow 一行设置：左标签右控件，hint 是控件下的一句说明（可空）。
@@ -547,6 +548,9 @@ func (a *app) setPageAbout() {
 	setRow("版本", "", func() {
 		ui.Text("LiteShell "+mygo.App.Version()).
 			Style(s.FontSize(textBody), s.TextColor(cText))
+	})
+	setRow("在线升级", "查 GitHub 最新版，下载校验后手动替换，不自动重启。", func() {
+		ui.Button("检查更新").Style(btn).OnClick(a.checkUpdate)
 	})
 	setRow("配置目录", filepath.Dir(a.settingsPath), func() {
 		ui.Button("打开配置目录").Style(btn).OnClick(func() {

@@ -294,6 +294,8 @@ type app struct {
 	tabScroll    *ui.ScrollState  // 标签区横向滚动位置
 	tabRevealed  string           // 上次滚入可见区的激活标签，避免每帧拉回
 
+	upd *updateState
+
 	lastClickID string
 	lastClickAt time.Time
 }
@@ -324,6 +326,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		setScheme:         ui.NewSignal(set.TerminalScheme),
 		setSchemeOpts:     ui.NewSignalFunc[[]string](nil, nil),
 		setConcurrency:    ui.NewSignal(set.TransferConcurrency),
+		upd:               newUpdateState(),
 		connSearch:        ui.NewSignal(""),
 		recent:            ui.NewSignalFunc(set.RecentConnections, nil),
 		recentOff:         ui.NewSignal(set.RecentCleared),
