@@ -15,11 +15,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// monRowH 监控小表行高，字号放大后 24，磁盘少露行靠表内滚动。
-const monRowH = 24
+// monRowH 监控小表行高：左紧密度 22（12px 小表字）。
+const monRowH = 22
 
-// diskRowH 磁盘行高：文字 21 + 用量细条 3 + 间隔，底部边框含在内。
-const diskRowH = 27
+// diskRowH 磁盘行高：文字 19 + 间隔 1 + 用量细条 3 + 底边框 1。
+const diskRowH = 24
 
 // monView 是一次监控快照，界面只读它。
 type monView struct {
@@ -102,7 +102,7 @@ func (a *app) monitorPane() {
 		ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			// Height Fill 让内容至少撑满视口，磁盘区 Grow 吃掉剩余高度；
 			// 矮窗口内容超高时列自然变高、外层滚动，磁盘区保最小高。
-			ui.Column().Style(s.Gap(3), s.Padding(4, scrollGutter, 2, 0),
+			ui.Column().Style(s.Gap(space1), s.Padding(space1, scrollGutter, space1, 0),
 				s.Height(s.Fill)).Children(func() {
 				a.monitorBody()
 			})
@@ -240,7 +240,7 @@ func (a *app) monitorBody() {
 		}
 		return ""
 	})
-	a.chartBox(30, a.drawNetChart, a.monHoverNet,
+	a.chartBox(28, a.drawNetChart, a.monHoverNet,
 		func() int { return len(a.mon().netRx) },
 		func(i int) []tipLine {
 			v := a.mon()
@@ -269,7 +269,7 @@ func (a *app) monitorBody() {
 		}
 		return ""
 	})
-	a.chartBox(26, a.drawLatChart, a.monHoverLat,
+	a.chartBox(24, a.drawLatChart, a.monHoverLat,
 		func() int { return len(a.mon().latHist) },
 		func(i int) []tipLine {
 			v := a.mon()
@@ -284,7 +284,7 @@ func (a *app) monitorBody() {
 	a.monDivider()
 	// 磁盘表：全部挂载都列，撑满监控列剩余高度；装不下才表内滚动。
 	// 最小高留表头+6 行，矮窗口靠外层滚动看全，不挤没上面内容。
-	ui.Column().Style(s.Grow(1), s.MinHeight(22+6*diskRowH), s.Gap(space2)).Children(func() {
+	ui.Column().Style(s.Grow(1), s.MinHeight(20+6*diskRowH), s.Gap(space2)).Children(func() {
 		a.tableHead([]tableCol{{label: "挂载路径"}, {label: "可用/大小", width: 100, alignEnd: true}}, scrollGutter)
 		ui.Dynamic(func() {
 			disks := a.mon().disks
@@ -309,7 +309,7 @@ func (a *app) monitorBody() {
 						// 每行底部一条 3px 用量细条（全行一致，不只根目录）。
 						ui.Column().Style(s.Height(diskRowH), s.Padding(0, space2), s.Gap(1),
 							s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
-							ui.Row().Style(s.Height(21), s.Gap(space2), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Height(19), s.Gap(space2), s.Align(s.Center)).Children(func() {
 								ui.Text(d.Mount).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
 									s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(d.Mount)
 								ui.Text(monitor.DiskSize(float64(d.AvailKB)*1024)+"/"+
@@ -382,7 +382,7 @@ func (a *app) monDivider() {
 // tableHead 监控小表表头；extraRight 是表体在内层滚动区时表头同步
 // 多留的右侧宽度（scrollGutter），保证末列右缘对齐。
 func (a *app) tableHead(cols []tableCol, extraRight float32) {
-	ui.Row().Style(s.Height(22), s.Padding(0, 4+extraRight, 0, 4), s.Gap(space2), s.Align(s.Center),
+	ui.Row().Style(s.Height(20), s.Padding(0, 4+extraRight, 0, 4), s.Gap(space2), s.Align(s.Center),
 		s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
 		for _, c := range cols {
 			label := c.label
@@ -403,7 +403,7 @@ func (a *app) tableHead(cols []tableCol, extraRight float32) {
 				continue
 			}
 			// 可点表头整格可点，悬停变底；宽度与数据列一致不挪位。
-			ui.Row().Style(s.Width(c.width), s.Height(24), s.Align(s.Center),
+			ui.Row().Style(s.Width(c.width), s.Height(20), s.Align(s.Center),
 				s.Radius(radiusSmall), s.Cursor(s.CursorPointer), s.NoShrink(true),
 				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).
 				Focusable().Role(ui.RoleButton).Label(func() string {
@@ -431,10 +431,12 @@ func (a *app) monRow(alt bool) s.Attr {
 // 粉彩填充按占比，≥90 转粉红带「!」。
 func (a *app) usageBar(label string, fill s.Color, get func(*monView) (pct float64, known bool, right string)) {
 	ui.Column().Style(s.Gap(space1)).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(space2)).Children(func() {
-			ui.Text(label).Style(smallText, s.MaxLines(1), s.NoShrink(true))
+		// 百分比与已用/总量各定宽右对齐成列，三行数值右缘对齐；
+		// CPU 无已用/总量，该列留空占位不挪位。
+		ui.Row().Style(s.Align(s.Center), s.Gap(space2)).Children(func() {
+			ui.Text(label).Style(smallText, s.MaxLines(1), s.Grow(1), s.MinWidth(0))
 			ui.Text(func() string {
-				pct, known, right := get(a.mon())
+				pct, known, _ := get(a.mon())
 				if !known {
 					return "—"
 				}
@@ -442,11 +444,17 @@ func (a *app) usageBar(label string, fill s.Color, get func(*monView) (pct float
 				if pct >= 90 {
 					text += " !" // 告警不只靠变色，带标记
 				}
-				if right != "" {
-					text += "  " + right
-				}
 				return text
-			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1), s.NoShrink(true))
+			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(48),
+				s.MaxLines(1), s.NoShrink(true), s.TextAlign(s.End))
+			ui.Text(func() string {
+				_, known, right := get(a.mon())
+				if !known {
+					return ""
+				}
+				return right
+			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(76),
+				s.MaxLines(1), s.NoShrink(true), s.TextAlign(s.End))
 		})
 		var box ui.Element
 		ui.Box().Ref(&box).Style(s.Width(s.Fill), s.Height(6)).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -547,7 +555,7 @@ func (a *app) ifaceSelect() {
 // chartCaption 图上方一行：左标签、右峰值。两图共用，同高、基线对齐，
 // 标签和峰值同为 12px 次要字，左右缘和占用条、表头同一条线。
 func (a *app) chartCaption(left func(), right func() string) {
-	ui.Row().Style(s.Height(20), s.Gap(space3), s.Align(s.Baseline)).Children(func() {
+	ui.Row().Style(s.Height(18), s.Gap(space3), s.Align(s.Baseline)).Children(func() {
 		left()
 		ui.Row().Style(s.Grow(1))
 		ui.Text(right).Style(smallText, s.NoShrink(true), s.MaxLines(1), s.TextAlign(s.End))

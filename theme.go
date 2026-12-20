@@ -99,7 +99,8 @@ const (
 	space6       = 16
 	controlH     = 28
 	rowH         = 28
-	rowHDense    = 24 // 文件表/目录树行高（13px 字）
+	treeRowH     = 22 // 左紧：目录树行高（13px 字）
+	fileRowH     = 28 // 右松：文件表行高（13px 字）
 	dlgS         = 360 // 单字段弹窗
 	dlgM         = 400 // 确认/权限弹窗
 	dlgL         = 460 // 表单/指纹/系统信息弹窗
@@ -249,7 +250,7 @@ var (
 		s.Hover(s.Background(cSegSel)), s.Pressed(s.Background(cSegSel)))
 
 	// 目录树行。
-	treeRow = s.Of(s.Direction(s.Horizontal), s.Height(24), s.Padding(0, space3), s.Gap(space2),
+	treeRow = s.Of(s.Direction(s.Horizontal), s.Height(treeRowH), s.Padding(0, space3), s.Gap(space2),
 		s.Align(s.Center), s.Radius(radiusSmall), s.Cursor(s.CursorPointer),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))

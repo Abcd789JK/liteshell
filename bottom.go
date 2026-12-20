@@ -152,7 +152,7 @@ func (a *app) filesPane() {
 func (a *app) treePane() {
 	ui.ScrollView().ScrollbarStyle(thinScrollbar).Style(s.Width(s.Fill), s.Height(s.Fill),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
-		ui.Column().Style(s.Gap(0), s.Padding(4, 2+scrollGutter, 4, 2)).Children(func() {
+		ui.Column().Style(s.Gap(0), s.Padding(space1, 2+scrollGutter, space1, 2)).Children(func() {
 			ui.Dynamic(a.treeRows)
 		})
 	})
@@ -176,16 +176,16 @@ func (a *app) treeRows() {
 			arrow = iconChevD
 		}
 		row := ui.Row().Style(s.Dynamic(func() s.Attr {
-			base := s.Of(treeRow, s.Height(24))
+			base := s.Of(treeRow, s.Height(treeRowH))
 			if current == r.Path {
-				return s.Of(treeRowOn, s.Height(rowHDense))
+				return s.Of(treeRowOn, s.Height(treeRowH))
 			}
 			return base
 		}))
 		row.ContextMenu(func(m *ui.Menu) { a.treeMenu(m, t, r.Path) })
 		row.Children(func() {
 			ui.Row().Style(s.Width(float32(r.Depth * 14)))
-			ui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+			ui.Row().Style(s.Width(24), s.Height(treeRowH), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 				Focusable().TabStop(false).Role(ui.RoleButton).Label("展开/收起 " + r.Path).Expanded(r.Expanded).
 				OnClick(func() { a.toggleTree(t, r.Path) }).
 				Children(func() {

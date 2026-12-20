@@ -42,7 +42,7 @@ func (a *app) commandBar() {
 				}
 			})
 		})
-		ui.Row().Style(bar, s.BorderWidth(1, 0, 0, 0)).Children(func() {
+		ui.Row().Style(bar, s.Padding(6, space5), s.Gap(space4), s.BorderWidth(1, 0, 0, 0)).Children(func() {
 			ui.Text(">_").Style(mono, s.FontSize(textBody),
 				s.TextColor(cAccent), s.Padding(0, space1))
 			in := ui.TextInput(a.cmdInput).Placeholder("输入命令")

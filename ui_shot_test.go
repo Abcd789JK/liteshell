@@ -631,8 +631,8 @@ func TestFilesToolbarOneRow(t *testing.T) {
 	}
 }
 
-// TestFileTableCompact 文件表收紧：表头 24（局部主题 Spacing 3）、
-// 行高 24（13px 字）；窄宽大小/修改时间列仍在画面内。
+// TestFileTableCompact 文件表右松密度：表头 28（局部主题 Spacing 3.5）、
+// 行高 28（13px 字）；窄宽大小/修改时间列仍在画面内。
 func TestFileTableCompact(t *testing.T) {
 	a := fakeApp(t)
 	tt := ui.NewTester(a.filesPane, 900, 420)
@@ -645,12 +645,12 @@ func TestFileTableCompact(t *testing.T) {
 	if !ok1 || !ok2 || !ok3 {
 		t.Fatalf("文件表元素缺失 head=%v r0=%v r1=%v texts=%v", ok1, ok2, ok3, tt.Texts())
 	}
-	if d := r1.Y - r0.Y; d != 24 {
-		t.Errorf("文件行距应 24，实测 %v（r0=%+v r1=%+v）", d, r0, r1)
+	if d := r1.Y - r0.Y; d != fileRowH {
+		t.Errorf("文件行距应 %v，实测 %v（r0=%+v r1=%+v）", fileRowH, d, r0, r1)
 	}
-	// 表头文字居中于 24 高表头、首行文字居中于 24 高行：中心距约 24。
-	if d := (r0.Y + r0.H/2) - (head.Y + head.H/2); d > 25 {
-		t.Errorf("表头应压到 24，表头到首行中心距 %v（head=%+v r0=%+v）", d, head, r0)
+	// 表头文字居中于 28 高表头、首行文字居中于 28 高行：中心距约 28。
+	if d := (r0.Y + r0.H/2) - (head.Y + head.H/2); d > 29 {
+		t.Errorf("表头应为 28，表头到首行中心距 %v（head=%+v r0=%+v）", d, head, r0)
 	}
 	// 900 宽文件面板全列可见：用户组表头不省略、右缘不超出画面。
 	if owner, ok := tt.Find("用户组"); !ok || owner.X+owner.W > 900 {
@@ -750,10 +750,37 @@ func TestMonitorTableHeadAlign(t *testing.T) {
 	if cmd.X != proc.X {
 		t.Errorf("进程表头应与表体同 x head=%v body=%v", cmd.X, proc.X)
 	}
+	// 占用条数值成列：三行百分比右缘一致，已用/总量右缘一致。
+	pcts := []string{"23%", "41%", "0%"}
+	var pctRight float32
+	for i, s := range pcts {
+		r, ok := tt.Find(s)
+		if !ok {
+			t.Fatalf("占用条百分比缺失 %s", s)
+		}
+		if i == 0 {
+			pctRight = r.X + r.W
+		} else if d := (r.X + r.W) - pctRight; d > 1 || d < -1 {
+			t.Errorf("百分比 %s 右缘 %v，应与首行 %v 对齐", s, r.X+r.W, pctRight)
+		}
+	}
+	details := []string{"193M/470M", "0/0"}
+	var detRight float32
+	for i, s := range details {
+		r, ok := tt.Find(s)
+		if !ok {
+			t.Fatalf("占用条已用/总量缺失 %s", s)
+		}
+		if i == 0 {
+			detRight = r.X + r.W
+		} else if d := (r.X + r.W) - detRight; d > 1 || d < -1 {
+			t.Errorf("已用/总量 %s 右缘 %v，应与首行 %v 对齐", s, r.X+r.W, detRight)
+		}
+	}
 }
 
 // TestFileTableFillsHeight 文件行填满到最底边（像目录树那样最后一行
-// 半截露着）：多条目时末行下空白不超过 6，底边 6px 条带里有行内容
+// 半截露着）：多条目时末行下空白不超过 6，底边 10px 条带里有行内容
 // （文字/图标/行分隔线）而不是纯背景；底栏拖高后两帧内同样填满。
 // 目录树同查（树行不提前截断）。
 func TestFileTableFillsHeight(t *testing.T) {
@@ -785,14 +812,14 @@ func TestFileTableFillsHeight(t *testing.T) {
 			t.Fatalf("%s: 表头缺失", label)
 		}
 		contentBottom := winH // sftpPane 底部不留内边距，行填满到最底边
-		want := int((contentBottom - (head.Y + head.H)) / 24)
+		want := int((contentBottom - (head.Y + head.H)) / fileRowH)
 		vis := 0
 		lastBottom := float32(0)
 		for i := 1; i <= 40; i++ {
 			if r, ok := tt.Find("file-" + strconv.Itoa(i) + ".txt"); ok && r.Y < contentBottom {
 				vis++
-				if r.Y+24 > lastBottom {
-					lastBottom = r.Y + 24
+				if r.Y+fileRowH > lastBottom {
+					lastBottom = r.Y + fileRowH
 				}
 			}
 		}
@@ -803,12 +830,13 @@ func TestFileTableFillsHeight(t *testing.T) {
 		if blank := contentBottom - lastBottom; blank > 6 {
 			t.Errorf("%s: 末行下空白 %.0f，超过 6", label, blank)
 		}
-		// 底边 6px 条带像素查：Find 能找到视口外预挂的行，量位置
-		// 查不出底部内边距留的空白带，像素能。条带里应有行内容
+		// 底边 10px 条带像素查：Find 能找到视口外预挂的行，量位置
+		// 查不出底部内边距留的空白带，像素能。10 小于旧底部内边距
+		// 12 能抓回归；行高 28 时部分行文字可能不进最底 6px。
 		// （非背景像素），纯背景说明行没填到最底边。
 		img := tt.Image()
 		nonBg := 0
-		for y := img.Bounds().Dy() - 6; y < img.Bounds().Dy(); y++ {
+		for y := img.Bounds().Dy() - 10; y < img.Bounds().Dy(); y++ {
 			for x := int(head.X); x < img.Bounds().Dx() && x < int(head.X)+500; x++ {
 				if c := img.RGBAAt(x, y); c.R < 245 || c.G < 245 || c.B < 245 {
 					nonBg++
@@ -816,19 +844,19 @@ func TestFileTableFillsHeight(t *testing.T) {
 			}
 		}
 		if nonBg == 0 {
-			t.Errorf("%s: 底边 6px 条带纯背景，文件行没填满到最底边", label)
+			t.Errorf("%s: 底边 10px 条带纯背景，文件行没填满到最底边", label)
 		}
 		if !withTree {
 			return
 		}
-		// 目录树：可见树行同样贴到内容底附近（树区下内边距 4）。
+		// 目录树：可见树行同样贴到内容底附近（树区下内边距 2，左紧行高 22）。
 		treeVis := 0
 		treeBottom := float32(0)
 		for i := 1; i <= 40; i++ {
 			if r, ok := tt.Find("dir-" + strconv.Itoa(i)); ok && r.Y < winH {
 				treeVis++
-				if r.Y+24 > treeBottom {
-					treeBottom = r.Y + 24
+				if r.Y+treeRowH > treeBottom {
+					treeBottom = r.Y + treeRowH
 				}
 			}
 		}

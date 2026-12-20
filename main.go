@@ -774,9 +774,15 @@ func (a *app) termPane() {
 			a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
 		})
 		a.findBar()
+		// 右松：终端四周留 8 内边距（底色同终端配色，不加边框卡片）；
+		// 快速连接态不留，免得白面板被终端底色框一圈。
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Dynamic(func() s.Attr {
 			a.setVer.Get() // 配色变了终端区底色跟着变
-			return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
+			if a.activeTab.Get() == "" {
+				return s.Of(s.Padding(0), s.Background(cPanel))
+			}
+			return s.Of(s.Padding(space4),
+				s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background)))
 		})).Children(func() {
 			ui.DynamicOn(a.activeTab.Get, func(id string) {
 				t := a.tabByID(id)
