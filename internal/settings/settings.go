@@ -80,7 +80,7 @@ type Settings struct {
 	CloseConnWindow *bool `json:"closeConnWindow,omitempty"`
 	// FileColumnWidths 用户拖拽调过的文件表列宽，空为默认布局。
 	FileColumnWidths map[string]float32 `json:"fileColumnWidths,omitempty"`
-	extra           configfile.Extra
+	extra            configfile.Extra
 }
 
 func (w *WindowState) UnmarshalJSON(data []byte) error {
@@ -126,36 +126,36 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 func (s Settings) MarshalJSON() ([]byte, error) {
 	d := Default()
 	shadow := struct {
-		Theme                  *string     `json:"theme,omitempty"`
-		TerminalFontSize       *float64    `json:"terminalFontSize,omitempty"`
-		MonitorIntervalSec     *int        `json:"monitorIntervalSec,omitempty"`
-		FollowCd               *bool       `json:"followCd,omitempty"`
-		ConfirmCloseWindow     *bool       `json:"confirmCloseWindow,omitempty"`
-		ConfirmCloseSession    *bool       `json:"confirmCloseSession,omitempty"`
-		SchemeFollowAppearance *bool       `json:"schemeFollowAppearance,omitempty"`
-		AutoSelectTab          *bool       `json:"autoSelectTab,omitempty"`
-		DangerConfirm          *bool       `json:"dangerConfirm,omitempty"`
-		TerminalFontFamily     *string     `json:"terminalFontFamily,omitempty"`
-		CursorStyle            *string     `json:"cursorStyle,omitempty"`
-		TerminalScheme         *string     `json:"terminalScheme,omitempty"`
-		ScrollbackLines        *int        `json:"scrollbackLines,omitempty"`
-		CopyOnSelect           *bool       `json:"copyOnSelect,omitempty"`
-		RightClickPaste        *bool       `json:"rightClickPaste,omitempty"`
-		ConnectTimeoutSec      *int        `json:"connectTimeoutSec,omitempty"`
-		KeepaliveSec           *int        `json:"keepaliveSec,omitempty"`
-		AutoReconnect          *bool       `json:"autoReconnect,omitempty"`
-		MonitorProcRows        *int        `json:"monitorProcRows,omitempty"`
-		MonitorIface           *string     `json:"monitorIface,omitempty"`
-		HistoryPoints          *int        `json:"historyPoints,omitempty"`
-		ShowHiddenFiles        *bool       `json:"showHiddenFiles,omitempty"`
-		DownloadDir            *string     `json:"downloadDir,omitempty"`
-		TransferNotify         *bool       `json:"transferNotify,omitempty"`
-		TransferConcurrency    *int        `json:"transferConcurrency,omitempty"`
-		BottomHidden           *bool       `json:"bottomHidden,omitempty"`
-		Window                 WindowState `json:"window"`
-		RecentConnections      []string    `json:"recentConnections,omitempty"`
-		RecentCleared          bool        `json:"recentCleared,omitempty"`
-		CloseConnWindow        *bool       `json:"closeConnWindow,omitempty"`
+		Theme                  *string            `json:"theme,omitempty"`
+		TerminalFontSize       *float64           `json:"terminalFontSize,omitempty"`
+		MonitorIntervalSec     *int               `json:"monitorIntervalSec,omitempty"`
+		FollowCd               *bool              `json:"followCd,omitempty"`
+		ConfirmCloseWindow     *bool              `json:"confirmCloseWindow,omitempty"`
+		ConfirmCloseSession    *bool              `json:"confirmCloseSession,omitempty"`
+		SchemeFollowAppearance *bool              `json:"schemeFollowAppearance,omitempty"`
+		AutoSelectTab          *bool              `json:"autoSelectTab,omitempty"`
+		DangerConfirm          *bool              `json:"dangerConfirm,omitempty"`
+		TerminalFontFamily     *string            `json:"terminalFontFamily,omitempty"`
+		CursorStyle            *string            `json:"cursorStyle,omitempty"`
+		TerminalScheme         *string            `json:"terminalScheme,omitempty"`
+		ScrollbackLines        *int               `json:"scrollbackLines,omitempty"`
+		CopyOnSelect           *bool              `json:"copyOnSelect,omitempty"`
+		RightClickPaste        *bool              `json:"rightClickPaste,omitempty"`
+		ConnectTimeoutSec      *int               `json:"connectTimeoutSec,omitempty"`
+		KeepaliveSec           *int               `json:"keepaliveSec,omitempty"`
+		AutoReconnect          *bool              `json:"autoReconnect,omitempty"`
+		MonitorProcRows        *int               `json:"monitorProcRows,omitempty"`
+		MonitorIface           *string            `json:"monitorIface,omitempty"`
+		HistoryPoints          *int               `json:"historyPoints,omitempty"`
+		ShowHiddenFiles        *bool              `json:"showHiddenFiles,omitempty"`
+		DownloadDir            *string            `json:"downloadDir,omitempty"`
+		TransferNotify         *bool              `json:"transferNotify,omitempty"`
+		TransferConcurrency    *int               `json:"transferConcurrency,omitempty"`
+		BottomHidden           *bool              `json:"bottomHidden,omitempty"`
+		Window                 WindowState        `json:"window"`
+		RecentConnections      []string           `json:"recentConnections,omitempty"`
+		RecentCleared          bool               `json:"recentCleared,omitempty"`
+		CloseConnWindow        *bool              `json:"closeConnWindow,omitempty"`
 		FileColumnWidths       map[string]float32 `json:"fileColumnWidths,omitempty"`
 	}{
 		Theme:                  nonDefault(s.Theme, d.Theme),
