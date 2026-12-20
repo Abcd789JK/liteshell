@@ -1751,8 +1751,10 @@ func (a *app) formDialog() {
 					})
 				})
 				section("认证", func() {
-					field("认证方法", func() {
-						segmented(a.fAuth, "认证方式", "密码", "密钥")
+					fieldCol("认证方法", s.Width(s.Fill), func() {
+						ui.Row().Children(func() {
+							segmented(a.fAuth, "认证方式", "密码", "密钥")
+						})
 					})
 					ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
 						ph := "登录密码"
