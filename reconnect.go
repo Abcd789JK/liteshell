@@ -212,7 +212,8 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 	gen := t.sessionGen + 1
 	opts := a.termOptions()
 	opts.ShellIntegration = true
-	opts.Conn = sess
+	opts.Conn = newTermConn(sess)
+	opts.NoExitMessage = true // 断开文案由 termConn 中文注入
 	opts.OnExit = func(int) { a.markExitedGen(t, gen) }
 	opts.OnDirChange = func(dir string) {
 		if t.sessionGen == gen {

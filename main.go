@@ -1133,7 +1133,8 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		var term *terminal.Terminal
 		opts := a.termOptions()
 		opts.ShellIntegration = true
-		opts.Conn = sess
+		opts.Conn = newTermConn(sess)
+		opts.NoExitMessage = true // 断开文案由 termConn 中文注入
 		opts.OnExit = func(int) { a.markExitedGen(t, 1) }
 		opts.OnDirChange = func(dir string) {
 			if t.sessionGen == 1 {
