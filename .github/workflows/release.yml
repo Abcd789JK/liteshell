@@ -777,7 +777,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p assets
+          mkdir -p release-assets
           # mygo 工具按 go.mod 锁定的版本拉取；libghostty-vt 由 mygo build
           # 带进各平台产物（dll 与 exe 同目录、.so 在 tar.gz 里、dylib 在 .app 里）。
           case "$PLATFORM" in
@@ -786,13 +786,13 @@ jobs:
               test -f dist/windows-amd64/LiteShell.exe
               test -f dist/windows-amd64/ghostty-vt.dll
               zip="liteshell-$VERSION-windows-amd64.zip"
-              (cd dist/windows-amd64 && zip -r "$GITHUB_WORKSPACE/assets/$zip" LiteShell.exe ghostty-vt.dll)
+              (cd dist/windows-amd64 && zip -r "$GITHUB_WORKSPACE/release-assets/$zip" LiteShell.exe ghostty-vt.dll)
               # NSIS 用 runner apt 的版本，不钉：安装脚本只用 MUI2 基础功能。
               sudo apt-get update -qq && sudo apt-get install -y -qq nsis
               setup="liteshell-$VERSION-windows-amd64-setup.exe"
               makensis -DVERSION="$VERSION" \
                 -DSRCDIR="$GITHUB_WORKSPACE/dist/windows-amd64" \
-                -DOUTFILE="$GITHUB_WORKSPACE/assets/$setup" \
+                -DOUTFILE="$GITHUB_WORKSPACE/release-assets/$setup" \
                 packaging/windows/liteshell.nsi
               ;;
             linux)
@@ -800,7 +800,7 @@ jobs:
               go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14 build -platform linux/amd64 .
               tar="liteshell-$VERSION-linux-amd64.tar.gz"
               test -f "dist/linux-amd64/$tar"
-              cp "dist/linux-amd64/$tar" assets/
+              cp "dist/linux-amd64/$tar" release-assets/
               ;;
             macos)
               # dmg 与 ad hoc 签名需要 macOS，所以这一档跑 macos runner；未公证
@@ -808,10 +808,10 @@ jobs:
               dmg="liteshell-$VERSION-macos-universal.dmg"
               src="$(ls dist/darwin-universal/*.dmg)"
               test -n "$src"
-              cp "$src" "assets/$dmg"
+              cp "$src" "release-assets/$dmg"
               ;;
           esac
-          cd assets
+          cd release-assets
           for f in *; do
             if command -v sha256sum >/dev/null; then
               sha256sum "$f" > "$f.sha256"
@@ -825,7 +825,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.platform }}
-          path: assets/
+          path: release-assets/
           if-no-files-found: error
 
   publish:
@@ -845,7 +845,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: dist-*
-          path: assets
+          path: release-assets
           merge-multiple: true
 
       - name: 核对资产齐全
@@ -853,13 +853,13 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          ls -lh assets
+          ls -lh release-assets
           for f in "liteshell-$VERSION-windows-amd64.zip" \
                    "liteshell-$VERSION-windows-amd64-setup.exe" \
                    "liteshell-$VERSION-linux-amd64.tar.gz" \
                    "liteshell-$VERSION-macos-universal.dmg"; do
-            test -f "assets/$f" || { echo "::error::缺少资产 $f，不发布残缺 Release"; exit 1; }
-            test -f "assets/$f.sha256" || { echo "::error::缺少校验文件 $f.sha256"; exit 1; }
+            test -f "release-assets/$f" || { echo "::error::缺少资产 $f，不发布残缺 Release"; exit 1; }
+            test -f "release-assets/$f.sha256" || { echo "::error::缺少校验文件 $f.sha256"; exit 1; }
           done
 
       - name: 创建并发布 Release
@@ -872,4 +872,4 @@ jobs:
           draft: false
           prerelease: false
           make_latest: ${{ needs.prepare.outputs.latest }}
-          files: assets/*
+          files: release-assets/liteshell-*
