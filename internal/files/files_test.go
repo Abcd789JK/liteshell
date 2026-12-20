@@ -334,3 +334,39 @@ func TestFormatMode(t *testing.T) {
 		}
 	}
 }
+
+// 远程名含反斜杠：递归下载落点必须留在本地目标目录内。
+func TestLocalTargetBackslashName(t *testing.T) {
+	got := LocalTarget("/home/u/dl", "/root/work", `/root/work/..\..\evil.txt`)
+	base := filepath.Join("/home/u/dl", "work")
+	rel, err := filepath.Rel(base, got)
+	if err != nil || rel == ".." || len(rel) > 3 && rel[:3] == ".."+string(filepath.Separator) {
+		t.Errorf("LocalTarget 穿越到目录外: %q", got)
+	}
+	if filepath.Dir(got) != base {
+		t.Errorf("LocalTarget = %q, 应直接落在 %q 下", got, base)
+	}
+}
+
+func TestSafeLocalName(t *testing.T) {
+	cases := map[string]string{
+		`..\..\evil.txt`:  ".._.._evil.txt",
+		"a/b.txt":         "a_b.txt",
+		`a:b*c?d"e<f>g|h`: "a_b_c_d_e_f_g_h",
+		"CON":             "_CON",
+		"nul.txt":         "_nul.txt",
+		"com1.log":        "_com1.log",
+		"name. ":          "name",
+		"..":              "_",
+		"":                "_",
+		"正常 文件.txt":       "正常 文件.txt",
+	}
+	for in, want := range cases {
+		if got := SafeLocalName(in); got != want {
+			t.Errorf("SafeLocalName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := LocalJoin("/dl", `..\..\evil.txt`); filepath.Dir(got) != "/dl" {
+		t.Errorf("LocalJoin 穿越: %q", got)
+	}
+}

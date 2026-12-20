@@ -2,6 +2,8 @@ package files
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -41,6 +43,9 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 		}
 		if rerr == io.EOF {
 			report(true)
+			if done != total {
+				return fmt.Errorf("传输不完整：应传 %d 字节，实际 %d 字节", total, done)
+			}
 			return nil
 		}
 		if rerr != nil {
@@ -64,6 +69,65 @@ func resumeOffset(partSize int64, partMod, srcMod time.Time, srcSize int64, note
 	return partSize
 }
 
+// partMeta 记录 .part 来自哪个源文件，换源/源变化时不续传防拼错。
+type partMeta struct {
+	Source string `json:"source"`
+	Size   int64  `json:"size"`
+	Mod    int64  `json:"mod"` // 源 mtime，Unix 纳秒
+}
+
+func metaFor(source string, info os.FileInfo) partMeta {
+	return partMeta{Source: source, Size: info.Size(), Mod: info.ModTime().UnixNano()}
+}
+
+func (m partMeta) matches(source string, info os.FileInfo) bool {
+	return m == metaFor(source, info)
+}
+
+func readLocalMeta(part string) (partMeta, bool) {
+	data, err := os.ReadFile(part + ".meta")
+	if err != nil {
+		return partMeta{}, false
+	}
+	var m partMeta
+	if json.Unmarshal(data, &m) != nil {
+		return partMeta{}, false
+	}
+	return m, true
+}
+
+func writeLocalMeta(part string, m partMeta) {
+	data, _ := json.Marshal(m)
+	_ = os.WriteFile(part+".meta", data, 0o600)
+}
+
+func (c *Client) readRemoteMeta(part string) (partMeta, bool) {
+	f, err := c.c.Open(part + ".meta")
+	if err != nil {
+		return partMeta{}, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return partMeta{}, false
+	}
+	var m partMeta
+	if json.Unmarshal(data, &m) != nil {
+		return partMeta{}, false
+	}
+	return m, true
+}
+
+func (c *Client) writeRemoteMeta(part string, m partMeta) {
+	data, _ := json.Marshal(m)
+	f, err := c.c.Create(part + ".meta")
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(data)
+	_ = f.Close()
+}
+
 // UploadCtx 上传到远程 .part 临时文件，支持取消与断点续传，完成改名覆盖目标。
 // 取消/失败保留 .part，重试时从已传偏移继续；本地文件改过则从头传。
 func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress Progress, note NoteFunc) error {
@@ -78,9 +142,14 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	}
 	part := remote + ".part"
 	var offset int64
-	if pi, err := c.c.Stat(part); err == nil {
-		offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
+	if pi, err := c.c.Stat(part); err == nil && pi.Size() > 0 {
+		if m, ok := c.readRemoteMeta(part); ok && m.matches(local, info) {
+			offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
+		} else if note != nil {
+			note("源文件已变化，已从头传输")
+		}
 	}
+	c.writeRemoteMeta(part, metaFor(local, info))
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
 		flag |= os.O_TRUNC
@@ -113,6 +182,7 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 			return err
 		}
 	}
+	_ = c.c.Remove(part + ".meta")
 	c.Invalidate(Parent(remote))
 	return nil
 }
@@ -130,9 +200,14 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	}
 	part := local + ".part"
 	var offset int64
-	if pi, err := os.Stat(part); err == nil {
-		offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
+	if pi, err := os.Stat(part); err == nil && pi.Size() > 0 {
+		if m, ok := readLocalMeta(part); ok && m.matches(remote, info) {
+			offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
+		} else if note != nil {
+			note("源文件已变化，已从头传输")
+		}
 	}
+	writeLocalMeta(part, metaFor(remote, info))
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
 		flag |= os.O_TRUNC
@@ -158,7 +233,11 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	if err != nil {
 		return err
 	}
-	return os.Rename(part, local)
+	if err := os.Rename(part, local); err != nil {
+		return err
+	}
+	_ = os.Remove(part + ".meta")
+	return nil
 }
 
 // UploadDirCtx 递归上传，ctx 取消即停；每个文件走 .part 续传。

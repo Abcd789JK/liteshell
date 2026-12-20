@@ -20,10 +20,16 @@ import (
 type fakeSSH struct {
 	addr        string
 	directCount atomic.Int32
+	pwAttempts  atomic.Int32
+	kiAttempts  atomic.Int32
+	shellHang   bool
 	ln          net.Listener
 }
 
-func startFakeSSH(t *testing.T) *fakeSSH {
+func startFakeSSH(t *testing.T) *fakeSSH { return startFakeSSHAuth(t, false) }
+
+// startFakeSSHAuth 同 startFakeSSH，ki 为真时同时提供 keyboard-interactive。
+func startFakeSSHAuth(t *testing.T, ki bool, shellHang ...bool) *fakeSSH {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -33,20 +39,35 @@ func startFakeSSH(t *testing.T) *fakeSSH {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f := &fakeSSH{shellHang: len(shellHang) > 0 && shellHang[0]}
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(_ ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			f.pwAttempts.Add(1)
 			if string(pw) == "pw" {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("bad password")
 		},
 	}
+	if ki {
+		cfg.KeyboardInteractiveCallback = func(_ ssh.ConnMetadata, client ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+			answers, err := client("", "", []string{"Password: "}, []bool{false})
+			if err != nil {
+				return nil, err
+			}
+			f.kiAttempts.Add(1)
+			if len(answers) == 1 && answers[0] == "pw" {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("bad password")
+		}
+	}
 	cfg.AddHostKey(signer)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeSSH{addr: ln.Addr().String(), ln: ln}
+	f.addr, f.ln = ln.Addr().String(), ln
 	t.Cleanup(func() { ln.Close() })
 	go func() {
 		for {
@@ -136,6 +157,9 @@ func (f *fakeSSH) handle(c net.Conn, cfg *ssh.ServerConfig) {
 			}
 			go func() {
 				for req := range reqs {
+					if f.shellHang && req.Type == "shell" {
+						continue // 不回 shell 请求，模拟开 shell 挂住
+					}
 					req.Reply(req.Type == "pty-req" || req.Type == "shell", nil)
 				}
 			}()
@@ -348,5 +372,110 @@ func TestForwardPortOccupiedDoesNotKillSession(t *testing.T) {
 	st := sess.ForwardStatus()
 	if len(st) != 1 || st[0].Active || st[0].Err == "" {
 		t.Errorf("占用状态应记录失败：%+v", st)
+	}
+}
+
+// 重连场景：旧会话没关，先关它的转发，新会话同端口转发应能起来。
+func TestCloseForwardsAllowsRedialSamePort(t *testing.T) {
+	srv := startFakeSSH(t)
+	echo := echoServer(t)
+	cfg := baseCfg(srv.port())
+	lp := freePort(t)
+	cfg.Forwards = []ForwardRule{{Type: ForwardLocal, ListenAddr: "127.0.0.1", ListenPort: lp, TargetAddr: "127.0.0.1", TargetPort: echo}}
+	old, err := Dial(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	old.CloseForwards()
+	old.CloseForwards() // 重复关安全
+	if st := old.ForwardStatus(); len(st) != 1 || st[0].Active {
+		t.Fatalf("关后状态应不活跃：%+v", st)
+	}
+	// 旧会话本体还没关（自然断线后重连就是这个状态）。
+	next, err := Dial(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if st := next.ForwardStatus(); len(st) != 1 || !st[0].Active {
+		t.Fatalf("重连后转发应活跃：%+v", st)
+	}
+}
+
+// 密码错时只试一次，不能 password 与 keyboard-interactive 各试一遍。
+func TestPasswordNotTriedTwice(t *testing.T) {
+	srv := startFakeSSHAuth(t, true)
+	cfg := baseCfg(srv.port())
+	cfg.Password = "wrong"
+	if _, err := Dial(cfg); err == nil {
+		t.Fatal("错密码应连接失败")
+	}
+	if total := srv.pwAttempts.Load() + srv.kiAttempts.Load(); total != 1 {
+		t.Fatalf("密码共试了 %d 次（password %d + keyboard-interactive %d），应只试 1 次",
+			total, srv.pwAttempts.Load(), srv.kiAttempts.Load())
+	}
+	// 对密码仍能连上。
+	cfg.Password = "pw"
+	sess, err := Dial(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Close()
+}
+
+// 主机密钥确认想多久都行，确认期间不计握手超时。
+func TestHostKeyVerifyPausesHandshakeTimer(t *testing.T) {
+	srv := startFakeSSH(t)
+	cfg := baseCfg(srv.port())
+	cfg.Timeout = 300 * time.Millisecond
+	cfg.VerifyHostKey = func(_, _ string) error {
+		time.Sleep(700 * time.Millisecond)
+		return nil
+	}
+	sess, err := Dial(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Close()
+}
+
+// 开 shell 挂住应按 Timeout 返回。
+func TestOpenShellTimeout(t *testing.T) {
+	srv := startFakeSSHAuth(t, false, true)
+	cfg := baseCfg(srv.port())
+	cfg.Timeout = 300 * time.Millisecond
+	done := make(chan error, 1)
+	go func() {
+		_, err := Dial(cfg)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "shell") {
+			t.Fatalf("应报开 shell 超时，实际 %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("开 shell 无超时，Dial 挂住了")
+	}
+}
+
+// 跳板握手计时不能留到连接上：超过 Timeout 后连接仍可用。
+func TestJumpConnUsableAfterTimeout(t *testing.T) {
+	jump := startFakeSSH(t)
+	target := startFakeSSH(t)
+	cfg := baseCfg(target.port())
+	cfg.Timeout = 500 * time.Millisecond
+	j := baseCfg(jump.port())
+	j.Timeout = 500 * time.Millisecond
+	cfg.Jump = &j
+	sess, err := Dial(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	time.Sleep(700 * time.Millisecond)
+	if _, _, err := sess.client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+		t.Fatalf("超过握手超时后连接应仍可用：%v", err)
 	}
 }

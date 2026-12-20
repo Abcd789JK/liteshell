@@ -63,6 +63,8 @@ type ForwardStatus struct {
 
 // ForwardStatus 返回各转发规则的启动状态。
 func (s *Session) ForwardStatus() []ForwardStatus {
+	s.fwdMu.Lock()
+	defer s.fwdMu.Unlock()
 	return append([]ForwardStatus(nil), s.fwdStatus...)
 }
 
@@ -75,10 +77,14 @@ func (s *Session) startForwards(rules []ForwardRule) {
 			st.Err = err.Error()
 		} else {
 			st.Active = true
+			s.fwdMu.Lock()
 			s.fwdClosers = append(s.fwdClosers, ln)
+			s.fwdMu.Unlock()
 			go s.acceptForward(ln, r)
 		}
+		s.fwdMu.Lock()
 		s.fwdStatus = append(s.fwdStatus, st)
+		s.fwdMu.Unlock()
 	}
 }
 
@@ -131,10 +137,20 @@ func (s *Session) handleForward(c net.Conn, r ForwardRule) {
 	proxyConns(c, target)
 }
 
+// proxyConns 双向转发；一方向读完只半关闭对端写端，等另一方向传完，
+// 不然客户端半关闭后服务端的响应会被截断。
 func proxyConns(a, b net.Conn) {
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(a, b); done <- struct{}{} }()
-	go func() { io.Copy(b, a); done <- struct{}{} }()
+	copyHalf := func(dst, src net.Conn) {
+		io.Copy(dst, src)
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite()
+		}
+		done <- struct{}{}
+	}
+	go copyHalf(a, b)
+	go copyHalf(b, a)
+	<-done
 	<-done
 }
 

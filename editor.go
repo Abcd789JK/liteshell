@@ -137,8 +137,9 @@ func (ed *editorWin) save(closeAfter bool) {
 	if !ed.saving.CompareAndSwap(false, true) {
 		return
 	}
-	// 按原换行风格还原（Buffer 内部是 LF）。
-	data := textfile.Restore(ed.buf.String(), ed.ending)
+	// 按原换行风格还原（Buffer 内部是 LF）；快照留着核对保存期间有没有新改动。
+	snapshot := ed.buf.String()
+	data := textfile.Restore(snapshot, ed.ending)
 	ed.status.Set("保存中…")
 	go func() {
 		defer recoverPanic("保存")
@@ -157,6 +158,11 @@ func (ed *editorWin) save(closeAfter bool) {
 			return
 		}
 		mygo.RunOnMain(func() {
+			if ed.buf.String() != snapshot {
+				// 保存期间又打了字：那部分没传上去，不标已保存、不关窗口。
+				ed.status.Set("已保存，之后的新改动未保存")
+				return
+			}
 			ed.buf.MarkSaved()
 			ed.status.Set("已保存 " + time.Now().Format("15:04:05"))
 			if closeAfter {
@@ -181,7 +187,7 @@ func languageFor(name string) *editor.Language {
 	return nil
 }
 
-// view 编辑器窗口：圆角卡片（标签条+面包屑+编辑区）+ VS Code 蓝状态栏。
+// view 编辑器窗口：圆角卡片（标签条+面包屑+编辑区）+ 材质灰状态栏。
 func (ed *editorWin) view() {
 	ui.Column().Style(fill, s.Background(cWindow)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4, space4, space2)).Children(func() {
@@ -257,30 +263,37 @@ func breadcrumbSegs(remote string) []string {
 	return parts
 }
 
-// statusBar 底部状态栏：VS Code 蓝底白字，左保存状态，右行列/编码/换行/语言。
+// statusBar 底部状态栏：材质灰底次要灰字，未保存状态字转橙；
+// 左保存状态，右行列/编码/换行/语言。
 func (ed *editorWin) statusBar() {
-	white := s.TextColor(cWhite)
+	gray := s.TextColor(cMuted)
 	ui.Row().Style(s.Height(24), s.Padding(0, space5), s.Gap(space5), s.Align(s.Center),
-		s.Background(s.Hex("#007ACC"))).Children(func() {
+		s.Background(cMaterial)).Children(func() {
 		ui.Text(func() string {
 			_ = ed.st.Version()
 			if ed.buf.Modified() {
 				return "● 未保存"
 			}
 			return ed.status.Get()
-		}).Style(white, s.FontSize(textCaption), s.MaxLines(1)).Role(ui.RoleStatus)
+		}).Style(s.Dynamic(func() s.Attr {
+			_ = ed.st.Version()
+			if ed.buf.Modified() {
+				return s.Of(s.TextColor(cOrange), s.FontSize(textCaption), s.MaxLines(1))
+			}
+			return s.Of(gray, s.FontSize(textCaption), s.MaxLines(1))
+		})).Role(ui.RoleStatus)
 		ui.Spacer()
 		ui.Text(func() string {
 			p := ed.st.CursorPos()
 			return fmt.Sprintf("行 %d，列 %d", p.Line+1, p.Col+1)
-		}).Style(white, s.FontSize(textCaption), s.MaxLines(1), s.NoShrink(true))
-		ui.Text("UTF-8").Style(white, s.FontSize(textCaption), s.NoShrink(true))
+		}).Style(gray, s.FontSize(textCaption), s.MaxLines(1), s.NoShrink(true))
+		ui.Text("UTF-8").Style(gray, s.FontSize(textCaption), s.NoShrink(true))
 		ending := ed.ending
 		if ending == "" {
 			ending = "LF"
 		}
-		ui.Text(ending).Style(white, s.FontSize(textCaption), s.NoShrink(true))
-		ui.Text(languageLabel(ed.lang, ed.name)).Style(white, s.FontSize(textCaption), s.MaxLines(1), s.NoShrink(true))
+		ui.Text(ending).Style(gray, s.FontSize(textCaption), s.NoShrink(true))
+		ui.Text(languageLabel(ed.lang, ed.name)).Style(gray, s.FontSize(textCaption), s.MaxLines(1), s.NoShrink(true))
 	})
 }
 
@@ -338,7 +351,7 @@ func vscodeEditorTheme() *editor.Theme {
 		MatchingBracket:   s.LightDark(s.Hex("#B9D9B9"), s.Hex("#515C6A")),
 		Brackets: [4]s.Color{
 			s.LightDark(s.Hex("#0431FA"), s.Hex("#FFD700")),
-			s.LightDark(s.Hex("#319331"), s.Hex("#DA70D6")),
+			s.LightDark(s.Hex("#2A7F2A"), s.Hex("#DA70D6")),
 			s.LightDark(s.Hex("#7B3814"), s.Hex("#179FFF")),
 			s.LightDark(s.Hex("#0431FA"), s.Hex("#FFD700")),
 		},
@@ -365,7 +378,7 @@ func vscodeEditorTheme() *editor.Theme {
 	tok(editor.TokenRegexp, "#811F3F", "#D16969")
 	tok(editor.TokenComment, "#008000", "#6A9955")
 	tok(editor.TokenTag, "#800000", "#569CD6")
-	tok(editor.TokenAttribute, "#FF0000", "#9CDCFE")
+	tok(editor.TokenAttribute, "#D40000", "#9CDCFE")
 	tok(editor.TokenMeta, "#0000FF", "#569CD6")
 	tok(editor.TokenHeading, "#000080", "#569CD6")
 	tok(editor.TokenLink, "#267F99", "#4EC9B0")

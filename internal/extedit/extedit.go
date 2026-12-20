@@ -41,12 +41,29 @@ func CodeCandidates(localAppData, programFiles string) []string {
 	return out
 }
 
+// UnixCodeCandidates macOS/Linux 上 VS Code 的常见安装位置。
+func UnixCodeCandidates(home string) []string {
+	out := []string{
+		"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+		"/usr/share/code/code",
+		"/opt/visual-studio-code/code",
+		"/snap/bin/code",
+	}
+	if home != "" {
+		out = append(out, home+"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")
+	}
+	return out
+}
+
 // FindCode 找 VS Code 可执行文件：先 PATH 里的 code，再常见安装位置。
 func FindCode() string {
 	if p, err := exec.LookPath("code"); err == nil {
 		return p
 	}
-	for _, c := range CodeCandidates(os.Getenv("LOCALAPPDATA"), os.Getenv("ProgramFiles")) {
+	home, _ := os.UserHomeDir()
+	cands := append(CodeCandidates(os.Getenv("LOCALAPPDATA"), os.Getenv("ProgramFiles")),
+		UnixCodeCandidates(home)...)
+	for _, c := range cands {
 		if _, err := os.Stat(c); err == nil {
 			return c
 		}

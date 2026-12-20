@@ -23,7 +23,7 @@ const (
 	Running Status = iota
 	Done
 	Failed
-	Queued // 排队中，还没轮到；放最后不改已有状态的数值
+	Queued    // 排队中，还没轮到；放最后不改已有状态的数值
 	Cancelled // 已取消，已传部分保留 .part 可续传
 )
 

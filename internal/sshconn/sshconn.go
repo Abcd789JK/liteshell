@@ -2,13 +2,9 @@
 package sshconn
 
 import (
-	"bufio"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"sync"
@@ -27,7 +23,6 @@ type Config struct {
 	// KeyPassphrase 私钥口令，从系统钥匙串来，不落盘不进日志。
 	KeyPassphrase string
 	Password      string // 登录密码，不落盘不进日志
-	Proxy         string // CONNECT 代理 URL，可空
 	// Timeout 拨号与 SSH 握手超时，<=0 用默认 15 秒。
 	Timeout time.Duration
 	// Keepalive 保活间隔，>0 时连接成功后定时发 keepalive 请求；<=0 关。
@@ -52,8 +47,10 @@ func (c Config) timeout() time.Duration {
 type Session struct {
 	client     *ssh.Client
 	jumpClient *ssh.Client
+	fwdMu      sync.Mutex
 	fwdClosers []io.Closer
 	fwdStatus  []ForwardStatus
+	fwdClosed  bool
 	sess       *ssh.Session
 	stdin      io.WriteCloser
 	stdout     io.Reader
@@ -85,9 +82,7 @@ func (s *Session) Close() error {
 		if s.sess != nil {
 			_ = s.sess.Close()
 		}
-		for _, c := range s.fwdClosers {
-			c.Close()
-		}
+		s.CloseForwards()
 		if s.client != nil {
 			s.closeErr = s.client.Close()
 		}
@@ -96,6 +91,26 @@ func (s *Session) Close() error {
 		}
 	})
 	return s.closeErr
+}
+
+// CloseForwards 只关端口转发监听，重复调用安全；重连拨号前先关旧会话的，
+// 不然本地/动态转发端口还被旧监听占着，新会话起不来。
+func (s *Session) CloseForwards() {
+	s.fwdMu.Lock()
+	if s.fwdClosed {
+		s.fwdMu.Unlock()
+		return
+	}
+	s.fwdClosed = true
+	closers := s.fwdClosers
+	s.fwdClosers = nil
+	for i := range s.fwdStatus {
+		s.fwdStatus[i].Active = false
+	}
+	s.fwdMu.Unlock()
+	for _, c := range closers {
+		c.Close()
+	}
 }
 
 // startKeepalive 连接成功后起保活 goroutine，Close 时停。
@@ -107,11 +122,12 @@ func (s *Session) startKeepalive(interval time.Duration) {
 	go keepaliveLoop(s.done, interval, func() error {
 		_, _, err := s.client.SendRequest("keepalive@openssh.com", true, nil)
 		return err
-	})
+	}, func() { s.Close() })
 }
 
-// keepaliveLoop 每间隔发一次保活请求；发送失败或 done 关闭就退出。
-func keepaliveLoop(done <-chan struct{}, interval time.Duration, send func() error) {
+// keepaliveLoop 每间隔发一次保活请求；报错或一个间隔内没回复就调 onFail 关连接，
+// 让静默断线走既有断线/自动重连路径，而不是一直显示已连接。
+func keepaliveLoop(done <-chan struct{}, interval time.Duration, send func() error, onFail func()) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -119,7 +135,22 @@ func keepaliveLoop(done <-chan struct{}, interval time.Duration, send func() err
 		case <-done:
 			return
 		case <-ticker.C:
-			if err := send(); err != nil {
+			errCh := make(chan error, 1)
+			go func() { errCh <- send() }()
+			select {
+			case <-done:
+				return
+			case err := <-errCh:
+				if err != nil {
+					if onFail != nil {
+						onFail()
+					}
+					return
+				}
+			case <-time.After(interval):
+				if onFail != nil {
+					onFail()
+				}
 				return
 			}
 		}
@@ -197,34 +228,61 @@ func Dial(cfg Config) (*Session, error) {
 	}
 	s.client = client
 	s.HostKeyFingerprint = fp
-	s.sess, err = s.client.NewSession()
-	if err != nil {
+	if err := s.openShell(cfg.timeout()); err != nil {
 		s.Close()
 		return nil, err
-	}
-	s.stdin, err = s.sess.StdinPipe()
-	if err != nil {
-		s.Close()
-		return nil, err
-	}
-	s.stdout, err = s.sess.StdoutPipe()
-	if err != nil {
-		s.Close()
-		return nil, err
-	}
-	// PTY 下远程 stderr 并入 stdout，不用单独接。
-	modes := ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 14400, ssh.TTY_OP_OSPEED: 14400}
-	if err := s.sess.RequestPty("xterm-256color", 24, 80, modes); err != nil {
-		s.Close()
-		return nil, fmt.Errorf("请求 PTY: %w", err)
-	}
-	if err := s.sess.Shell(); err != nil {
-		s.Close()
-		return nil, fmt.Errorf("开 shell: %w", err)
 	}
 	s.startForwards(cfg.Forwards)
 	s.startKeepalive(cfg.Keepalive)
 	return s, nil
+}
+
+// openShell 开 PTY shell，超时关连接返回，不无限挂在连接中。
+func (s *Session) openShell(timeout time.Duration) error {
+	type result struct {
+		sess   *ssh.Session
+		stdin  io.WriteCloser
+		stdout io.Reader
+		err    error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		var r result
+		r.sess, r.err = s.client.NewSession()
+		if r.err == nil {
+			r.stdin, r.err = r.sess.StdinPipe()
+		}
+		if r.err == nil {
+			r.stdout, r.err = r.sess.StdoutPipe()
+		}
+		if r.err == nil {
+			// PTY 下远程 stderr 并入 stdout，不用单独接。
+			modes := ssh.TerminalModes{ssh.ECHO: 1, ssh.TTY_OP_ISPEED: 14400, ssh.TTY_OP_OSPEED: 14400}
+			if err := r.sess.RequestPty("xterm-256color", 24, 80, modes); err != nil {
+				r.err = fmt.Errorf("请求 PTY: %w", err)
+			}
+		}
+		if r.err == nil {
+			if err := r.sess.Shell(); err != nil {
+				r.err = fmt.Errorf("开 shell: %w", err)
+			}
+		}
+		ch <- r
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			if r.sess != nil {
+				r.sess.Close()
+			}
+			return r.err
+		}
+		s.sess, s.stdin, s.stdout = r.sess, r.stdin, r.stdout
+		return nil
+	case <-time.After(timeout):
+		s.client.Close() // 打断挂住的开 shell，goroutine 随后自己退出
+		return fmt.Errorf("开 shell 超时")
+	}
 }
 
 // dialClient 建一条 SSH 客户端连接；via 非空时经跳板 direct-tcpip 拨号。
@@ -251,16 +309,29 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 		auth = append(auth, ssh.PublicKeys(signer))
 	}
 	if cfg.Password != "" {
-		auth = append(auth, ssh.Password(cfg.Password))
+		// 先 keyboard-interactive（PAM 服务器靠它），password 兜底；
+		// 同一密码只试一次，错了不再换一种方法重发，免得触发 fail2ban。
+		tried := false
 		auth = append(auth, ssh.KeyboardInteractive(
 			func(_, _ string, questions []string, _ []bool) ([]string, error) {
 				answers := make([]string, len(questions))
-				for i := range answers {
-					answers[i] = cfg.Password
+				if len(answers) > 0 {
+					tried = true
+					answers[0] = cfg.Password // 只答第一个问题，其余留空
 				}
 				return answers, nil
 			}))
+		auth = append(auth, ssh.PasswordCallback(func() (string, error) {
+			if tried {
+				return "", fmt.Errorf("密码已试过")
+			}
+			tried = true
+			return cfg.Password, nil
+		}))
 	}
+	// 主机密钥弹窗确认期间暂停握手计时，用户想多久都行。
+	pause := make(chan struct{}, 1)
+	resume := make(chan struct{}, 1)
 	fingerprint := ""
 	clientCfg := &ssh.ClientConfig{
 		User:    cfg.User,
@@ -268,80 +339,75 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 		Timeout: cfg.timeout(),
 		HostKeyCallback: func(hostport string, _ net.Addr, key ssh.PublicKey) error {
 			fingerprint = ssh.FingerprintSHA256(key)
-			if cfg.VerifyHostKey != nil {
-				return cfg.VerifyHostKey(hostport, fingerprint)
+			if cfg.VerifyHostKey == nil {
+				return nil
 			}
-			return nil
+			pause <- struct{}{}
+			defer func() { resume <- struct{}{} }()
+			return cfg.VerifyHostKey(hostport, fingerprint)
 		},
 	}
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	var conn net.Conn
 	var err error
-	switch {
-	case via != nil:
-		conn, err = via.Dial("tcp", addr)
-	case cfg.Proxy != "":
-		conn, err = dialViaProxy(cfg.Proxy, addr, cfg.timeout())
-	default:
+	if via != nil {
+		conn, err = dialVia(via, addr, cfg.timeout())
+	} else {
 		conn, err = net.DialTimeout("tcp", addr, cfg.timeout())
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("拨号: %w", err)
 	}
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, clientCfg)
-	if err != nil {
-		conn.Close()
-		return nil, "", fmt.Errorf("SSH 握手: %w", err)
+	// ClientConfig.Timeout 只管 TCP 拨号，握手要自己计时；
+	// 跳板通道不支持 SetDeadline，只能 goroutine + 关连接打断。
+	type hsResult struct {
+		conn  ssh.Conn
+		chans <-chan ssh.NewChannel
+		reqs  <-chan *ssh.Request
+		err   error
 	}
-	return ssh.NewClient(sshConn, chans, reqs), fingerprint, nil
+	resCh := make(chan hsResult, 1)
+	go func() {
+		c, chans, reqs, err := ssh.NewClientConn(conn, addr, clientCfg)
+		resCh <- hsResult{c, chans, reqs, err}
+	}()
+	timer := time.NewTimer(cfg.timeout())
+	defer timer.Stop()
+	for {
+		select {
+		case r := <-resCh:
+			if r.err != nil {
+				conn.Close()
+				return nil, "", fmt.Errorf("SSH 握手: %w", r.err)
+			}
+			return ssh.NewClient(r.conn, r.chans, r.reqs), fingerprint, nil
+		case <-pause:
+			timer.Stop()
+		case <-resume:
+			timer.Reset(cfg.timeout())
+		case <-timer.C:
+			conn.Close()
+			return nil, "", fmt.Errorf("SSH 握手: 超时")
+		}
+	}
 }
 
-// dialViaProxy 经 HTTP CONNECT 代理拨到 addr，代理凭据不进日志。
-func dialViaProxy(proxyURL, addr string, timeout time.Duration) (net.Conn, error) {
-	u, err := url.Parse(proxyURL)
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("代理地址不合法")
+// dialVia 经跳板 direct-tcpip 拨号，超时关跳板连接打断（整条链反正失败）。
+func dialVia(via *ssh.Client, addr string, timeout time.Duration) (net.Conn, error) {
+	type result struct {
+		conn net.Conn
+		err  error
 	}
-	conn, err := net.DialTimeout("tcp", u.Host, timeout)
-	if err != nil {
-		return nil, err
+	ch := make(chan result, 1)
+	go func() {
+		conn, err := via.Dial("tcp", addr)
+		ch <- result{conn, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.conn, r.err
+	case <-time.After(timeout):
+		via.Close()
+		return nil, fmt.Errorf("经跳板拨号超时")
 	}
-	req := &http.Request{
-		Method: http.MethodConnect,
-		URL:    &url.URL{Opaque: addr},
-		Host:   addr,
-		Header: make(http.Header),
-	}
-	if u.User != nil {
-		pw, _ := u.User.Password()
-		cred := base64.StdEncoding.EncodeToString([]byte(u.User.Username() + ":" + pw))
-		req.Header.Set("Proxy-Authorization", "Basic "+cred)
-	}
-	if err := req.Write(conn); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, req)
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		conn.Close()
-		return nil, fmt.Errorf("代理 CONNECT 返回 %s", resp.Status)
-	}
-	if br.Buffered() > 0 {
-		return &bufferedConn{Conn: conn, r: br}, nil
-	}
-	return conn, nil
 }
-
-// bufferedConn 把代理响应后已缓冲的字节接回去。
-type bufferedConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
-func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }

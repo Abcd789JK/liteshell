@@ -2,6 +2,9 @@ package sshconn
 
 import (
 	"errors"
+	"io"
+	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,7 +30,7 @@ func TestKeepaliveLoopStopsOnDone(t *testing.T) {
 		keepaliveLoop(done, time.Millisecond, func() error {
 			sent <- struct{}{}
 			return nil
-		})
+		}, nil)
 	}()
 	for range 2 { // 至少发过两次
 		select {
@@ -50,7 +53,7 @@ func TestKeepaliveLoopStopsOnError(t *testing.T) {
 		defer close(finished)
 		keepaliveLoop(make(chan struct{}), time.Millisecond, func() error {
 			return errors.New("连接已断")
-		})
+		}, nil)
 	}()
 	select {
 	case <-finished:
@@ -78,5 +81,120 @@ func TestSessionCloseIdempotent(t *testing.T) {
 	}
 	if err := empty.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// 服务器接受 TCP 后不发 banner，握手应按 Timeout 返回，不能无限挂住。
+func TestDialHandshakeTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close() // 收下连接但什么都不发
+		}
+	}()
+	cfg := Config{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port,
+		User: "root", Password: "pw", Timeout: 300 * time.Millisecond}
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := Dial(cfg)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "握手") {
+			t.Fatalf("应报握手超时，实际 %v", err)
+		}
+		if time.Since(start) > 3*time.Second {
+			t.Fatalf("超时返回太慢：%v", time.Since(start))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("握手无超时，Dial 挂住了")
+	}
+}
+
+// 保活请求挂住不回，看门狗应触发 onFail 关连接。
+func TestKeepaliveWatchdogOnHang(t *testing.T) {
+	failed := make(chan struct{}, 1)
+	go keepaliveLoop(make(chan struct{}), 10*time.Millisecond,
+		func() error { select {} }, // 永远不回
+		func() { failed <- struct{}{} })
+	select {
+	case <-failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("保活挂住后看门狗没触发")
+	}
+}
+
+// 保活报错应触发 onFail，而不是只停 goroutine。
+func TestKeepaliveWatchdogOnError(t *testing.T) {
+	failed := make(chan struct{}, 1)
+	go keepaliveLoop(make(chan struct{}), time.Millisecond,
+		func() error { return errors.New("连接已断") },
+		func() { failed <- struct{}{} })
+	select {
+	case <-failed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("保活报错后 onFail 没触发")
+	}
+}
+
+// 一端半关闭后，另一方向的数据不能被截断。
+func TestProxyConnsHalfClose(t *testing.T) {
+	ln1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln1.Close()
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+	client, err := net.Dial("tcp", ln1.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	proxySide, err := ln1.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetSide, err := net.Dial("tcp", ln2.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := ln2.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	go proxyConns(proxySide, targetSide)
+	// 客户端发完请求就半关闭写端，仍等完整响应。
+	if _, err := client.Write([]byte("req")); err != nil {
+		t.Fatal(err)
+	}
+	client.(*net.TCPConn).CloseWrite()
+	server.SetDeadline(time.Now().Add(3 * time.Second))
+	req, err := io.ReadAll(server)
+	if err != nil || string(req) != "req" {
+		t.Fatalf("服务端收到 %q %v", req, err)
+	}
+	if _, err := server.Write([]byte("full-response")); err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	client.SetDeadline(time.Now().Add(3 * time.Second))
+	resp, err := io.ReadAll(client)
+	if err != nil || string(resp) != "full-response" {
+		t.Fatalf("半关闭后响应被截断：%q %v", resp, err)
 	}
 }

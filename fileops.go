@@ -3,9 +3,9 @@
 package main
 
 import (
-	"context"
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -212,6 +212,7 @@ func (a *app) rmDialog() {
 			return "将执行 rm -rf -- '" + a.rmPath + "'，整个删掉不可恢复。"
 		})
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.rmOpen.Set(false) })
 			ui.Button("快速删除").Style(dlgBtnDanger).OnClick(func() {
 				a.rmOpen.Set(false)
@@ -313,12 +314,33 @@ func packError(verb, out string, err error) error {
 	return fmt.Errorf("%s", msg)
 }
 
+type runResult struct {
+	out string
+	err error
+}
+
+// runWithCtx 跑远程命令，ctx 取消即返回取消错误（不等命令跑完）；
+// 返回的 channel 在命令真正结束时收到结果，供后台清理临时文件。
+func runWithCtx(ctx context.Context, run func() (string, error)) (string, error, <-chan runResult) {
+	done := make(chan runResult, 1)
+	go func() {
+		out, err := run()
+		done <- runResult{out, err}
+	}()
+	select {
+	case r := <-done:
+		return r.out, r.err, done
+	case <-ctx.Done():
+		return "", ctx.Err(), done
+	}
+}
+
 // packDownload 服务器打包成 tar.gz 后下载，传完清理临时包。
 func (a *app) packDownload(t *tab, ft fileTarget) {
 	if t.files == nil || t.sess == nil {
 		return
 	}
-	name := ft.e.Name + ".tar.gz"
+	name := files.SafeLocalName(ft.e.Name) + ".tar.gz"
 	go func() {
 		defer recoverPanic("打包下载")
 		local := ""
@@ -341,9 +363,15 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 		tmp := remoteTmp()
 		a.queueTransfer(transfers.Download, name, local, ft.path(), 0,
 			func(ctx context.Context, id int64) error {
-				out, err := t.sess.RunTimeout(
-					files.TarPackCmd(ft.dir, ft.e.Name, tmp), 30*time.Minute)
+				out, err, done := runWithCtx(ctx, func() (string, error) {
+					return t.sess.RunTimeout(
+						files.TarPackCmd(ft.dir, ft.e.Name, tmp), 30*time.Minute)
+				})
 				if err != nil {
+					if ctx.Err() != nil {
+						go func() { <-done; _ = t.files.RemoveAll(tmp) }()
+						return ctx.Err()
+					}
 					_ = t.files.RemoveAll(tmp)
 					return packError("打包下载", out, err)
 				}
@@ -438,14 +466,29 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 }
 
 // uploadAndExtract 上传压缩包到服务器临时路径并解压，临时包必清理。
+// 解压阶段取消：记录按取消走，远程命令跑完后后台清理临时包。
 func (a *app) uploadAndExtract(ctx context.Context, t *tab, archive, dir string, id int64) error {
 	tmp := remoteTmp()
 	if err := t.files.UploadCtx(ctx, archive, tmp, a.progress(t, "打包上传", id), a.transferNote(id)); err != nil {
 		_ = t.files.RemoveAll(tmp)
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		_ = t.files.RemoveAll(tmp)
+		return err
+	}
+	out, err, done := runWithCtx(ctx, func() (string, error) {
+		return t.sess.RunTimeout(files.TarExtractCmd(dir, tmp), 30*time.Minute)
+	})
+	if ctx.Err() != nil {
+		go func() {
+			<-done
+			_ = t.files.RemoveAll(tmp)
+			t.files.Invalidate(dir)
+		}()
+		return ctx.Err()
+	}
 	defer t.files.RemoveAll(tmp)
-	out, err := t.sess.RunTimeout(files.TarExtractCmd(dir, tmp), 30*time.Minute)
 	t.files.Invalidate(dir)
 	if err != nil {
 		return packError("打包上传", out, err)
@@ -514,8 +557,21 @@ func tarLocalDir(local string) (string, error) {
 	return f.Name(), nil
 }
 
-// checkArchiveEntries 解压前扫一遍包内路径，绝对路径和 .. 直接拒绝，
-// 防压缩包把文件写到目标目录外。
+// unsafeArchivePath 路径是不是绝对路径或含 .. 段。
+func unsafeArchivePath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") {
+		return true
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// checkArchiveEntries 解压前扫一遍包内路径：越界路径、指向包外的链接、
+// 链接名之下的条目、设备文件一律拒绝，防写到目标目录外。
 func checkArchiveEntries(archive string) error {
 	f, err := os.Open(archive)
 	if err != nil {
@@ -533,22 +589,38 @@ func checkArchiveEntries(archive string) error {
 		r = gz
 	}
 	tr := tar.NewReader(r)
+	var names []string
+	var links []string
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			return nil
+			break
 		}
 		if err != nil {
 			return fmt.Errorf("读不了这个压缩包：%v", err)
 		}
-		name := path.Clean("/" + hdr.Name)
-		if hdr.Name == "" || strings.HasPrefix(hdr.Name, "/") ||
-			hdr.Name == ".." || strings.HasPrefix(hdr.Name, "../") ||
-			strings.Contains(hdr.Name, "/../") {
+		if unsafeArchivePath(hdr.Name) {
 			return fmt.Errorf("包里有越界路径 %q，拒绝解压。", hdr.Name)
 		}
-		_ = name
+		switch hdr.Typeflag {
+		case tar.TypeSymlink, tar.TypeLink:
+			if unsafeArchivePath(hdr.Linkname) {
+				return fmt.Errorf("包里有指向包外的链接 %q，拒绝解压。", hdr.Name)
+			}
+			links = append(links, path.Clean(hdr.Name))
+		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+			return fmt.Errorf("包里有设备文件 %q，拒绝解压。", hdr.Name)
+		}
+		names = append(names, path.Clean(hdr.Name))
 	}
+	for _, name := range names {
+		for _, link := range links {
+			if strings.HasPrefix(name, link+"/") {
+				return fmt.Errorf("包里 %q 在链接 %q 之下，拒绝解压。", name, link)
+			}
+		}
+	}
+	return nil
 }
 
 // openChmodPath 目录树右键改权限：先查当前权限位再开弹窗。

@@ -7,8 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
-	"sync"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/extedit"
@@ -75,7 +75,7 @@ func (a *app) openInVSCode(t *tab, e files.Entry) {
 			errorDialogRaw("建临时目录失败", errHuman, err.Error())
 			return
 		}
-		local := filepath.Join(tmpDir, e.Name)
+		local := files.LocalJoin(tmpDir, e.Name)
 		id := a.startTransfer(transfers.Download, e.Name, local, remote, e.Size)
 		err = t.files.Download(remote, local, a.progress(t, "下载 "+e.Name, id))
 		a.finishTransfer(id, err)
@@ -95,10 +95,12 @@ func (a *app) openInVSCode(t *tab, e files.Entry) {
 		w := &extWatcher{tab: t, remote: remote, local: local,
 			tracker: extedit.NewTracker(data), stop: make(chan struct{})}
 		mygo.RunOnMain(func() {
-			if old, ok := a.extWatchers[remote]; ok {
+			// 键带标签 id：两个标签开同一远程路径互不顶掉。
+			key := t.id + "\x00" + remote
+			if old, ok := a.extWatchers[key]; ok {
 				close(old.stop)
 			}
-			a.extWatchers[remote] = w
+			a.extWatchers[key] = w
 			mygo.NewNotification(mygo.NotificationOptions{
 				Title: "已用 VS Code 打开 " + e.Name, Body: "保存自动上传",
 			}).Show()

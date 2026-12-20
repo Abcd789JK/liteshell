@@ -51,7 +51,7 @@ func (a *app) fileToolbar() {
 	sel := func() bool { return a.fileReady.Get() && a.fileSel.Get() != "" }
 	ui.Row().Style(s.Padding(space5, space5, space4), s.Gap(space2), s.Align(s.Center)).Children(func() {
 		ui.TextInput(a.filePath).Placeholder("远程路径，回车跳转").
-			OnSubmit(a.gotoPath).Label("远程路径").Style(inputStyle, s.Basis(300), s.Grow(1), s.MinWidth(80), mono)
+			OnSubmit(a.gotoPath).Label("远程路径").Style(inputStyle, s.Basis(300), s.Grow(1), s.MinWidth(80), mono).Ref(&a.fileAddrEl)
 		// 收起态只有搜索图标；展开态是中等宽搜索框（放大镜+输入+关闭），
 		// 输入即过滤当前目录，收起清空过滤。
 		ui.Show(func() bool { return !a.fileSearch.Get() }, func() {
@@ -91,7 +91,7 @@ func (a *app) fileToolbar() {
 				a.downloadEntry(t, e)
 			}
 		})
-		ui.Checkbox(a.followCd, "跟随 cd").Tooltip("跟随终端 cd").
+		ui.Checkbox(a.followCd, "跟随终端目录").Tooltip("跟随终端目录变化").
 			Style(muted, s.FontSize(textCaption), s.NoShrink(true))
 	})
 }
@@ -214,19 +214,16 @@ func (a *app) fileTable() {
 			a.updateSettings(func(st *settings.Settings) { st.FileColumnWidths = widths })
 		}
 	})
-	// 列宽收紧让大小/修改时间在窄宽也露出来：14px 字下限总和 486（含文件名
-	// 72），900 窗口文件表约 480 时类型/权限/用户组先缩、大小/时间不截断；再窄类型/权限/用户组先缩到
-	// 下限截断悬停看全，大小/时间下限仍够放下数值不截断。
+	// 列下限保证识别列不被挤没：文件名 140、类型 64、权限 92；
+	// 窄宽挤压时修改时间先让步（分配顺序里排最后），截断带省略号悬停看全。
 	// 文件名封顶 420：宽窗多余宽度留白在右侧，右列跟在文件名后不贴右缘。
-	// 框架 MaxWidth 只限拖拽不限弹性分配，文件名定宽按面板宽算并封顶 420。
 	// 默认文件名封顶 420；手动拖宽可到 1200（太长自己调），各列都能拖。
-	// 窄窗按可用宽等比压 MaxWidth，手动宽度不破坏全列可见，宽了自动恢复。
 	cols := []ui.TableColumn{
-		{Title: "文件名", ID: "name", Width: 420, MinWidth: 72, MaxWidth: 1200, Sortable: true},
+		{Title: "文件名", ID: "name", Width: 420, MinWidth: 140, MaxWidth: 1200, Sortable: true},
 		{Title: "大小", ID: "size", Width: 82, MinWidth: 74, MaxWidth: 400, Sortable: true, Align: s.End},
-		{Title: "类型", ID: "type", Width: 74, MinWidth: 48, MaxWidth: 400},
-		{Title: "修改时间", ID: "time", Width: 152, MinWidth: 144, MaxWidth: 400, Sortable: true},
-		{Title: "权限", ID: "mode", Width: 86, MinWidth: 78, MaxWidth: 400},
+		{Title: "类型", ID: "type", Width: 74, MinWidth: 64, MaxWidth: 400},
+		{Title: "修改时间", ID: "time", Width: 152, MinWidth: 96, MaxWidth: 400, Sortable: true},
+		{Title: "权限", ID: "mode", Width: 92, MinWidth: 92, MaxWidth: 400},
 		{Title: "用户组", ID: "owner", Width: 78, MinWidth: 70, MaxWidth: 400},
 	}
 	if paneW := a.filePaneEl.Size().Get().Width; paneW > 0 {
@@ -242,9 +239,9 @@ func (a *app) fileTable() {
 			wantSum += min(max(want, c.MinWidth), c.MaxWidth)
 		}
 		if wantSum > avail {
-			// 先保各列下限并补到默认宽（大小/时间数值不截断），余量再给文件名。
+			// 先保各列下限，余量按大小/权限/用户组/类型/文件名补，修改时间最后。
 			extra := max(avail-minSum, 0)
-			for _, i := range []int{1, 3, 4, 5, 2, 0} {
+			for _, i := range []int{1, 4, 5, 2, 0, 3} {
 				want := cols[i].Width
 				if v, ok := user[cols[i].ID]; ok {
 					want = v
@@ -277,28 +274,28 @@ func (a *app) fileTableInner(cols []ui.TableColumn) {
 				if e.IsDir {
 					ui.Icon(iconSized(iconFolder, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cFolder))
 					ui.Text(name).Style(s.FontSize(textBody),
-						s.TextColor(cText), s.MaxLines(1)).TooltipTruncated().Description(name)
+						s.TextColor(cText), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(name)
 				} else {
 					ui.Icon(iconSized(iconFile, 14)).Style(s.FontSize(textBody),
 						s.TextColor(fileIconColor(files.IconCategory(e.Name, e.IsDir, e.Mode))))
-					ui.Text(name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1)).TooltipTruncated().Description(name)
+					ui.Text(name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(name)
 				}
 			case 1:
 				size := files.FormatSize(e.Size)
 				if e.IsDir {
 					size = "-"
 				}
-				ui.Text(size).Style(muted, mono, s.FontSize(textBody), s.MaxLines(1), s.TextAlign(s.End)).TooltipTruncated().Description(size)
+				ui.Text(size).Style(muted, mono, s.FontSize(textBody), s.MaxLines(1), s.Ellipsis("…"), s.TextAlign(s.End)).TooltipTruncated().Description(size)
 			case 2:
-				ui.Text(e.TypeName()).Style(muted, s.FontSize(textBody), s.MaxLines(1)).TooltipTruncated().Description(e.TypeName())
+				ui.Text(e.TypeName()).Style(muted, s.FontSize(textBody), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(e.TypeName())
 			case 3:
 				mt := e.ModTime.Format("2006/01/02 15:04")
-				ui.Text(mt).Style(muted, mono, s.FontSize(textBody), s.MaxLines(1)).TooltipTruncated().Description(mt)
+				ui.Text(mt).Style(muted, mono, s.FontSize(textBody), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(mt)
 			case 4:
-				ui.Text(files.FormatMode(e.Mode)).Style(muted, mono, s.FontSize(textBody), s.MaxLines(1)).TooltipTruncated().Description(files.FormatMode(e.Mode))
+				ui.Text(files.FormatMode(e.Mode)).Style(muted, mono, s.FontSize(textBody), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(files.FormatMode(e.Mode))
 			case 5:
 				own := fmt.Sprintf("%d/%d", e.UID, e.GID)
-				ui.Text(own).Style(muted, mono, s.FontSize(textBody), s.MaxLines(1)).TooltipTruncated().Description(own)
+				ui.Text(own).Style(muted, mono, s.FontSize(textBody), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(own)
 			}
 		}).
 		RowHeight(fileRowH).
@@ -670,16 +667,27 @@ func (a *app) uploadDirTo(dir string) {
 	}()
 }
 
-// uploadPaths 上传一批本地文件/文件夹到远程目录（按钮选与拖拽共用）。
-// 先逐个确认覆盖，再全部进并行队列；都传完刷新一次列表。
-// 后台调用。
-func (a *app) uploadPaths(t *tab, dir string, paths []string) {
-	type job struct {
-		local, remote, name string
-		isDir               bool
-		size                int64
+type uploadJob struct {
+	local, remote, name string
+	isDir               bool
+	size                int64
+}
+
+// dupUploadIndex 同批里已排了相同远程目标的下标，没有为 -1。
+func dupUploadIndex(jobs []uploadJob, remote string) int {
+	for i, j := range jobs {
+		if j.remote == remote {
+			return i
+		}
 	}
-	var jobs []job
+	return -1
+}
+
+// uploadPaths 上传一批本地文件/文件夹到远程目录（按钮选与拖拽共用）。
+// 先逐个确认覆盖，同批重名目标让用户选留哪份，再全部进并行队列；
+// 都传完刷新一次列表。后台调用。
+func (a *app) uploadPaths(t *tab, dir string, paths []string) {
+	var jobs []uploadJob
 	for _, local := range paths {
 		info, err := os.Stat(local)
 		if err != nil {
@@ -688,6 +696,18 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 		}
 		name := filepath.Base(local)
 		remote := files.Join(dir, name)
+		j := uploadJob{local: local, remote: remote, name: name, isDir: info.IsDir()}
+		if !j.isDir {
+			j.size = info.Size()
+		}
+		if dup := dupUploadIndex(jobs, remote); dup >= 0 {
+			if a.confirm("同批有重名文件",
+				name+" 在这一批里有两份，传到同一位置。用后一份覆盖先一份？取消则跳过后一份。",
+				"覆盖") {
+				jobs[dup] = j
+			}
+			continue
+		}
 		if t.files.Exists(remote) {
 			kind := "文件"
 			if info.IsDir() {
@@ -697,10 +717,6 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 				remote+" 已存在，同名文件会被覆盖，继续？", "覆盖") {
 				continue
 			}
-		}
-		j := job{local: local, remote: remote, name: name, isDir: info.IsDir()}
-		if !j.isDir {
-			j.size = info.Size()
 		}
 		jobs = append(jobs, j)
 	}
@@ -760,7 +776,7 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 				}
 			}
 			_ = os.MkdirAll(bases[0], 0o755)
-			target := filepath.Join(bases[0], e.Name)
+			target := files.LocalJoin(bases[0], e.Name)
 			if _, err := os.Stat(target); err == nil &&
 				!a.confirm("覆盖本地文件夹？", target+" 已存在，同名文件会被覆盖，继续？", "覆盖") {
 				return
@@ -774,11 +790,11 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 			local := ""
 			if dd := a.getSettings().DownloadDir; dd != "" && !choose {
 				_ = os.MkdirAll(dd, 0o755)
-				local = filepath.Join(dd, e.Name)
+				local = files.LocalJoin(dd, e.Name)
 			} else {
 				var err error
 				local, err = mygo.Dialog.Save(mygo.SaveDialogOptions{
-					Parent: a.win, Title: "保存到", DefaultPath: e.Name,
+					Parent: a.win, Title: "保存到", DefaultPath: files.SafeLocalName(e.Name),
 				})
 				if err != nil || local == "" {
 					return
@@ -836,6 +852,7 @@ func (a *app) nameDialog() {
 		}).Style(dlgTitle)
 		ui.TextInput(a.nameInput).Placeholder("名称").OnSubmit(a.submitName).Label("名称").Style(inputStyle)
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.nameOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.submitName)
 		})
@@ -895,6 +912,7 @@ func (a *app) deleteFileDialog() {
 			return "文件 " + a.delTarget.Name + " 删了找不回来。"
 		})
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.delFileOpen.Set(false) })
 			ui.Button("删除").Style(dlgBtnDanger).OnClick(func() {
 				a.delFileOpen.Set(false)
@@ -991,6 +1009,7 @@ func (a *app) chmodDialog() {
 		}
 		// 文件夹默认递归应用到子项，不设勾选；弹窗不写说明，应用时弹确认报项数。
 		ui.Row().Style(s.Gap(space5)).Children(func() {
+			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.chmodOpen.Set(false) })
 			ui.PrimaryButton("应用权限").Style(dlgBtnPrimary).OnClick(a.submitChmod)
 		})

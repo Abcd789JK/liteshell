@@ -131,9 +131,13 @@ func (a *app) reconnectTabAttempt(t *tab, attempt int) {
 		return
 	}
 	c := *conn
+	snap := a.cfg.Clone() // 主线程取快照，后台拨号不再读 a.cfg
+	if t.sess != nil {
+		t.sess.CloseForwards() // 先释放本地/动态转发端口，不然新会话起不来
+	}
 	go func() {
 		defer recoverPanic("重连")
-		sess, dial, err := a.dialReconnect(c)
+		sess, dial, err := a.dialReconnect(snap, c)
 		mygo.RunOnMain(func() {
 			if !a.tabAlive(t) {
 				if sess != nil {
@@ -167,11 +171,11 @@ func (a *app) tabAlive(t *tab) bool {
 }
 
 // dialReconnect 组装参数（含跳板/转发）并拨号，后台 goroutine 调用。
-func (a *app) dialReconnect(c store.Connection) (*sshconn.Session, sshconn.Config, error) {
+func (a *app) dialReconnect(snap *store.Config, c store.Connection) (*sshconn.Session, sshconn.Config, error) {
 	if a.reconnectDial != nil { // 单测注入假拨号
 		return a.reconnectDial(c)
 	}
-	dial, err := a.resolveDial(c)
+	dial, err := a.resolveDialFrom(snap, c, false)
 	if err != nil {
 		return nil, dial, err
 	}
@@ -248,7 +252,7 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 	t.detail = fmt.Sprintf("%s@%s:%d", c.User, c.Host, c.Port)
 	t.host = dial.Host
 	t.forwards = sess.ForwardStatus()
-	t.reconnects = attempt
+	t.reconnects = 0 // 连上了，下次断线从第 1 次重新数
 	t.monCache = nil
 	t.monIfaces = nil
 	t.fileDir, t.fileHome, t.fileSel = "", "", ""
@@ -373,8 +377,20 @@ func connToggleState(t *tab) (label string, enabled bool) {
 	}
 }
 
-// connToggleBtn 标签条右侧连接/断开小按钮，作用于当前标签；无标签不显示。
-// 已连接绿插头（点断开）、已断开红拔插头（点重连）、连接中转圈禁用。
+// connToggleText 切换按钮的可见文字，动作写明不靠图标颜色猜。
+func connToggleText(t *tab) string {
+	switch {
+	case t != nil && t.reconnectingNow():
+		return "连接中…"
+	case t != nil && t.exited != nil && t.exited.Peek():
+		return "重新连接"
+	default:
+		return "断开"
+	}
+}
+
+// connToggleBtn 标签条右侧连接/断开描边按钮，作用于当前标签；无标签不显示。
+// 文字写明动作，图标颜色只作辅助；连接中转圈禁用。
 func (a *app) connToggleBtn() {
 	ui.Dynamic(func() {
 		t := a.tabByID(a.activeTab.Get())
@@ -398,27 +414,28 @@ func (a *app) connToggleBtn() {
 		if exited && !reconnecting {
 			tip = reconnectStatusText(false, auto, errText, manual) + "，点此重新连接"
 		}
-		row := ui.Row().Style(toolBtn, s.Dynamic(func() s.Attr {
-			if reconnecting {
-				return s.TextColor(cAccent)
-			}
-			if exited {
-				return s.TextColor(cRed)
-			}
-			return s.TextColor(cGreen)
-		})).Focusable().Role(ui.RoleButton).Label(label).Tooltip(tip).
+		iconColor := cGreen
+		if reconnecting {
+			iconColor = cAccent
+		} else if exited {
+			iconColor = cRed
+		}
+		row := ui.Row().Style(btn, s.FontSize(textCaption), s.Padding(0, space4),
+			s.Gap(space2), s.Align(s.Center)).Focusable().Role(ui.RoleButton).
+			Label(label).Tooltip(tip).
 			Disabled(func() bool { return !enabled }).
 			OnClick(func() { a.toggleConn(t) })
 		row.Children(func() {
 			if reconnecting {
 				spinner("连接中")
-				return
+			} else {
+				icon := iconPlug
+				if exited {
+					icon = iconUnplug
+				}
+				ui.Icon(iconSized(icon, 15)).Style(s.FontSize(textTitle), s.TextColor(iconColor))
 			}
-			icon := iconPlug
-			if exited {
-				icon = iconUnplug
-			}
-			ui.Icon(iconSized(icon, 15)).Style(s.FontSize(textTitle))
+			ui.Text(connToggleText(t)).Style(s.FontSize(textCaption), s.MaxLines(1), s.NoShrink(true))
 		})
 	})
 }

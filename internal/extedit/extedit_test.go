@@ -38,3 +38,19 @@ func TestCodeCandidates(t *testing.T) {
 		t.Errorf("空环境应无候选: %v", got)
 	}
 }
+
+func TestUnixCodeCandidates(t *testing.T) {
+	cands := UnixCodeCandidates("/Users/u")
+	want := map[string]bool{
+		"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code":         true,
+		"/Users/u/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code": true,
+		"/usr/share/code/code": true,
+		"/snap/bin/code":       true,
+	}
+	for _, c := range cands {
+		delete(want, c)
+	}
+	if len(want) > 0 {
+		t.Errorf("缺候选路径: %v（全部 %v）", want, cands)
+	}
+}

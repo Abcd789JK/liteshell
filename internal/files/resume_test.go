@@ -38,8 +38,13 @@ func TestDownloadResumePart(t *testing.T) {
 	}
 	local := filepath.Join(t.TempDir(), "f.bin")
 	os.WriteFile(local+".part", data[:3000], 0o600)
+	e, err := c.Stat("/f.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLocalMeta(local+".part", partMeta{Source: "/f.bin", Size: int64(len(data)), Mod: e.ModTime.UnixNano()})
 	var first int64 = -1
-	err := c.DownloadCtx(context.Background(), "/f.bin", local, func(done, total int64) {
+	err = c.DownloadCtx(context.Background(), "/f.bin", local, func(done, total int64) {
 		if first < 0 {
 			first = done
 		}
@@ -72,6 +77,9 @@ func TestUploadResumePart(t *testing.T) {
 	os.WriteFile(part, data[:4000], 0o600)
 	if err := c.Upload(part, "/f.bin.part", nil); err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(local); err == nil {
+		c.writeRemoteMeta("/f.bin.part", metaFor(local, info))
 	}
 	if err := c.UploadCtx(context.Background(), local, "/f.bin", nil, nil); err != nil {
 		t.Fatal(err)
@@ -119,7 +127,7 @@ func TestDownloadRestartWhenRemoteChanged(t *testing.T) {
 // 取消中途：返回 context.Canceled，.part 保留可续传，目标文件不出现。
 func TestDownloadCancelKeepsPart(t *testing.T) {
 	c := memClient(t)
-	data := make([]byte, 8<<20)
+	data := make([]byte, 2<<20)
 	for i := range data {
 		data[i] = byte(i)
 	}
@@ -152,5 +160,86 @@ func TestDownloadCancelKeepsPart(t *testing.T) {
 	got, _ := os.ReadFile(local)
 	if len(got) != len(data) {
 		t.Error("续传后大小不对")
+	}
+}
+
+// 源被截断：实际读到的比总量少，copyCtx 应报错而不是当成功。
+func TestCopyCtxTruncatedSource(t *testing.T) {
+	var dst strings.Builder
+	err := copyCtx(context.Background(), &dst, strings.NewReader("abc"), 0, 10, nil)
+	if err == nil {
+		t.Fatal("截断应报错")
+	}
+}
+
+// 同名不同源：先下 A 取消留 .part，再把 B 下到同一本地路径，
+// 不能把 A 的前半段拼到 B 上，应从头传 B。
+func TestDownloadResumeDifferentSource(t *testing.T) {
+	c := memClient(t)
+	dataB := []byte(strings.Repeat("B", 2<<20))
+	dataA := []byte(strings.Repeat("A", 2<<20))
+	srcB := filepath.Join(t.TempDir(), "b.bin")
+	os.WriteFile(srcB, dataB, 0o600)
+	if err := c.Upload(srcB, "/b.bin", nil); err != nil {
+		t.Fatal(err)
+	}
+	srcA := filepath.Join(t.TempDir(), "a.bin")
+	os.WriteFile(srcA, dataA, 0o600)
+	if err := c.Upload(srcA, "/a.bin", nil); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), "f.bin")
+	ctx, cancel := context.WithCancel(context.Background())
+	_ = c.DownloadCtx(ctx, "/a.bin", local, func(done, total int64) {
+		if done > 0 {
+			cancel()
+		}
+	}, nil)
+	if info, err := os.Stat(local + ".part"); err != nil || info.Size() == 0 {
+		t.Fatalf(".part 应保留部分内容: %v %v", info, err)
+	}
+	if err := c.DownloadCtx(context.Background(), "/b.bin", local, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(local)
+	if string(got) != string(dataB) {
+		t.Error("换源后应从头传，结果混入了 A 的内容")
+	}
+}
+
+// WriteFile 原子保存：内容写对、原权限保留、不留临时文件。
+// 用真实文件系统 SFTP（内存 handler 权限固定，验不了 chmod）。
+func TestWriteFileAtomicKeepsMode(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "app.conf")
+	os.WriteFile(target, []byte("old"), 0o640)
+	os.Chmod(target, 0o640)
+	clientConn, serverConn := net.Pipe()
+	server, err := sftp.NewServer(serverConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.Serve()
+	t.Cleanup(func() { server.Close() })
+	raw, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Wrap(raw)
+	t.Cleanup(func() { c.Close() })
+	if err := c.WriteFile(target, []byte("new content")); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "new content" {
+		t.Errorf("内容 = %q", data)
+	}
+	if info, _ := os.Stat(target); info.Mode().Perm() != 0o640 {
+		t.Errorf("权限 = %o, want 640", info.Mode().Perm())
+	}
+	entries, _ := os.ReadDir(root)
+	for _, en := range entries {
+		if en.Name() != "app.conf" {
+			t.Errorf("留下临时文件 %s", en.Name())
+		}
 	}
 }

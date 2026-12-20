@@ -4,6 +4,8 @@ package files
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -517,11 +519,54 @@ func (c *Client) Download(remote, local string, progress Progress) error {
 // FullPath 选中项的完整远程路径（复制路径用）。
 func FullPath(dir, name string) string { return Join(dir, name) }
 
+// SafeLocalName 把远程文件名净化成安全的本地单段名：
+// 反斜杠与 Windows 非法字符换成下划线，防穿越与建不了文件。
+func SafeLocalName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if r < 0x20 || strings.ContainsRune(`\/:*?"<>|`, r) {
+			b.WriteByte('_')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimRight(b.String(), ". ")
+	if out == "" || out == "." || out == ".." {
+		return "_"
+	}
+	// Windows 保留名（CON、NUL、COM1 等，带扩展名也算）加前缀。
+	base := out
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		out = "_" + out
+	}
+	return out
+}
+
+// LocalJoin 远程名拼到本地目录下，净化后确认仍在目录内。
+func LocalJoin(dir, name string) string {
+	joined := filepath.Join(dir, SafeLocalName(name))
+	if rel, err := filepath.Rel(dir, joined); err != nil ||
+		rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.Join(dir, "_")
+	}
+	return joined
+}
+
 // LocalTarget 递归下载时远程路径对应的本地路径，保留目录结构。
 func LocalTarget(localBase, remoteRoot, remotePath string) string {
 	rel := strings.TrimPrefix(remotePath, path.Dir(path.Clean(remoteRoot)))
 	rel = strings.TrimPrefix(rel, "/")
-	return filepath.Join(localBase, filepath.FromSlash(rel))
+	parts := strings.Split(rel, "/")
+	for i, p := range parts {
+		parts[i] = SafeLocalName(p)
+	}
+	return filepath.Join(append([]string{localBase}, parts...)...)
 }
 
 // RemoteTarget 递归上传时本地路径对应的远程路径，保留目录结构。
@@ -674,18 +719,37 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, limit+1))
 }
 
-// WriteFile 把内容写回远程文件（编辑器保存用），同名覆盖。
+// WriteFile 把内容写回远程文件（编辑器保存用）：先写临时名再改名覆盖，
+// 中途断线原文件完好；原权限位套回临时文件再改名。
 func (c *Client) WriteFile(remote string, data []byte) error {
-	f, err := c.c.Create(remote)
+	perm := uint32(0o644)
+	if info, err := c.c.Stat(remote); err == nil {
+		perm = PermBits(info.Mode())
+	}
+	var suffix [6]byte
+	_, _ = rand.Read(suffix[:])
+	tmp := remote + ".liteshell-" + hex.EncodeToString(suffix[:]) + ".tmp"
+	f, err := c.c.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if err != nil {
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
-		c.Invalidate(Parent(remote))
+		_ = c.c.Remove(tmp)
 		return err
 	}
-	err = f.Close()
+	if err := f.Close(); err != nil {
+		_ = c.c.Remove(tmp)
+		return err
+	}
+	_ = c.c.Chmod(tmp, ModeFromPerm(perm))
+	if err := c.c.PosixRename(tmp, remote); err != nil {
+		_ = c.c.Remove(remote)
+		if err := c.c.Rename(tmp, remote); err != nil {
+			_ = c.c.Remove(tmp)
+			return err
+		}
+	}
 	c.Invalidate(Parent(remote))
-	return err
+	return nil
 }

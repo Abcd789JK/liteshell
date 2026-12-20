@@ -11,14 +11,14 @@ const limitPollInterval = 25 * time.Millisecond
 
 // Queue 并行传输队列：同时运行数不超过 limit，按到达顺序（FIFO）放行。
 type Queue struct {
-	mu       sync.Mutex
-	cond     *sync.Cond
-	limit    func() int
-	running  int
-	waiting  int
-	next     int64 // 下一个排队号
-	admitted int64 // 已放行数，排队号等于它的是队首
-	polling  bool  // 复查广播 goroutine 是否在跑
+	mu        sync.Mutex
+	cond      *sync.Cond
+	limit     func() int
+	running   int
+	waiting   int
+	next      int64          // 下一个排队号
+	admitted  int64          // 已放行数，排队号等于它的是队首
+	polling   bool           // 复查广播 goroutine 是否在跑
 	cancelled map[int64]bool // 排队中取消的票号，放行时跳过
 }
 

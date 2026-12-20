@@ -177,9 +177,26 @@ func TestReconnectDialFailureText(t *testing.T) {
 	a.reconnectDial = func(store.Connection) (*sshconn.Session, sshconn.Config, error) {
 		return nil, sshconn.Config{}, errors.New("dial tcp: connection refused")
 	}
-	if _, _, err := a.dialReconnect(store.Connection{ID: "c1"}); err == nil {
+	if _, _, err := a.dialReconnect(a.cfg.Clone(), store.Connection{ID: "c1"}); err == nil {
 		t.Fatal("假拨号应失败")
 	} else if got := reconnectErrorText(err, tb.detail); got != "对方拒绝连接，检查主机、端口和 SSH 服务是否在运行。" {
 		t.Fatalf("失败文案 = %q", got)
+	}
+}
+
+// 切换按钮可见文字：动作写在脸上，不靠图标颜色猜。
+func TestConnToggleText(t *testing.T) {
+	tb := fakeExitedTab()
+	if got := connToggleText(tb); got != "重新连接" {
+		t.Errorf("已断开按钮文字 = %q", got)
+	}
+	tb.exited.Set(false)
+	if got := connToggleText(tb); got != "断开" {
+		t.Errorf("已连接按钮文字 = %q", got)
+	}
+	tb.ensureReconnectSignals()
+	tb.reconnecting.Set(true)
+	if got := connToggleText(tb); got != "连接中…" {
+		t.Errorf("连接中按钮文字 = %q", got)
 	}
 }
