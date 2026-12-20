@@ -6,7 +6,7 @@
 Go + MyGo 原生界面，终端用 Ghostty 的 libghostty-vt。
 不用装 Java，也没有 WebView。界面全中文。
 
-现在是 0.2.0，公开首版，还在改。
+现在是 0.3.0，还在改。
 
 ## 功能
 
