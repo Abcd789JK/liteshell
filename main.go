@@ -59,11 +59,12 @@ type tab struct {
 	fileLoading   bool
 	fileHist      files.History
 	fileSeq       atomic.Int64
-	tree          *dirtree.Tree // 左侧目录树，懒创建
-	termDir       string        // 终端 OSC 7 报告的当前目录
-	shellDir      string        // /proc 查到的终端 shell 当前目录
-	shellPID      int           // 认准的终端 shell 进程号
-	reconnects    int           // 自动重连已试次数
+	tree          *dirtree.Tree           // 左侧目录树，懒创建
+	termDir       string                  // 终端 OSC 7 报告的当前目录
+	shellDir      string                  // /proc 查到的终端 shell 当前目录
+	shellPID      int                     // 认准的终端 shell 进程号
+	reconnects    int                     // 自动重连已试次数
+	forwards      []sshconn.ForwardStatus // 转发启动状态，监控列显示
 }
 
 type app struct {
@@ -194,6 +195,10 @@ type app struct {
 	fKeySel           *ui.Signal[string] // 登记密钥 ID，空为手动填路径
 	formKeyOptions    *ui.Signal[[]string]
 	fKeyPath          *ui.Signal[string]
+	fJumpSel          *ui.Signal[string] // 跳板机连接 ID，空为直连
+	formJumpOptions   *ui.Signal[[]string]
+	fwdRows           []fwdRow // 转发规则编辑行
+	fwdVer            *ui.Signal[int]
 
 	deleteOpen *ui.Signal[bool]
 	deleteID   string
@@ -378,6 +383,8 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		fPort:            ui.NewSignal("22"), fUser: ui.NewSignal("root"), fAuth: ui.NewSignal(0),
 		fNote: ui.NewSignal(""), fPassword: ui.NewSignal(""), fKeyPath: ui.NewSignal(""),
 		fKeySel: ui.NewSignal(""), formKeyOptions: ui.NewSignalFunc[[]string](nil, nil),
+		fJumpSel: ui.NewSignal(""), formJumpOptions: ui.NewSignalFunc[[]string](nil, nil),
+		fwdVer:        ui.NewSignal(0),
 		deleteOpen:    ui.NewSignal(false),
 		extWatchers:   map[string]*extWatcher{},
 		cmdGroupsSig:  ui.NewSignalFunc[[]commands.Group](nil, nil),
@@ -993,44 +1000,25 @@ func (a *app) connectN(c store.Connection, reconnects int) {
 	if c.Deleted {
 		return
 	}
-	// 登记密钥先在主线程解析成路径，口令在后台从钥匙串取。
-	keyPath, keyID := c.KeyPath, ""
-	if c.Auth == store.AuthKey && c.KeyID != "" {
-		entry := a.cfg.FindKey(c.KeyID)
-		if entry == nil {
-			errorDialog("密钥找不到了",
-				"这个连接用的私钥登记已被删除。去密钥管理重新登记，或编辑连接重新选密钥。")
-			return
-		}
-		keyPath, keyID = entry.Path, entry.ID
+	if err := a.cfg.ValidateJump(c.ID, c.JumpID); err != nil {
+		errorDialog("跳板机不对", err.Error()+"。")
+		return
 	}
 	a.connecting.Set(append(append([]string(nil), a.connecting.Peek()...), c.Name))
 	go func() {
 		defer recoverPanic("连接")
 		defer mygo.RunOnMain(func() { a.doneConnecting(c.Name) })
-		password, passphrase := "", ""
-		if c.Auth == store.AuthPassword {
-			pw, err := credstore.Get(c.ID)
-			if errors.Is(err, credstore.ErrNotFound) {
-				errorDialog("还没有保存密码", "编辑这个连接，把密码填上保存。")
-				return
-			}
-			if err != nil {
-				errorDialogRaw("钥匙串不可用", "密码不会改存到文件里。", err.Error())
-				return
-			}
-			password = pw
-		}
-		if keyID != "" {
-			pw, err := credstore.GetKeyPassphrase(keyID)
-			if err != nil && !errors.Is(err, credstore.ErrNotFound) {
-				errorDialogRaw("钥匙串不可用", "私钥口令不会改存到文件里。", err.Error())
-				return
-			}
-			passphrase = pw
-		}
-		dial, err := c.DialConfig(password, keyPath, passphrase)
+		dial, err := a.resolveDial(c)
 		if err != nil {
+			var de *dialError
+			if errors.As(err, &de) {
+				if de.raw != "" {
+					errorDialogRaw(de.title, de.body, de.raw)
+				} else {
+					errorDialog(de.title, de.body)
+				}
+				return
+			}
 			errorDialog("连接参数有问题", err.Error()+"，编辑连接改好再连。")
 			return
 		}
@@ -1039,10 +1027,79 @@ func (a *app) connectN(c store.Connection, reconnects int) {
 	}()
 }
 
+// dialError 是带标题的人话连接错误。
+type dialError struct{ title, body, raw string }
+
+func (e *dialError) Error() string { return e.title + "：" + e.body }
+
+// resolveDial 组装拨号参数：目标凭据现取，带跳板时跳板凭据按其连接现取，
+// 不复制不落盘。后台 goroutine 调用（钥匙串读取可能慢）。
+func (a *app) resolveDial(c store.Connection) (sshconn.Config, error) {
+	dial, err := a.resolveOne(c)
+	if err != nil {
+		return dial, err
+	}
+	if c.JumpID != "" {
+		jump := a.cfg.Find(c.JumpID)
+		if jump == nil {
+			return dial, &dialError{title: "跳板机不对", body: "跳板机连接找不到了，编辑连接重新选。"}
+		}
+		jd, err := a.resolveOne(*jump)
+		if err != nil {
+			var de *dialError
+			if errors.As(err, &de) {
+				return dial, &dialError{
+					title: "跳板机「" + jump.Name + "」" + de.title,
+					body:  de.body, raw: de.raw,
+				}
+			}
+			return dial, err
+		}
+		jd.Forwards = nil // 跳板只作通道，不启它自己的转发
+		dial.Jump = &jd
+	}
+	return dial, nil
+}
+
+// resolveOne 解析一条连接的凭据成拨号参数。
+func (a *app) resolveOne(c store.Connection) (sshconn.Config, error) {
+	keyPath, keyID := c.KeyPath, ""
+	if c.Auth == store.AuthKey && c.KeyID != "" {
+		entry := a.cfg.FindKey(c.KeyID)
+		if entry == nil {
+			return sshconn.Config{}, &dialError{title: "密钥找不到了",
+				body: "这个连接用的私钥登记已被删除。去密钥管理重新登记，或编辑连接重新选密钥。"}
+		}
+		keyPath, keyID = entry.Path, entry.ID
+	}
+	password, passphrase := "", ""
+	if c.Auth == store.AuthPassword {
+		pw, err := credstore.Get(c.ID)
+		if errors.Is(err, credstore.ErrNotFound) {
+			return sshconn.Config{}, &dialError{title: "还没有保存密码", body: "编辑这个连接，把密码填上保存。"}
+		}
+		if err != nil {
+			return sshconn.Config{}, &dialError{title: "钥匙串不可用", body: "密码不会改存到文件里。", raw: err.Error()}
+		}
+		password = pw
+	}
+	if keyID != "" {
+		pw, err := credstore.GetKeyPassphrase(keyID)
+		if err != nil && !errors.Is(err, credstore.ErrNotFound) {
+			return sshconn.Config{}, &dialError{title: "钥匙串不可用", body: "私钥口令不会改存到文件里。", raw: err.Error()}
+		}
+		passphrase = pw
+	}
+	return c.DialConfig(password, keyPath, passphrase)
+}
+
 // dialAndOpen 拨号并开标签，连接列表和环境变量直连共用。
 func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, title, detail string) {
 	defer recoverPanic("连接")
 	dial.VerifyHostKey = a.verifyHostKey
+	if dial.Jump != nil {
+		dial.Jump.VerifyHostKey = a.verifyHostKey
+	}
 	cur := a.getSettings()
 	dial.Timeout = time.Duration(cur.ConnectTimeoutSec) * time.Second
 	dial.Keepalive = time.Duration(cur.KeepaliveSec) * time.Second
@@ -1056,7 +1113,8 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		return
 	}
 	t := &tab{id: a.nextTabID(), connID: connID, title: title, detail: detail, host: dial.Host,
-		sess: sess, exited: ui.NewSignal(false), reconnects: reconnects}
+		sess: sess, exited: ui.NewSignal(false), reconnects: reconnects,
+		forwards: sess.ForwardStatus()}
 	// 终端创建和开标签都在主线程做，拨号 goroutine 只负责网络。
 	var termErr error
 	mygo.RunOnMain(func() {
@@ -1081,6 +1139,13 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 	if termErr != nil {
 		sess.Close()
 		errorDialogRaw("终端起不来", errHuman, termErr.Error())
+		return
+	}
+	// 转发启动失败不拖垮连接，弹窗提醒一次，状态在监控列常驻可见。
+	for _, st := range sess.ForwardStatus() {
+		if !st.Active {
+			errorDialogRaw("端口转发没起来", st.Rule.Describe()+" 没启动，SSH 连接不受影响。", st.Err)
+		}
 	}
 }
 
@@ -1141,6 +1206,64 @@ func (a *app) nextTabID() string {
 // formGroupNew 是表单文件夹下拉里「新建文件夹」的哨兵值。
 const formGroupNew = "\x00new"
 
+// fwdRow 是表单里一条转发规则的编辑状态。
+type fwdRow struct {
+	typ        *ui.Signal[string] // local/remote/dynamic
+	listenAddr *ui.Signal[string]
+	listenPort *ui.Signal[string]
+	targetAddr *ui.Signal[string]
+	targetPort *ui.Signal[string]
+}
+
+var fwdTypeOptions = func() *ui.Signal[[]string] {
+	s := ui.NewSignalFunc[[]string](nil, nil)
+	s.Set([]string{store.ForwardLocal, store.ForwardRemote, store.ForwardDynamic})
+	return s
+}()
+
+func fwdTypeLabel(v string) string {
+	switch v {
+	case store.ForwardRemote:
+		return "远程"
+	case store.ForwardDynamic:
+		return "动态"
+	}
+	return "本地"
+}
+
+func newFwdRow(r store.ForwardRule) fwdRow {
+	typ := r.Type
+	if typ == "" {
+		typ = store.ForwardLocal
+	}
+	port := func(n int) string {
+		if n == 0 {
+			return ""
+		}
+		return strconv.Itoa(n)
+	}
+	addr := r.ListenAddr
+	if addr == "" {
+		addr = "127.0.0.1"
+	}
+	return fwdRow{
+		typ: ui.NewSignal(typ), listenAddr: ui.NewSignal(addr),
+		listenPort: ui.NewSignal(port(r.ListenPort)),
+		targetAddr: ui.NewSignal(r.TargetAddr), targetPort: ui.NewSignal(port(r.TargetPort)),
+	}
+}
+
+// formJumpLabel 跳板下拉显示名。
+func (a *app) formJumpLabel(v string) string {
+	if v == "" {
+		return "不用跳板（直连）"
+	}
+	if c := a.cfg.Find(v); c != nil {
+		return c.Name
+	}
+	return "（已删除的连接）"
+}
+
 // openForm 打开新建（c 为 nil，可预选文件夹）或编辑连接的表单。
 func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.editingID = ""
@@ -1156,6 +1279,9 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.fPassword.Set("")
 	a.fKeySel.Set("")
 	a.fKeyPath.Set("")
+	a.fJumpSel.Set("")
+	a.fwdRows = nil
+	a.fwdVer.Set(a.fwdVer.Peek() + 1)
 	if c != nil {
 		a.editingID = c.ID
 		a.fName.Set(c.Name)
@@ -1176,7 +1302,30 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 		if c.Auth == store.AuthKey {
 			a.fAuth.Set(1)
 		}
+		a.fJumpSel.Set(c.JumpID)
+		for _, r := range c.Forwards {
+			a.fwdRows = append(a.fwdRows, newFwdRow(r))
+		}
+		a.fwdVer.Set(a.fwdVer.Peek() + 1)
 	}
+	// 跳板候选：排除自己、已删除、自身带跳板的；当前跳板不在候选里
+	// （后来被删/带跳板）留占位，保存时校验会拦。
+	jumpOpts := []string{""}
+	for _, cand := range a.cfg.JumpCandidates(a.editingID) {
+		jumpOpts = append(jumpOpts, cand.ID)
+	}
+	if cur := a.fJumpSel.Peek(); cur != "" {
+		found := false
+		for _, o := range jumpOpts {
+			if o == cur {
+				found = true
+			}
+		}
+		if !found {
+			jumpOpts = append(jumpOpts, cur)
+		}
+	}
+	a.formJumpOptions.Set(jumpOpts)
 	a.formOpen.Set(true)
 }
 
@@ -1205,7 +1354,7 @@ func (a *app) formKeyLabel(v string) string {
 
 func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
-		panel.Style(dlgPanel, s.Width(dlgL))
+		panel.Style(dlgPanel, s.Width(560))
 		ui.Text(func() string {
 			if a.editingID == "" {
 				return "新建连接"
@@ -1262,6 +1411,44 @@ func (a *app) formDialog() {
 					ui.Button("选择…").Style(btn).OnClick(a.pickKey)
 				})
 			})
+		})
+		field("跳板机", func() {
+			ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
+				Style(inputStyle, s.Grow(1), s.MinWidth(0))
+		})
+		ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
+			ui.Text("端口转发").Style(s.Width(64), s.FontSize(textBody), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+			ui.Button("＋ 添加转发").Style(btn).OnClick(func() {
+				a.fwdRows = append(a.fwdRows, newFwdRow(store.ForwardRule{Type: store.ForwardLocal}))
+				a.fwdVer.Set(a.fwdVer.Peek() + 1)
+			})
+			ui.Text("连接后自动启动").Style(smallText)
+		})
+		ui.Dynamic(func() {
+			a.fwdVer.Get()
+			for i := range a.fwdRows {
+				i := i
+				row := a.fwdRows[i]
+				ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
+					ui.SelectNamed(row.typ, fwdTypeOptions, fwdTypeLabel).Label("转发类型").
+						Style(inputStyle, s.Width(78), s.NoShrink(true))
+					ui.TextInput(row.listenAddr).Placeholder("监听地址").Label("监听地址").
+						Style(inputStyle, s.Width(88), s.NoShrink(true), mono)
+					ui.TextInput(row.listenPort).Placeholder("端口").Label("监听端口").
+						Style(inputStyle, s.Width(56), s.NoShrink(true), mono)
+					ui.Show(func() bool { return row.typ.Get() != store.ForwardDynamic }, func() {
+						ui.Text("→").Style(smallText)
+						ui.TextInput(row.targetAddr).Placeholder("目标地址").Label("目标地址").
+							Style(inputStyle, s.Width(86), s.NoShrink(true), mono)
+						ui.TextInput(row.targetPort).Placeholder("端口").Label("目标端口").
+							Style(inputStyle, s.Width(56), s.NoShrink(true), mono)
+					})
+					ui.Button("×").Style(btnGhost, s.Width(32), s.Padding(0)).Label("删除转发").OnClick(func() {
+						a.fwdRows = append(a.fwdRows[:i], a.fwdRows[i+1:]...)
+						a.fwdVer.Set(a.fwdVer.Peek() + 1)
+					})
+				})
+			}
 		})
 		ui.Row().Style(s.Gap(space5)).Children(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.formOpen.Set(false) })
@@ -1324,6 +1511,22 @@ func (a *app) saveForm() {
 	if old := a.cfg.Find(a.editingID); old != nil {
 		c.Deleted = old.Deleted
 	}
+	c.JumpID = a.fJumpSel.Peek()
+	for _, row := range a.fwdRows {
+		lp, err1 := strconv.Atoi(strings.TrimSpace(row.listenPort.Peek()))
+		tp, _ := strconv.Atoi(strings.TrimSpace(row.targetPort.Peek()))
+		if err1 != nil {
+			a.connError("转发端口不对", "监听端口要填数字。")
+			return
+		}
+		c.Forwards = append(c.Forwards, store.ForwardRule{
+			Type:       row.typ.Peek(),
+			ListenAddr: strings.TrimSpace(row.listenAddr.Peek()),
+			ListenPort: lp,
+			TargetAddr: strings.TrimSpace(row.targetAddr.Peek()),
+			TargetPort: tp,
+		})
+	}
 	if a.fAuth.Peek() == 1 {
 		c.Auth = store.AuthKey
 		if sel := a.fKeySel.Peek(); sel != "" {
@@ -1346,6 +1549,10 @@ func (a *app) saveForm() {
 	}
 	if err := c.Validate(); err != nil {
 		a.connError("连接参数有问题", err.Error()+"，改好再保存。")
+		return
+	}
+	if err := a.cfg.ValidateJump(c.ID, c.JumpID); err != nil {
+		a.connError("跳板机不对", err.Error()+"。")
 		return
 	}
 	password := a.fPassword.Peek()
@@ -1432,6 +1639,7 @@ func (a *app) duplicateConn(c store.Connection) {
 		return
 	}
 	dup := c
+	dup.Forwards = append([]store.ForwardRule(nil), c.Forwards...)
 	dup.ID = id
 	dup.Name = a.cfg.CopyName(c.Name)
 	dup.Deleted = false

@@ -229,9 +229,33 @@ func TestUIShots(t *testing.T) {
 		t.Errorf("900 窗口监控+目录树应钳到 %v 内，实测 %v+%v", 900-504, a.leftW.Peek(), a.treeW.Peek())
 	}
 	shot(t, "connwin", a.connWindowView, 980, 640, "新建连接", "密钥管理", "名称", "主机")
+	// 连接表单跳板+转发区：编辑带跳板与两条转发规则的连接。
+	{
+		c := a.cfg.Connections[1]
+		c.JumpID = "c1"
+		c.Forwards = []store.ForwardRule{
+			{Type: store.ForwardLocal, ListenAddr: "127.0.0.1", ListenPort: 8080, TargetAddr: "127.0.0.1", TargetPort: 80},
+			{Type: store.ForwardDynamic, ListenAddr: "127.0.0.1", ListenPort: 1080},
+		}
+		a.openForm(&c, "")
+		shot(t, "conn-form-jump", a.connWindowView, 980, 760, "跳板机", "端口转发", "添加转发", "本地", "动态")
+		a.formOpen.Set(false)
+	}
+	// 监控列转发状态：一运行中一失败。
+	{
+		a.tabs.Set([]*tab{{id: "tf", title: "server-2", host: "192.0.2.20", exited: ui.NewSignal(false),
+			forwards: []sshconn.ForwardStatus{
+				{Rule: sshconn.ForwardRule{Type: sshconn.ForwardLocal, ListenAddr: "127.0.0.1", ListenPort: 8080, TargetAddr: "127.0.0.1", TargetPort: 80}, Active: true},
+				{Rule: sshconn.ForwardRule{Type: sshconn.ForwardDynamic, ListenAddr: "127.0.0.1", ListenPort: 1080}, Err: "监听失败"},
+			}}})
+		a.activeTab.Set("tf")
+		shot(t, "monitor-forwards", a.monitorPane, 244, 820, "端口转发", "运行中", "失败")
+		a.tabs.Set(nil)
+		a.activeTab.Set("")
+	}
 	shot(t, "monitor", a.monitorPane, 220, 820, "详情", "IP 地址", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
 	// 最小宽 200：运行/负载分两行不截断，关键文案都在。
-	shot(t, "monitor-min", a.monitorPane, 200, 820, "详情", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "挂载路径", "可用/大小")
+	shot(t, "monitor-min", a.monitorPane, 200, 820, "详情", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "挂载路径", "已用/总量")
 	// 高窗口：16 个挂载点应全展开（末行 /snap/core 在场），不内滚动、不留大片空白。
 	shot(t, "main-tall", a.view, 1280, 1000, "详情", "/snap/core")
 	shot(t, "monitor-tall", a.monitorPane, 220, 1200, "详情", "/snap/core")
@@ -795,7 +819,7 @@ func TestFileBlankMenu(t *testing.T) {
 	}
 }
 
-// TestMonitorTableHeadAlign 表头与列对齐：磁盘「可用/大小」右对齐压数字列、
+// TestMonitorTableHeadAlign 表头与列对齐：磁盘「已用/总量」右对齐压数字列、
 // 「挂载路径」左对齐；进程表头三列与表体同 x。
 func TestMonitorTableHeadAlign(t *testing.T) {
 	a := fakeApp(t)
@@ -803,8 +827,8 @@ func TestMonitorTableHeadAlign(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 	path, ok1 := tt.Find("挂载路径")
-	avail, ok2 := tt.Find("可用/大小")
-	size, ok3 := tt.Find("2.4G/4.9G")
+	avail, ok2 := tt.Find("已用/总量")
+	size, ok3 := tt.Find("2.5G/4.9G")
 	if !ok1 || !ok2 || !ok3 {
 		t.Fatalf("磁盘表元素缺失 path=%v avail=%v size=%v texts=%v", ok1, ok2, ok3, tt.Texts())
 	}
@@ -812,7 +836,7 @@ func TestMonitorTableHeadAlign(t *testing.T) {
 		t.Errorf("路径应左对齐 x=%v", path.X)
 	}
 	if d := (avail.X + avail.W) - (size.X + size.W); d > 2 || d < -2 {
-		t.Errorf("可用/大小右缘应压数字列右缘 head=%+v size=%+v", avail, size)
+		t.Errorf("已用/总量右缘应压数字列右缘 head=%+v size=%+v", avail, size)
 	}
 	// 进程表头「进程」与表体进程名同 x（内存/CPU 与占用条标签同名，不查）。
 	cmd, ok3 := tt.Find("进程")

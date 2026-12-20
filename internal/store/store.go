@@ -23,20 +23,38 @@ const (
 	AuthKey      = "key"
 )
 
+// 转发类型。
+const (
+	ForwardLocal   = "local"   // 本地转发 -L
+	ForwardRemote  = "remote"  // 远程转发 -R
+	ForwardDynamic = "dynamic" // 动态 SOCKS -D
+)
+
+// ForwardRule 是一条端口转发规则，连接建立后自动启动。
+type ForwardRule struct {
+	Type       string `json:"type"`
+	ListenAddr string `json:"listenAddr,omitempty"` // 空为 127.0.0.1
+	ListenPort int    `json:"listenPort"`
+	TargetAddr string `json:"targetAddr,omitempty"` // 动态转发不用
+	TargetPort int    `json:"targetPort,omitempty"`
+}
+
 // Connection 是一条保存的连接，密码在系统钥匙串里按 ID 存。
 type Connection struct {
-	ID      string           `json:"id"`
-	Name    string           `json:"name"`
-	Group   string           `json:"group,omitempty"` // 文件夹名，空为未分组
-	Host    string           `json:"host"`
-	Port    int              `json:"port"`
-	User    string           `json:"user"`
-	Auth    string           `json:"auth"`
-	KeyPath string           `json:"keyPath,omitempty"` // 手动填的私钥路径（旧方式）
-	KeyID   string           `json:"keyId,omitempty"`   // 密钥管理里登记的私钥，优先于 KeyPath
-	Note    string           `json:"note,omitempty"`
-	Deleted bool             `json:"deleted,omitempty"` // 软删除：默认隐藏，可恢复，密码保留
-	extra   configfile.Extra // 未知字段原文，写回时带上
+	ID       string           `json:"id"`
+	Name     string           `json:"name"`
+	Group    string           `json:"group,omitempty"` // 文件夹名，空为未分组
+	Host     string           `json:"host"`
+	Port     int              `json:"port"`
+	User     string           `json:"user"`
+	Auth     string           `json:"auth"`
+	KeyPath  string           `json:"keyPath,omitempty"` // 手动填的私钥路径（旧方式）
+	KeyID    string           `json:"keyId,omitempty"`   // 密钥管理里登记的私钥，优先于 KeyPath
+	Note     string           `json:"note,omitempty"`
+	JumpID   string           `json:"jumpId,omitempty"`   // 跳板机连接 ID，空为直连
+	Forwards []ForwardRule    `json:"forwards,omitempty"` // 端口转发规则
+	Deleted  bool             `json:"deleted,omitempty"`  // 软删除：默认隐藏，可恢复，密码保留
+	extra    configfile.Extra // 未知字段原文，写回时带上
 }
 
 // KeyEntry 是密钥管理里登记的一把私钥：只登记路径，口令进系统钥匙串，
@@ -217,6 +235,75 @@ func (c Connection) Validate() error {
 	default:
 		return errors.New("认证方式不对")
 	}
+	seen := map[string]bool{}
+	for i, r := range c.Forwards {
+		if err := r.Validate(); err != nil {
+			return fmt.Errorf("第 %d 条转发规则：%w", i+1, err)
+		}
+		addr := r.ListenAddr
+		if addr == "" {
+			addr = "127.0.0.1"
+		}
+		key := fmt.Sprintf("%s:%d", addr, r.ListenPort)
+		if r.Type != ForwardRemote && seen[key] {
+			return fmt.Errorf("转发监听 %s 重复了", key)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// Validate 检查一条转发规则。
+func (r ForwardRule) Validate() error {
+	switch r.Type {
+	case ForwardLocal, ForwardRemote, ForwardDynamic:
+	default:
+		return errors.New("转发类型不对")
+	}
+	if r.ListenPort < 1 || r.ListenPort > 65535 {
+		return errors.New("监听端口要在 1-65535 之间")
+	}
+	if r.Type != ForwardDynamic {
+		if strings.TrimSpace(r.TargetAddr) == "" {
+			return errors.New("目标地址不能为空")
+		}
+		if r.TargetPort < 1 || r.TargetPort > 65535 {
+			return errors.New("目标端口要在 1-65535 之间")
+		}
+	}
+	return nil
+}
+
+// JumpCandidates 可作跳板的连接：排除自己、已删除、自身带跳板的（防环）。
+func (c *Config) JumpCandidates(selfID string) []Connection {
+	var out []Connection
+	for _, conn := range c.Connections {
+		if conn.ID == selfID || conn.Deleted || conn.JumpID != "" {
+			continue
+		}
+		out = append(out, conn)
+	}
+	return out
+}
+
+// ValidateJump 检查跳板选择是否合法，jumpID 为空表示直连。
+func (c *Config) ValidateJump(selfID, jumpID string) error {
+	if jumpID == "" {
+		return nil
+	}
+	if jumpID == selfID {
+		return errors.New("不能拿自己作跳板")
+	}
+	jump := c.Find(jumpID)
+	if jump == nil {
+		return errors.New("跳板机连接找不到了，编辑连接重新选")
+	}
+	if jump.Deleted {
+		return fmt.Errorf("跳板机「%s」已删除，先恢复或换一台", jump.Name)
+	}
+	if jump.JumpID != "" {
+		return fmt.Errorf("跳板机「%s」自己也带跳板，不能再套一层", jump.Name)
+	}
 	return nil
 }
 
@@ -251,7 +338,13 @@ func (c Connection) DialConfig(password, keyPath, keyPassphrase string) (sshconn
 	if err := c.Validate(); err != nil {
 		return sshconn.Config{}, err
 	}
-	d := sshconn.Config{Host: c.Host, Port: c.Port, User: c.User}
+	d := sshconn.Config{Name: c.Name, Host: c.Host, Port: c.Port, User: c.User}
+	for _, r := range c.Forwards {
+		d.Forwards = append(d.Forwards, sshconn.ForwardRule{
+			Type: r.Type, ListenAddr: r.ListenAddr, ListenPort: r.ListenPort,
+			TargetAddr: r.TargetAddr, TargetPort: r.TargetPort,
+		})
+	}
 	switch c.Auth {
 	case AuthPassword:
 		if password == "" {

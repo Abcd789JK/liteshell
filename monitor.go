@@ -177,6 +177,27 @@ func (a *app) monitorBody() {
 	a.usageBar("交换", cBarSwap, func(v *monView) (float64, bool, string) {
 		return v.swapPct, v.hasData, v.swapText
 	})
+	// 端口转发状态：有规则才占位，失败红字一行一条。
+	ui.Dynamic(func() {
+		tab := a.active()
+		if tab == nil || len(tab.forwards) == 0 {
+			return
+		}
+		a.monDivider()
+		ui.Text("端口转发").Style(smallText, s.MaxLines(1))
+		for _, st := range tab.forwards {
+			st := st
+			text, color := st.Rule.Short(), cMuted
+			if st.Active {
+				text += " · 运行中"
+			} else {
+				text += " · 失败"
+				color = cRed
+			}
+			ui.Text(text).Style(s.FontSize(textCaption), s.TextColor(color),
+				s.MaxLines(1), s.Ellipsis("…")).Tooltip(st.Err)
+		}
+	})
 	a.monDivider()
 	// 进程表
 	// 表头与数据列同宽：内存、CPU 固定宽，命令吃剩余，表头压在数据正上方。
@@ -285,7 +306,7 @@ func (a *app) monitorBody() {
 	// 磁盘表：全部挂载都列，撑满监控列剩余高度；装不下才表内滚动。
 	// 最小高留表头+6 行，矮窗口靠外层滚动看全，不挤没上面内容。
 	ui.Column().Style(s.Grow(1), s.MinHeight(26+6*diskRowH), s.Gap(space2)).Children(func() {
-		a.tableHead([]tableCol{{label: "挂载路径"}, {label: "可用/大小", width: 114, alignEnd: true}}, scrollGutter)
+		a.tableHead([]tableCol{{label: "挂载路径"}, {label: "已用/总量", width: 114, alignEnd: true}}, scrollGutter)
 		ui.Dynamic(func() {
 			disks := a.mon().disks
 			if len(disks) == 0 {
@@ -312,7 +333,7 @@ func (a *app) monitorBody() {
 							ui.Row().Style(s.Height(25), s.Gap(space2), s.Align(s.Center)).Children(func() {
 								ui.Text(d.Mount).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
 									s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(d.Mount)
-								ui.Text(monitor.DiskSize(float64(d.AvailKB)*1024)+"/"+
+								ui.Text(monitor.DiskSize(float64(d.UsedKB)*1024)+"/"+
 									monitor.DiskSize(float64(d.TotalKB)*1024)+warn).
 									Style(mono, s.FontSize(textCaption), s.TextColor(color), s.Width(114), s.MaxLines(1),
 										s.TextAlign(s.End))
@@ -598,56 +619,56 @@ func (a *app) chartBox(height float32, draw func(p *ui.Painter, r ui.Rect),
 	var box ui.Element
 	ui.Box().Style(s.Width(s.Fill), s.Padding(6, 6, 4, 6), s.Background(cWindow),
 		s.Radius(radiusControl), s.BorderWidth(1), s.BorderColor(cDivider)).Children(func() {
-	ui.Box().Ref(&box).Style(s.Width(s.Fill), s.Height(height)).Draw(draw).
-		OnPointerMove(func(x, y float32) {
-			n := count()
-			if n == 0 {
-				return
-			}
-			i := nearestChartIdx(x, box.Bounds().W, n)
-			if hover.Peek() != i {
-				hover.Set(i)
-				box.Repaint()
-			}
-		}).
-		OnHover(func(in bool) {
-			if !in && hover.Peek() != -1 {
-				hover.Set(-1)
-				box.Repaint()
-			}
-		}).
-		Children(func() {
-			ui.Dynamic(func() {
-				i, n := hover.Get(), count()
-				lines := tip(i)
-				if i < 0 || n == 0 || len(lines) == 0 {
+		ui.Box().Ref(&box).Style(s.Width(s.Fill), s.Height(height)).Draw(draw).
+			OnPointerMove(func(x, y float32) {
+				n := count()
+				if n == 0 {
 					return
 				}
-				frac := float32(0)
-				if n > 1 {
-					frac = float32(i) / float32(n-1) * 100
+				i := nearestChartIdx(x, box.Bounds().W, n)
+				if hover.Peek() != i {
+					hover.Set(i)
+					box.Repaint()
 				}
-				style := s.Of(s.Position(s.Absolute), s.Top(float32(-(len(lines)*17 + 20))), s.Width(124),
-					s.Padding(space3, space4), s.Gap(1), s.Background(cPanel),
-					s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusSmall),
-					s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.16)}))
-				if frac > 55 {
-					style = s.Of(style, s.Right(s.Percent(100-frac)))
-				} else {
-					style = s.Of(style, s.Left(s.Percent(frac)))
+			}).
+			OnHover(func(in bool) {
+				if !in && hover.Peek() != -1 {
+					hover.Set(-1)
+					box.Repaint()
 				}
-				ui.Column().Style(style).Children(func() {
-					for _, ln := range lines {
-						ln := ln
-						ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
-							chartDot(ln.color)
-							ui.Text(ln.text).Style(mono, s.FontSize(textCaption),
-								s.TextColor(cText), s.MaxLines(1), s.NoShrink(true))
-						})
+			}).
+			Children(func() {
+				ui.Dynamic(func() {
+					i, n := hover.Get(), count()
+					lines := tip(i)
+					if i < 0 || n == 0 || len(lines) == 0 {
+						return
 					}
+					frac := float32(0)
+					if n > 1 {
+						frac = float32(i) / float32(n-1) * 100
+					}
+					style := s.Of(s.Position(s.Absolute), s.Top(float32(-(len(lines)*17 + 20))), s.Width(124),
+						s.Padding(space3, space4), s.Gap(1), s.Background(cPanel),
+						s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusSmall),
+						s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.16)}))
+					if frac > 55 {
+						style = s.Of(style, s.Right(s.Percent(100-frac)))
+					} else {
+						style = s.Of(style, s.Left(s.Percent(frac)))
+					}
+					ui.Column().Style(style).Children(func() {
+						for _, ln := range lines {
+							ln := ln
+							ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
+								chartDot(ln.color)
+								ui.Text(ln.text).Style(mono, s.FontSize(textCaption),
+									s.TextColor(cText), s.MaxLines(1), s.NoShrink(true))
+							})
+						}
+					})
 				})
 			})
-		})
 	})
 	a.monDraws = append(a.monDraws, &box)
 }

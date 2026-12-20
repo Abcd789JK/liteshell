@@ -19,6 +19,7 @@ import (
 
 // Config 是一次 SSH 连接的参数。
 type Config struct {
+	Name string // 连接名，错误信息里区分跳板/目标用
 	Host string
 	Port int
 	User string
@@ -33,6 +34,10 @@ type Config struct {
 	Keepalive time.Duration
 	// VerifyHostKey 核对主机密钥指纹，返回错误就断开；nil 时只记录不校验。
 	VerifyHostKey func(hostport, fingerprint string) error
+	// Jump 跳板机参数，设了就先连跳板再经它拨目标；跳板自身不能再带跳板。
+	Jump *Config
+	// Forwards 端口转发规则，连接建立后自动启动，失败只记状态不拖垮连接。
+	Forwards []ForwardRule
 }
 
 // timeout 实际用的拨号/握手超时。
@@ -45,10 +50,13 @@ func (c Config) timeout() time.Duration {
 
 // Session 是一个带 PTY 的 SSH shell 会话，可直接当终端的 Conn 用。
 type Session struct {
-	client *ssh.Client
-	sess   *ssh.Session
-	stdin  io.WriteCloser
-	stdout io.Reader
+	client     *ssh.Client
+	jumpClient *ssh.Client
+	fwdClosers []io.Closer
+	fwdStatus  []ForwardStatus
+	sess       *ssh.Session
+	stdin      io.WriteCloser
+	stdout     io.Reader
 	// done 关闭时停保活 goroutine；没开保活为 nil。
 	done      chan struct{}
 	closeOnce sync.Once
@@ -77,8 +85,14 @@ func (s *Session) Close() error {
 		if s.sess != nil {
 			_ = s.sess.Close()
 		}
+		for _, c := range s.fwdClosers {
+			c.Close()
+		}
 		if s.client != nil {
 			s.closeErr = s.client.Close()
+		}
+		if s.jumpClient != nil {
+			s.jumpClient.Close()
 		}
 	})
 	return s.closeErr
@@ -147,73 +161,45 @@ func (s *Session) RunTimeout(cmd string, timeout time.Duration) (string, error) 
 	}
 }
 
-// Dial 按 cfg 建 SSH 连接并开 PTY shell。
+// Dial 按 cfg 建 SSH 连接并开 PTY shell；带跳板时先连跳板再经它拨目标，
+// 终端、SFTP、监控、转发全走目标连接这一条链路。
 func Dial(cfg Config) (*Session, error) {
-	var auth []ssh.AuthMethod
-	if cfg.Key != "" {
-		keyBytes, err := os.ReadFile(cfg.Key)
-		if err != nil {
-			return nil, fmt.Errorf("读私钥: %w", err)
-		}
-		var signer ssh.Signer
-		if cfg.KeyPassphrase != "" {
-			signer, err = ssh.ParsePrivateKeyWithPassphrase(keyBytes, []byte(cfg.KeyPassphrase))
-			if err != nil {
-				return nil, fmt.Errorf("解析私钥（口令可能不对，去密钥管理里改）: %w", err)
-			}
-		} else {
-			signer, err = ssh.ParsePrivateKey(keyBytes)
-			if err != nil {
-				return nil, fmt.Errorf("解析私钥（若私钥有口令，去密钥管理登记并填口令）: %w", err)
-			}
-		}
-		auth = append(auth, ssh.PublicKeys(signer))
-	}
-	if cfg.Password != "" {
-		auth = append(auth, ssh.Password(cfg.Password))
-		// 部分服务器只开 keyboard-interactive，同样用密码应答。
-		auth = append(auth, ssh.KeyboardInteractive(
-			func(_, _ string, questions []string, _ []bool) ([]string, error) {
-				answers := make([]string, len(questions))
-				for i := range answers {
-					answers[i] = cfg.Password
-				}
-				return answers, nil
-			}))
-	}
 	s := &Session{}
-	clientCfg := &ssh.ClientConfig{
-		User:    cfg.User,
-		Auth:    auth,
-		Timeout: cfg.timeout(),
-		HostKeyCallback: func(hostport string, _ net.Addr, key ssh.PublicKey) error {
-			s.HostKeyFingerprint = ssh.FingerprintSHA256(key)
-			if cfg.VerifyHostKey != nil {
-				return cfg.VerifyHostKey(hostport, s.HostKeyFingerprint)
+	var via *ssh.Client
+	if cfg.Jump != nil {
+		if cfg.Jump.Jump != nil {
+			return nil, fmt.Errorf("跳板机不能再带跳板")
+		}
+		jumpCfg := *cfg.Jump
+		if jumpCfg.Timeout <= 0 {
+			jumpCfg.Timeout = cfg.Timeout
+		}
+		jc, _, err := dialClient(jumpCfg, nil)
+		if err != nil {
+			name := jumpCfg.Name
+			if name == "" {
+				name = jumpCfg.Host
 			}
-			return nil
-		},
+			return nil, fmt.Errorf("跳板机「%s」连接失败: %w", name, err)
+		}
+		via = jc
+		s.jumpClient = jc
 	}
-	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
-	var conn net.Conn
-	var err error
-	if cfg.Proxy != "" {
-		conn, err = dialViaProxy(cfg.Proxy, addr, cfg.timeout())
-	} else {
-		conn, err = net.DialTimeout("tcp", addr, cfg.timeout())
-	}
+	client, fp, err := dialClient(cfg, via)
 	if err != nil {
-		return nil, fmt.Errorf("拨号: %w", err)
+		if s.jumpClient != nil {
+			s.jumpClient.Close()
+			if cfg.Jump != nil {
+				return nil, fmt.Errorf("经跳板机连接目标失败: %w", err)
+			}
+		}
+		return nil, err
 	}
-	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, clientCfg)
-	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("SSH 握手: %w", err)
-	}
-	s.client = ssh.NewClient(sshConn, chans, reqs)
+	s.client = client
+	s.HostKeyFingerprint = fp
 	s.sess, err = s.client.NewSession()
 	if err != nil {
-		s.client.Close()
+		s.Close()
 		return nil, err
 	}
 	s.stdin, err = s.sess.StdinPipe()
@@ -236,8 +222,78 @@ func Dial(cfg Config) (*Session, error) {
 		s.Close()
 		return nil, fmt.Errorf("开 shell: %w", err)
 	}
+	s.startForwards(cfg.Forwards)
 	s.startKeepalive(cfg.Keepalive)
 	return s, nil
+}
+
+// dialClient 建一条 SSH 客户端连接；via 非空时经跳板 direct-tcpip 拨号。
+// 返回客户端与主机密钥指纹，主机密钥确认按 cfg.VerifyHostKey 各自生效。
+func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
+	var auth []ssh.AuthMethod
+	if cfg.Key != "" {
+		keyBytes, err := os.ReadFile(cfg.Key)
+		if err != nil {
+			return nil, "", fmt.Errorf("读私钥: %w", err)
+		}
+		var signer ssh.Signer
+		if cfg.KeyPassphrase != "" {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase(keyBytes, []byte(cfg.KeyPassphrase))
+			if err != nil {
+				return nil, "", fmt.Errorf("解析私钥（口令可能不对，去密钥管理里改）: %w", err)
+			}
+		} else {
+			signer, err = ssh.ParsePrivateKey(keyBytes)
+			if err != nil {
+				return nil, "", fmt.Errorf("解析私钥（若私钥有口令，去密钥管理登记并填口令）: %w", err)
+			}
+		}
+		auth = append(auth, ssh.PublicKeys(signer))
+	}
+	if cfg.Password != "" {
+		auth = append(auth, ssh.Password(cfg.Password))
+		auth = append(auth, ssh.KeyboardInteractive(
+			func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range answers {
+					answers[i] = cfg.Password
+				}
+				return answers, nil
+			}))
+	}
+	fingerprint := ""
+	clientCfg := &ssh.ClientConfig{
+		User:    cfg.User,
+		Auth:    auth,
+		Timeout: cfg.timeout(),
+		HostKeyCallback: func(hostport string, _ net.Addr, key ssh.PublicKey) error {
+			fingerprint = ssh.FingerprintSHA256(key)
+			if cfg.VerifyHostKey != nil {
+				return cfg.VerifyHostKey(hostport, fingerprint)
+			}
+			return nil
+		},
+	}
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	var conn net.Conn
+	var err error
+	switch {
+	case via != nil:
+		conn, err = via.Dial("tcp", addr)
+	case cfg.Proxy != "":
+		conn, err = dialViaProxy(cfg.Proxy, addr, cfg.timeout())
+	default:
+		conn, err = net.DialTimeout("tcp", addr, cfg.timeout())
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("拨号: %w", err)
+	}
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, clientCfg)
+	if err != nil {
+		conn.Close()
+		return nil, "", fmt.Errorf("SSH 握手: %w", err)
+	}
+	return ssh.NewClient(sshConn, chans, reqs), fingerprint, nil
 }
 
 // dialViaProxy 经 HTTP CONNECT 代理拨到 addr，代理凭据不进日志。

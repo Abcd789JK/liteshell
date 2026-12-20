@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -24,7 +25,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Connections) != 1 || got.Connections[0] != sample() {
+	if len(got.Connections) != 1 || !reflect.DeepEqual(got.Connections[0], sample()) {
 		t.Fatalf("got %+v", got.Connections)
 	}
 }

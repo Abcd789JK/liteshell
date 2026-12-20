@@ -1,0 +1,208 @@
+package sshconn
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+)
+
+// 转发类型，与 store 的常量同值。
+const (
+	ForwardLocal   = "local"
+	ForwardRemote  = "remote"
+	ForwardDynamic = "dynamic"
+)
+
+// ForwardRule 是一条端口转发规则。
+type ForwardRule struct {
+	Type       string
+	ListenAddr string // 空为 127.0.0.1
+	ListenPort int
+	TargetAddr string // 动态转发不用
+	TargetPort int
+}
+
+// Describe 规则的人话描述，状态区与错误提示用。
+func (r ForwardRule) Describe() string {
+	addr := r.ListenAddr
+	if addr == "" {
+		addr = "127.0.0.1"
+	}
+	switch r.Type {
+	case ForwardLocal:
+		return fmt.Sprintf("本地 %s:%d → %s:%d", addr, r.ListenPort, r.TargetAddr, r.TargetPort)
+	case ForwardRemote:
+		return fmt.Sprintf("远程 %s:%d → %s:%d", addr, r.ListenPort, r.TargetAddr, r.TargetPort)
+	case ForwardDynamic:
+		return fmt.Sprintf("动态 SOCKS %s:%d", addr, r.ListenPort)
+	}
+	return r.Type
+}
+
+// Short 是状态区的紧凑描述：本地 8080→127.0.0.1:80。
+func (r ForwardRule) Short() string {
+	switch r.Type {
+	case ForwardLocal:
+		return fmt.Sprintf("本地 %d→%s:%d", r.ListenPort, r.TargetAddr, r.TargetPort)
+	case ForwardRemote:
+		return fmt.Sprintf("远程 %d→%s:%d", r.ListenPort, r.TargetAddr, r.TargetPort)
+	case ForwardDynamic:
+		return fmt.Sprintf("动态 SOCKS %d", r.ListenPort)
+	}
+	return r.Type
+}
+
+// ForwardStatus 是一条转发的启动结果。
+type ForwardStatus struct {
+	Rule   ForwardRule
+	Active bool
+	Err    string
+}
+
+// ForwardStatus 返回各转发规则的启动状态。
+func (s *Session) ForwardStatus() []ForwardStatus {
+	return append([]ForwardStatus(nil), s.fwdStatus...)
+}
+
+// startForwards 逐条启动转发，失败只记状态，不拖垮 SSH 连接。
+func (s *Session) startForwards(rules []ForwardRule) {
+	for _, r := range rules {
+		st := ForwardStatus{Rule: r}
+		ln, err := s.listenForward(r)
+		if err != nil {
+			st.Err = err.Error()
+		} else {
+			st.Active = true
+			s.fwdClosers = append(s.fwdClosers, ln)
+			go s.acceptForward(ln, r)
+		}
+		s.fwdStatus = append(s.fwdStatus, st)
+	}
+}
+
+func (s *Session) listenForward(r ForwardRule) (net.Listener, error) {
+	addr := r.ListenAddr
+	if addr == "" {
+		addr = "127.0.0.1"
+	}
+	listen := net.JoinHostPort(addr, strconv.Itoa(r.ListenPort))
+	if r.Type == ForwardRemote {
+		ln, err := s.client.Listen("tcp", listen)
+		if err != nil {
+			return nil, fmt.Errorf("远程监听 %s 失败（服务器可能没开 AllowTcpForwarding）: %w", listen, err)
+		}
+		return ln, nil
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return nil, fmt.Errorf("监听 %s 失败（端口可能被占）: %w", listen, err)
+	}
+	return ln, nil
+}
+
+func (s *Session) acceptForward(ln net.Listener, r ForwardRule) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go s.handleForward(c, r)
+	}
+}
+
+func (s *Session) handleForward(c net.Conn, r ForwardRule) {
+	defer c.Close()
+	var target net.Conn
+	var err error
+	switch r.Type {
+	case ForwardLocal:
+		target, err = s.client.Dial("tcp", net.JoinHostPort(r.TargetAddr, strconv.Itoa(r.TargetPort)))
+	case ForwardRemote:
+		target, err = net.Dial("tcp", net.JoinHostPort(r.TargetAddr, strconv.Itoa(r.TargetPort)))
+	case ForwardDynamic:
+		target, err = s.socksConnect(c)
+	}
+	if err != nil || target == nil {
+		return
+	}
+	defer target.Close()
+	proxyConns(c, target)
+}
+
+func proxyConns(a, b net.Conn) {
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(a, b); done <- struct{}{} }()
+	go func() { io.Copy(b, a); done <- struct{}{} }()
+	<-done
+}
+
+// socksConnect 处理 SOCKS5 无认证 CONNECT，成功回成功应答并返回目标连接。
+func (s *Session) socksConnect(c net.Conn) (net.Conn, error) {
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(c, head); err != nil {
+		return nil, err
+	}
+	if head[0] != 5 {
+		return nil, fmt.Errorf("不是 SOCKS5")
+	}
+	methods := make([]byte, int(head[1]))
+	if _, err := io.ReadFull(c, methods); err != nil {
+		return nil, err
+	}
+	if _, err := c.Write([]byte{5, 0}); err != nil {
+		return nil, err
+	}
+	req := make([]byte, 4)
+	if _, err := io.ReadFull(c, req); err != nil {
+		return nil, err
+	}
+	if req[0] != 5 || req[1] != 1 { // 只支持 CONNECT
+		c.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
+		return nil, fmt.Errorf("SOCKS 只支持 CONNECT")
+	}
+	var host string
+	switch req[3] {
+	case 1:
+		ip := make([]byte, 4)
+		if _, err := io.ReadFull(c, ip); err != nil {
+			return nil, err
+		}
+		host = net.IP(ip).String()
+	case 3:
+		lb := make([]byte, 1)
+		if _, err := io.ReadFull(c, lb); err != nil {
+			return nil, err
+		}
+		name := make([]byte, int(lb[0]))
+		if _, err := io.ReadFull(c, name); err != nil {
+			return nil, err
+		}
+		host = string(name)
+	case 4:
+		ip := make([]byte, 16)
+		if _, err := io.ReadFull(c, ip); err != nil {
+			return nil, err
+		}
+		host = net.IP(ip).String()
+	default:
+		c.Write([]byte{5, 8, 0, 1, 0, 0, 0, 0, 0, 0})
+		return nil, fmt.Errorf("SOCKS 地址类型不支持")
+	}
+	portBuf := make([]byte, 2)
+	if _, err := io.ReadFull(c, portBuf); err != nil {
+		return nil, err
+	}
+	port := binary.BigEndian.Uint16(portBuf)
+	target, err := s.client.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	if err != nil {
+		c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+		return nil, err
+	}
+	if _, err := c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		target.Close()
+		return nil, err
+	}
+	return target, nil
+}
