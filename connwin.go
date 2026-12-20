@@ -580,6 +580,9 @@ func (a *app) connPicker() {
 				})
 				// 清空常驻标题行：直接清、不弹窗不撤销，只是最近记录，连接本身不动。
 				ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
+				// 设置齿轮在清空后面：没连接命令栏藏了，设置入口留标题行；
+				// 标题行空状态也常驻，空列表同样能进设置。
+				a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
 			})
 			ui.Dynamic(func() {
 				// 一条连接都没有：中间放大按钮引导首次新建；有连接只列列表。

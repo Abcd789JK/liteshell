@@ -222,7 +222,7 @@ func TestUIShots(t *testing.T) {
 	a.leftW.Set(d.LeftW)
 	a.sftpH.Set(d.BottomH)
 	a.treeW.Set(d.TreeW)
-	shot(t, "main", a.view, 1280, 820, "详情", "快速连接")
+	shot(t, "main", a.view, 1280, 820, "详情", "快速连接", "设置")
 	// 未连接整窗：底栏页签条与内容区全部不存在，快速连接占满。
 	{
 		tt := ui.NewTester(a.view, 1280, 820)
@@ -497,7 +497,7 @@ func TestUIShots(t *testing.T) {
 	empty := fakeApp(t)
 	empty.conns.Set(nil)
 	empty.recent.Set(nil)
-	shot(t, "main-empty", empty.view, 1440, 900, "还没有连接", "＋ 新建连接", "连接管理")
+	shot(t, "main-empty", empty.view, 1440, 900, "还没有连接", "＋ 新建连接", "连接管理", "设置")
 	// 有终端标签：连接管理缩成图标按钮，文字按钮不在场。
 	withTab := fakeApp(t)
 	term, err := terminal.New(withTab.termOptions())
