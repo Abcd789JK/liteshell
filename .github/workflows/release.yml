@@ -836,13 +836,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: 下载发布说明
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: notes
 
       - name: 下载三平台资产
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: release-assets
