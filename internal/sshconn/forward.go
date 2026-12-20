@@ -22,6 +22,7 @@ type ForwardRule struct {
 	ListenPort int
 	TargetAddr string // 动态转发不用
 	TargetPort int
+	Disabled   bool // 禁用不启动，状态记未启用不报错
 }
 
 // Describe 规则的人话描述，状态区与错误提示用。
@@ -72,6 +73,12 @@ func (s *Session) ForwardStatus() []ForwardStatus {
 func (s *Session) startForwards(rules []ForwardRule) {
 	for _, r := range rules {
 		st := ForwardStatus{Rule: r}
+		if r.Disabled {
+			s.fwdMu.Lock()
+			s.fwdStatus = append(s.fwdStatus, st)
+			s.fwdMu.Unlock()
+			continue
+		}
 		ln, err := s.listenForward(r)
 		if err != nil {
 			st.Err = err.Error()

@@ -212,8 +212,19 @@ type app struct {
 	fProxyPort        *ui.Signal[string]
 	fProxyUser        *ui.Signal[string]
 	fProxyPassword    *ui.Signal[string]
-	fwdRows           []fwdRow // 转发规则编辑行
-	fwdVer            *ui.Signal[int]
+	fwdRules          []store.ForwardRule // 表单里的隧道规则，保存时随连接落盘
+	fwdVer            *ui.Signal[int]     // 规则变了重画表格/导航条数
+	fwdSel            *ui.Signal[int]     // 表格选中行，-1 无
+	fwdEditOpen       *ui.Signal[bool]    // 添加/编辑隧道弹窗
+	fwdEditIdx        int                 // 编辑的行，-1 为添加
+	fwdEditErr        *ui.Signal[string]  // 弹窗内校验红字
+	eFwdType          *ui.Signal[string]
+	eFwdListenAddr    *ui.Signal[string]
+	eFwdListenPort    *ui.Signal[string]
+	eFwdTargetAddr    *ui.Signal[string]
+	eFwdTargetPort    *ui.Signal[string]
+	eFwdEnabled       *ui.Signal[bool]
+	fwdEditEls        map[string]ui.Element // 弹窗字段，校验失败聚焦
 	formErr           *ui.Signal[string]    // 表单校验错误，内联红字显示
 	formEls           map[string]ui.Element // 表单字段元素，校验失败聚焦出错字段
 	pwPromptOpen      *ui.Signal[bool]      // 连接时手输密码弹窗（没存密码/凭据库不可用）
@@ -415,7 +426,12 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		fJumpSel: ui.NewSignal(""), formJumpOptions: ui.NewSignalFunc[[]string](nil, nil),
 		fProxyType: ui.NewSignal(0), fProxyHost: ui.NewSignal(""), fProxyPort: ui.NewSignal(""),
 		fProxyUser: ui.NewSignal(""), fProxyPassword: ui.NewSignal(""),
-		fwdVer:        ui.NewSignal(0),
+		fwdVer: ui.NewSignal(0), fwdSel: ui.NewSignal(-1),
+		fwdEditOpen: ui.NewSignal(false), fwdEditIdx: -1, fwdEditErr: ui.NewSignal(""),
+		eFwdType: ui.NewSignal(store.ForwardLocal), eFwdListenAddr: ui.NewSignal("127.0.0.1"),
+		eFwdListenPort: ui.NewSignal(""), eFwdTargetAddr: ui.NewSignal(""),
+		eFwdTargetPort: ui.NewSignal(""), eFwdEnabled: ui.NewSignal(true),
+		fwdEditEls:    map[string]ui.Element{},
 		formErr:       ui.NewSignal(""),
 		formEls:       map[string]ui.Element{},
 		pwPromptOpen:  ui.NewSignal(false),
@@ -1426,7 +1442,7 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 	}
 	// 转发启动失败不拖垮连接，弹窗提醒一次，状态在监控列常驻可见。
 	for _, st := range sess.ForwardStatus() {
-		if !st.Active {
+		if !st.Active && !st.Rule.Disabled {
 			errorDialogRaw("端口转发没起来", st.Rule.Describe()+" 没启动，SSH 连接不受影响。", st.Err)
 		}
 	}
@@ -1493,18 +1509,6 @@ func (a *app) nextTabID() string {
 // formGroupNew 是表单文件夹下拉里「新建文件夹」的哨兵值。
 const formGroupNew = "\x00new"
 
-// fwdRow 是表单里一条转发规则的编辑状态。
-type fwdRow struct {
-	typ        *ui.Signal[string] // local/remote/dynamic
-	listenAddr *ui.Signal[string]
-	listenPort *ui.Signal[string]
-	targetAddr *ui.Signal[string]
-	targetPort *ui.Signal[string]
-
-	listenPortEl ui.Element // 校验失败聚焦用
-	targetPortEl ui.Element
-}
-
 var fwdTypeOptions = func() *ui.Signal[[]string] {
 	s := ui.NewSignalFunc[[]string](nil, nil)
 	s.Set([]string{store.ForwardLocal, store.ForwardRemote, store.ForwardDynamic})
@@ -1521,26 +1525,55 @@ func fwdTypeLabel(v string) string {
 	return "本地"
 }
 
-func newFwdRow(r store.ForwardRule) fwdRow {
-	typ := r.Type
-	if typ == "" {
-		typ = store.ForwardLocal
+// parseFwdEdit 解析隧道弹窗输入，返回规则、出错字段名和错误。
+func parseFwdEdit(typ, listenAddr, listenPort, targetAddr, targetPort string, enabled bool) (store.ForwardRule, string, error) {
+	r := store.ForwardRule{Type: typ, ListenAddr: strings.TrimSpace(listenAddr),
+		TargetAddr: strings.TrimSpace(targetAddr), Disabled: !enabled}
+	if r.ListenAddr == "" {
+		r.ListenAddr = "127.0.0.1"
 	}
-	port := func(n int) string {
-		if n == 0 {
-			return ""
+	lp, err := strconv.Atoi(strings.TrimSpace(listenPort))
+	if err != nil {
+		return r, "监听端口", errors.New("监听端口要填数字。")
+	}
+	r.ListenPort = lp
+	if typ != store.ForwardDynamic {
+		tp, err := strconv.Atoi(strings.TrimSpace(targetPort))
+		if err != nil {
+			return r, "目标端口", errors.New("目标端口要填数字。")
 		}
-		return strconv.Itoa(n)
+		r.TargetPort = tp
 	}
+	if err := r.Validate(); err != nil {
+		field := "监听端口"
+		switch {
+		case strings.Contains(err.Error(), "目标地址"):
+			field = "目标地址"
+		case strings.Contains(err.Error(), "目标端口"):
+			field = "目标端口"
+		case strings.Contains(err.Error(), "类型"):
+			field = "类型"
+		}
+		return r, field, errors.New(err.Error() + "。")
+	}
+	return r, "", nil
+}
+
+// fwdListenText 表格监听列：地址:端口，空地址按 127.0.0.1。
+func fwdListenText(r store.ForwardRule) string {
 	addr := r.ListenAddr
 	if addr == "" {
 		addr = "127.0.0.1"
 	}
-	return fwdRow{
-		typ: ui.NewSignal(typ), listenAddr: ui.NewSignal(addr),
-		listenPort: ui.NewSignal(port(r.ListenPort)),
-		targetAddr: ui.NewSignal(r.TargetAddr), targetPort: ui.NewSignal(port(r.TargetPort)),
+	return addr + ":" + strconv.Itoa(r.ListenPort)
+}
+
+// fwdTargetText 表格转发到列，动态是 SOCKS 代理。
+func fwdTargetText(r store.ForwardRule) string {
+	if r.Type == store.ForwardDynamic {
+		return "SOCKS 代理"
 	}
+	return r.TargetAddr + ":" + strconv.Itoa(r.TargetPort)
 }
 
 // formJumpLabel 跳板下拉显示名。
@@ -1577,7 +1610,9 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.fProxyPort.Set("")
 	a.fProxyUser.Set("")
 	a.fProxyPassword.Set("")
-	a.fwdRows = nil
+	a.fwdRules = nil
+	a.fwdSel.Set(-1)
+	a.fwdEditOpen.Set(false)
 	a.fwdVer.Set(a.fwdVer.Peek() + 1)
 	if c != nil {
 		a.editingID = c.ID
@@ -1617,9 +1652,7 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 			a.fProxyPort.Set(strconv.Itoa(c.ProxyPort))
 		}
 		a.fProxyUser.Set(c.ProxyUser)
-		for _, r := range c.Forwards {
-			a.fwdRows = append(a.fwdRows, newFwdRow(r))
-		}
+		a.fwdRules = append(a.fwdRules, c.Forwards...)
 		a.fwdVer.Set(a.fwdVer.Peek() + 1)
 	}
 	// 跳板候选：排除自己、已删除、自身带跳板的；当前跳板不在候选里
@@ -1730,7 +1763,7 @@ func (a *app) formDialog() {
 						colInput("名称", "名称", a.fName, "可选，比如 HK")
 						fieldCol("文件夹", s.Grow(1), func() {
 							a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
-								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+								Style(inputStyle, s.Width(180), s.MinWidth(0))
 						})
 					})
 					ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
@@ -1744,7 +1777,7 @@ func (a *app) formDialog() {
 						// 端口占右半列，左边缘和上面文件夹对齐。
 						fieldCol("端口", s.Grow(1), func() {
 							a.formEls["端口"] = ui.TextInput(a.fPort).Placeholder("22").Label("端口").
-								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
+								Style(inputStyle, s.Width(180), s.MinWidth(0), mono)
 						})
 					})
 					fieldCol("备注", s.Width(s.Fill), func() {
@@ -1785,8 +1818,9 @@ func (a *app) formDialog() {
 							fieldCol("私钥", s.Grow(1), func() {
 								ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 									a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
-										Style(inputStyle, s.Grow(1), s.MinWidth(0))
-									ui.Button("密钥管理").Style(btn).OnClick(a.openKeyWindow)
+										Style(inputStyle, s.Width(124), s.MinWidth(0), s.NoShrink(true))
+									ui.Box().Style(s.Grow(1), s.MinWidth(0))
+									ui.Button("密钥管理").Style(btn, s.Width(96), s.Padding(0), s.NoShrink(true)).OnClick(a.openKeyWindow)
 								})
 							})
 						})
@@ -1795,7 +1829,7 @@ func (a *app) formDialog() {
 								ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 									a.formEls["路径"] = ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
 										Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
-									ui.Button("选择…").Style(btn).OnClick(a.pickKey)
+									ui.Button("选择…").Style(btn, s.Width(96), s.Padding(0), s.NoShrink(true)).OnClick(a.pickKey)
 								})
 							})
 						})
@@ -1847,59 +1881,76 @@ func (a *app) formDialog() {
 
 		pageTunnel := func() {
 			ui.Column().Style(s.Gap(space4)).Children(func() {
-				ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
-					ui.Text("隧道").Style(s.FontSize(textEmphasis), s.TextColor(cText))
-					ui.Spacer()
-					ui.Button("＋ 添加转发").Style(btn).OnClick(func() {
-						a.fwdRows = append(a.fwdRows, newFwdRow(store.ForwardRule{Type: store.ForwardLocal}))
-						a.fwdVer.Set(a.fwdVer.Peek() + 1)
+				ui.Text("隧道").Style(s.FontSize(textTitle), s.TextColor(cText))
+				ui.Text("经过这个主机的连接转发的端口。已启用的隧道在会话连接时启动，断开时停止。").Style(smallText)
+				// 表格：边框圆角，空白点击取消选中，行点击选中、双击编辑。
+				ui.Column().Style(s.Background(cPanel), s.BorderWidth(1), s.BorderColor(cBorder),
+					s.Radius(radiusControl), s.MinHeight(220)).OnClick(func() { a.fwdSel.Set(-1) }).Children(func() {
+					ui.Row().Style(s.Height(32), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
+						s.Background(cTableHead), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
+						s.Radius(radiusControl, radiusControl, 0, 0)).Children(func() {
+						head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+						ui.Text("类型").Style(head, s.Width(64))
+						ui.Text("监听").Style(head, s.Grow(1), s.MinWidth(0))
+						ui.Text("转发到").Style(head, s.Grow(1), s.MinWidth(0))
+						ui.Text("启用").Style(head, s.Width(40), s.TextAlign(s.Center))
+					})
+					ui.Dynamic(func() {
+						a.fwdVer.Get()
+						if len(a.fwdRules) == 0 {
+							ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center),
+								s.Padding(space6)).Children(func() {
+								ui.Text("还没有隧道。添加一个来转发端口。").Style(smallText)
+							})
+							return
+						}
+						for i, r := range a.fwdRules {
+							i, r := i, r
+							ui.Row().Style(s.Dynamic(func() s.Attr {
+								base := s.Of(s.Direction(s.Horizontal), s.Height(36), s.Padding(0, space5),
+									s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
+									s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
+									s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
+								if a.fwdSel.Get() == i {
+									return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
+								}
+								return base
+							})).Focusable().Role(ui.RoleButton).Label(fwdTypeLabel(r.Type) + "隧道 " + fwdListenText(r)).
+								Checked(a.fwdSel.Get() == i).
+								OnClick(func() { a.clickFwdRow(i) }).
+								Children(func() {
+									cell := s.Of(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1))
+									ui.Text(fwdTypeLabel(r.Type)).Style(cell, s.Width(64), s.NoShrink(true))
+									ui.Text(fwdListenText(r)).Style(cell, mono, s.FontSize(textCaption), s.Grow(1), s.MinWidth(0)).TooltipTruncated()
+									ui.Text(fwdTargetText(r)).Style(cell, mono, s.FontSize(textCaption), s.Grow(1), s.MinWidth(0)).TooltipTruncated()
+									ui.Row().Style(s.Width(40), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+										a.fwdCheck(i, r)
+									})
+								})
+						}
 					})
 				})
-				ui.Text("端口转发连接后自动启动，断开自动停止；启动失败只提醒，不拖垮连接。").Style(smallText)
-				ui.Dynamic(func() {
-					a.fwdVer.Get()
-					if len(a.fwdRows) == 0 {
-						ui.Text("还没有转发规则。本地把本机端口转到服务器能到的地址，远程反过来，动态在本机开 SOCKS 代理。").
-							Style(smallText)
-						return
-					}
-					// 列头小字：填上值后占位符消失，靠它分清监听和目标。
-					ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
-						head := s.Of(smallText, s.MaxLines(1), s.NoShrink(true))
-						ui.Text("类型").Style(head, s.Width(72))
-						ui.Text("监听地址").Style(head, s.Width(116))
-						ui.Text("端口").Style(head, s.Width(64))
-						ui.Box().Style(s.Width(14), s.NoShrink(true))
-						ui.Text("目标地址").Style(head, s.Width(116))
-						ui.Text("端口").Style(head, s.Width(64))
-						ui.Box().Style(s.Width(28), s.NoShrink(true))
-					})
-					for i := range a.fwdRows {
-						i := i
-						row := a.fwdRows[i]
-						ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
-							ui.SelectNamed(row.typ, fwdTypeOptions, fwdTypeLabel).Label("转发类型").
-								Style(inputStyle, s.Width(72), s.MinWidth(0), s.NoShrink(true))
-							ui.TextInput(row.listenAddr).Placeholder("127.0.0.1").Label("监听地址").
-								Style(inputStyle, s.Width(116), s.MinWidth(0), s.NoShrink(true), mono)
-							row.listenPortEl = ui.TextInput(row.listenPort).Placeholder("1080").Label("监听端口").
-								Style(inputStyle, s.Width(64), s.MinWidth(0), s.NoShrink(true), mono)
-							ui.Show(func() bool { return row.typ.Get() != store.ForwardDynamic }, func() {
-								ui.Text("→").Style(smallText, s.Width(14), s.TextAlign(s.Center), s.NoShrink(true))
-								ui.TextInput(row.targetAddr).Placeholder("目标主机").Label("目标地址").
-									Style(inputStyle, s.Width(116), s.MinWidth(0), s.NoShrink(true), mono)
-								row.targetPortEl = ui.TextInput(row.targetPort).Placeholder("目标端口").Label("目标端口").
-									Style(inputStyle, s.Width(64), s.MinWidth(0), s.NoShrink(true), mono)
-							}, func() {
-								ui.Box().Style(s.Width(14+space3+116+space3+64), s.NoShrink(true))
-							})
-							ui.Button("×").Style(btnGhost, s.Width(28), s.Padding(0)).Label("删除转发").OnClick(func() {
-								a.fwdRows = append(a.fwdRows[:i], a.fwdRows[i+1:]...)
-								a.fwdVer.Set(a.fwdVer.Peek() + 1)
-							})
+				ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+					ui.Button("添加...").Style(btn).OnClick(func() { a.openFwdEdit(-1) })
+					ui.Dynamic(func() {
+						a.fwdVer.Get()
+						sel := a.fwdSel.Get()
+						has := sel >= 0 && sel < len(a.fwdRules)
+						ui.Button("编辑...").Style(btn).Disabled(!has).OnClick(func() {
+							if has {
+								a.openFwdEdit(sel)
+							}
 						})
-					}
+						ui.Button("移除").Style(btn).Disabled(!has).OnClick(func() {
+							if has {
+								a.fwdRules = append(a.fwdRules[:sel], a.fwdRules[sel+1:]...)
+								a.fwdSel.Set(-1)
+								a.fwdVer.Set(a.fwdVer.Peek() + 1)
+							}
+						})
+					})
 				})
+				ui.Text("修改在下次连接时生效。").Style(smallText)
 			})
 		}
 
@@ -1945,10 +1996,10 @@ func (a *app) formDialog() {
 								ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
 									s.Background(cAccent))
 							})
-							ui.Show(func() bool { a.fwdVer.Get(); return i == 2 && len(a.fwdRows) > 0 }, func() {
+							ui.Show(func() bool { a.fwdVer.Get(); return i == 2 && len(a.fwdRules) > 0 }, func() {
 								ui.Text(func() string {
 									a.fwdVer.Get()
-									return strconv.Itoa(len(a.fwdRows))
+									return strconv.Itoa(len(a.fwdRules))
 								}).Style(smallText, s.NoShrink(true))
 							})
 						})
@@ -1979,6 +2030,146 @@ func (a *app) formDialog() {
 			ui.Spacer()
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.formOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveForm)
+		})
+	})
+	a.fwdEditDialog()
+}
+
+// clickFwdRow 单击选中隧道行，400ms 内第二次点击打开编辑。
+func (a *app) clickFwdRow(i int) {
+	now := time.Now()
+	id := "fwd:" + strconv.Itoa(i)
+	double := a.lastClickID == id && now.Sub(a.lastClickAt) < 400*time.Millisecond
+	a.lastClickID, a.lastClickAt = id, now
+	a.fwdSel.Set(i)
+	if double {
+		a.openFwdEdit(i)
+	}
+}
+
+// fwdCheck 表格启用勾选框，点按切换规则启用状态。
+func (a *app) fwdCheck(i int, r store.ForwardRule) {
+	enabled := !r.Disabled
+	ui.Row().Style(s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center),
+		s.Radius(radiusSmall), s.BorderWidth(1), s.Cursor(s.CursorPointer), s.NoShrink(true),
+		s.Dynamic(func() s.Attr {
+			if enabled {
+				return s.Of(s.Background(cAccentBtn), s.BorderColor(cAccentBtn))
+			}
+			return s.Of(s.Background(cPanel), s.BorderColor(cBorderStrong))
+		})).Focusable().Role(ui.RoleCheckBox).Label("启用").Checked(enabled).
+		OnClick(func() {
+			if i < len(a.fwdRules) {
+				a.fwdRules[i].Disabled = enabled
+				a.fwdSel.Set(i)
+				a.fwdVer.Set(a.fwdVer.Peek() + 1)
+			}
+		}).Children(func() {
+		if enabled {
+			ui.Icon(iconSized(iconCheck, 12)).Style(s.FontSize(12), s.TextColor(cWhite))
+		}
+	})
+}
+
+// openFwdEdit 打开添加（idx=-1）或编辑隧道弹窗。
+func (a *app) openFwdEdit(idx int) {
+	a.fwdEditIdx = idx
+	a.fwdEditErr.Set("")
+	r := store.ForwardRule{Type: store.ForwardLocal, ListenAddr: "127.0.0.1"}
+	if idx >= 0 && idx < len(a.fwdRules) {
+		r = a.fwdRules[idx]
+	}
+	port := func(n int) string {
+		if n == 0 {
+			return ""
+		}
+		return strconv.Itoa(n)
+	}
+	addr := r.ListenAddr
+	if addr == "" {
+		addr = "127.0.0.1"
+	}
+	a.eFwdType.Set(r.Type)
+	a.eFwdListenAddr.Set(addr)
+	a.eFwdListenPort.Set(port(r.ListenPort))
+	a.eFwdTargetAddr.Set(r.TargetAddr)
+	a.eFwdTargetPort.Set(port(r.TargetPort))
+	a.eFwdEnabled.Set(!r.Disabled)
+	a.fwdEditOpen.Set(true)
+}
+
+// saveFwdEdit 校验弹窗输入，过了写回表格并关闭。
+func (a *app) saveFwdEdit() {
+	r, field, err := parseFwdEdit(a.eFwdType.Peek(), a.eFwdListenAddr.Peek(),
+		a.eFwdListenPort.Peek(), a.eFwdTargetAddr.Peek(), a.eFwdTargetPort.Peek(),
+		a.eFwdEnabled.Peek())
+	if err != nil {
+		a.fwdEditErr.Set(err.Error())
+		a.fwdEditEls[field].Focus()
+		return
+	}
+	if a.fwdEditIdx >= 0 && a.fwdEditIdx < len(a.fwdRules) {
+		a.fwdRules[a.fwdEditIdx] = r
+		a.fwdSel.Set(a.fwdEditIdx)
+	} else {
+		a.fwdRules = append(a.fwdRules, r)
+		a.fwdSel.Set(len(a.fwdRules) - 1)
+	}
+	a.fwdVer.Set(a.fwdVer.Peek() + 1)
+	a.fwdEditOpen.Set(false)
+}
+
+// fwdEditDialog 添加/编辑隧道弹窗，挂在连接表单同窗口。
+func (a *app) fwdEditDialog() {
+	field := func(label string, build func()) {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text(label).Style(s.Width(76), s.FontSize(textBody), s.TextColor(cMuted),
+				s.TextAlign(s.End), s.MaxLines(1), s.NoShrink(true))
+			build()
+		})
+	}
+	ui.Dialog(a.fwdEditOpen, func(panel ui.Element) {
+		panel.Style(dlgPanel, s.Width(dlgL), s.MaxWidth(s.Percent(94)))
+		title := "添加隧道"
+		if a.fwdEditIdx >= 0 {
+			title = "编辑隧道"
+		}
+		a.dlgHeader(title, "", func() { a.fwdEditOpen.Set(false) })
+		field("类型", func() {
+			a.fwdEditEls["类型"] = ui.SelectNamed(a.eFwdType, fwdTypeOptions, fwdTypeLabel).
+				Label("转发类型").Style(inputStyle, s.Grow(1), s.MinWidth(0))
+		})
+		field("监听地址", func() {
+			a.fwdEditEls["监听地址"] = ui.TextInput(a.eFwdListenAddr).Placeholder("127.0.0.1").
+				Label("监听地址").Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
+		})
+		field("监听端口", func() {
+			a.fwdEditEls["监听端口"] = ui.TextInput(a.eFwdListenPort).Placeholder("比如 8080").
+				Label("监听端口").Style(inputStyle, s.Width(140), s.MinWidth(0), mono)
+		})
+		ui.Show(func() bool { return a.eFwdType.Get() != store.ForwardDynamic }, func() {
+			field("目标主机", func() {
+				a.fwdEditEls["目标地址"] = ui.TextInput(a.eFwdTargetAddr).Placeholder("目标主机").
+					Label("目标地址").Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
+			})
+			field("目标端口", func() {
+				a.fwdEditEls["目标端口"] = ui.TextInput(a.eFwdTargetPort).Placeholder("比如 80").
+					Label("目标端口").Style(inputStyle, s.Width(140), s.MinWidth(0), mono)
+			})
+		}, func() {
+			ui.Text("动态隧道在本机开 SOCKS 代理，不用填目标。").Style(smallText)
+		})
+		field("启用", func() {
+			ui.Checkbox(a.eFwdEnabled, "连接时启动这条隧道").
+				Style(s.FontSize(textBody), s.TextColor(cText))
+		})
+		ui.Show(func() bool { return a.fwdEditErr.Get() != "" }, func() {
+			ui.Text(func() string { return a.fwdEditErr.Get() }).
+				Style(s.FontSize(textBody), s.TextColor(cRed))
+		})
+		dlgFooter(func() {
+			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.fwdEditOpen.Set(false) })
+			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveFwdEdit)
 		})
 	})
 }
@@ -2079,27 +2270,16 @@ func (a *app) saveForm() {
 		}
 		c.ProxyPort = pp
 	}
-	for i, row := range a.fwdRows {
-		lp, err1 := strconv.Atoi(strings.TrimSpace(row.listenPort.Peek()))
-		tp, err2 := strconv.Atoi(strings.TrimSpace(row.targetPort.Peek()))
-		if err1 != nil {
-			a.formErr.Set("第 " + strconv.Itoa(i+1) + " 条转发：监听端口要填数字。")
-			a.formFocusPage(2, func() ui.Element { return a.fwdRows[i].listenPortEl })
+	// 隧道规则弹窗里已校验，保存时再兜底校验一遍（含监听端口冲突在 Validate 里）。
+	for i, r := range a.fwdRules {
+		if err := r.Validate(); err != nil {
+			a.formErr.Set("第 " + strconv.Itoa(i+1) + " 条隧道：" + err.Error() + "，点编辑改好再保存。")
+			a.fwdSel.Set(i)
+			a.formPage.Set(2)
 			return
 		}
-		if row.typ.Peek() != store.ForwardDynamic && err2 != nil {
-			a.formErr.Set("第 " + strconv.Itoa(i+1) + " 条转发：目标端口要填数字。")
-			a.formFocusPage(2, func() ui.Element { return a.fwdRows[i].targetPortEl })
-			return
-		}
-		c.Forwards = append(c.Forwards, store.ForwardRule{
-			Type:       row.typ.Peek(),
-			ListenAddr: strings.TrimSpace(row.listenAddr.Peek()),
-			ListenPort: lp,
-			TargetAddr: strings.TrimSpace(row.targetAddr.Peek()),
-			TargetPort: tp,
-		})
 	}
+	c.Forwards = append(c.Forwards, a.fwdRules...)
 	if a.fAuth.Peek() == "key" {
 		c.Auth = store.AuthKey
 		if sel := a.fKeySel.Peek(); sel != "" {

@@ -92,3 +92,54 @@ func TestJumpCandidates(t *testing.T) {
 		t.Errorf("合法跳板应通过：%v", err)
 	}
 }
+
+func TestForwardDisabledRoundtrip(t *testing.T) {
+	// 旧配置无 disabled 字段 = 启用；写回时启用不写字段。
+	old := `{"connections":[{"id":"a","name":"x","host":"192.0.2.1","port":22,"user":"root","auth":"password","forwards":[{"type":"local","listenPort":8080,"targetAddr":"127.0.0.1","targetPort":80}]}]}`
+	var cfg Config
+	if err := json.Unmarshal([]byte(old), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Connections[0].Forwards[0].Disabled {
+		t.Error("旧配置规则应为启用")
+	}
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "disabled") {
+		t.Errorf("启用规则不应写 disabled：%s", out)
+	}
+	// 禁用落盘往返，DialConfig 带上。
+	cfg.Connections[0].Forwards[0].Disabled = true
+	out, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"disabled":true`) {
+		t.Errorf("禁用应写 disabled:true：%s", out)
+	}
+	var back Config
+	if err := json.Unmarshal(out, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !back.Connections[0].Forwards[0].Disabled {
+		t.Error("禁用往返后应仍禁用")
+	}
+	d, err := back.Connections[0].DialConfig("pw", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Forwards) != 1 || !d.Forwards[0].Disabled {
+		t.Errorf("DialConfig 应带 Disabled，实际 %+v", d.Forwards)
+	}
+	// 同监听端口一启用一禁用不算冲突；两条启用才冲突。
+	c := Connection{Name: "x", Host: "192.0.2.1", Port: 22, User: "root", Auth: AuthPassword,
+		Forwards: []ForwardRule{
+			{Type: ForwardLocal, ListenPort: 8080, TargetAddr: "a", TargetPort: 80},
+			{Type: ForwardLocal, ListenPort: 8080, TargetAddr: "b", TargetPort: 81, Disabled: true},
+		}}
+	if err := c.Validate(); err != nil {
+		t.Errorf("一启用一禁用同端口应通过：%v", err)
+	}
+}

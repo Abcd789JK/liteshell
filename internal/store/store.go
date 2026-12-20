@@ -44,6 +44,7 @@ type ForwardRule struct {
 	ListenPort int    `json:"listenPort"`
 	TargetAddr string `json:"targetAddr,omitempty"` // 动态转发不用
 	TargetPort int    `json:"targetPort,omitempty"`
+	Disabled   bool   `json:"disabled,omitempty"` // 禁用不启动，旧配置无此字段=启用
 }
 
 // Connection 是一条保存的连接，密码在系统凭据库里按 ID 存。
@@ -313,6 +314,9 @@ func (c Connection) Validate() error {
 		if addr == "" {
 			addr = "127.0.0.1"
 		}
+		if r.Disabled {
+			continue // 禁用不监听，不占端口也不算冲突
+		}
 		key := fmt.Sprintf("%s:%d", addr, r.ListenPort)
 		if r.Type != ForwardRemote && seen[key] {
 			return fmt.Errorf("转发监听 %s 重复了", key)
@@ -415,7 +419,7 @@ func (c Connection) DialConfig(password, keyPath, keyPassphrase, proxyPassword s
 	for _, r := range c.Forwards {
 		d.Forwards = append(d.Forwards, sshconn.ForwardRule{
 			Type: r.Type, ListenAddr: r.ListenAddr, ListenPort: r.ListenPort,
-			TargetAddr: r.TargetAddr, TargetPort: r.TargetPort,
+			TargetAddr: r.TargetAddr, TargetPort: r.TargetPort, Disabled: r.Disabled,
 		})
 	}
 	switch c.Auth {

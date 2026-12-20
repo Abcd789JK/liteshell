@@ -264,14 +264,21 @@ func TestUIShots(t *testing.T) {
 		c.ProxyType, c.ProxyHost, c.ProxyPort, c.ProxyUser = store.ProxySocks5, "127.0.0.1", 7890, "pu"
 		c.Forwards = []store.ForwardRule{
 			{Type: store.ForwardLocal, ListenAddr: "127.0.0.1", ListenPort: 8080, TargetAddr: "127.0.0.1", TargetPort: 80},
-			{Type: store.ForwardDynamic, ListenAddr: "127.0.0.1", ListenPort: 1080},
+			{Type: store.ForwardDynamic, ListenAddr: "127.0.0.1", ListenPort: 1080, Disabled: true},
 		}
 		a.openForm(&c, "")
 		shot(t, "conn-form", a.connWindowView, 980, 900, "连接", "代理", "隧道", "常规", "名称", "文件夹", "主机", "端口", "备注", "认证", "认证方法", "用户名", "密码", "保存在系统凭据库", "高级", "跳板机", "保存")
 		a.formPage.Set(1)
 		shot(t, "conn-form-proxy", a.connWindowView, 980, 900, "代理", "类型", "SOCKS5", "地址", "端口", "用户名", "密码", "保存")
 		a.formPage.Set(2)
-		shot(t, "conn-form-tunnel", a.connWindowView, 980, 900, "隧道", "添加转发", "监听地址", "目标地址", "本地", "动态", "保存")
+		shot(t, "conn-form-tunnel", a.connWindowView, 980, 900, "隧道", "经过这个主机的连接转发的端口", "类型", "监听", "转发到", "启用", "本地", "动态", "127.0.0.1:8080", "127.0.0.1:80", "SOCKS 代理", "添加...", "编辑...", "移除", "修改在下次连接时生效。")
+		a.openFwdEdit(0)
+		shot(t, "conn-form-tunnel-edit", a.connWindowView, 980, 900, "编辑隧道", "类型", "监听地址", "监听端口", "目标主机", "目标端口", "连接时启动这条隧道", "保存")
+		a.fwdEditOpen.Set(false)
+		a.fwdRules = nil
+		a.fwdSel.Set(-1)
+		a.fwdVer.Set(a.fwdVer.Peek() + 1)
+		shot(t, "conn-form-tunnel-empty", a.connWindowView, 980, 900, "隧道", "还没有隧道。添加一个来转发端口。", "添加...", "编辑...", "移除")
 		a.formPage.Set(0)
 		a.fAuth.Set("key")
 		shot(t, "conn-form-key", a.connWindowView, 980, 900, "常规", "名称", "文件夹", "主机", "端口", "备注", "认证", "用户名", "私钥", "密钥管理", "高级", "跳板机", "保存")

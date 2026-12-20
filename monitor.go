@@ -202,7 +202,9 @@ func (a *app) monitorBody() {
 		for _, st := range tab.forwards {
 			st := st
 			text, color := st.Rule.Short(), cMuted
-			if st.Active {
+			if st.Rule.Disabled {
+				text += " · 未启用"
+			} else if st.Active {
 				text += " · 运行中"
 			} else {
 				text += " · 失败"
