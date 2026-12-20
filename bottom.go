@@ -648,6 +648,22 @@ func (a *app) commandGroups() {
 						ContextMenu(func(m *ui.Menu) {
 							menuStyle(m)
 							m.Item("编辑").Icon(miEdit).OnClick(func() { a.openCmdForm(g.Name, &c) })
+							m.Item("复制命令").Icon(miCopy).
+								OnClick(func() { a.duplicateCommand(g.Name, c) })
+							others := []string{}
+							for _, og := range a.cmdGroupsSig.Peek() {
+								if og.Name != g.Name {
+									others = append(others, og.Name)
+								}
+							}
+							move := m.Submenu("移动到", func(sub *ui.Menu) {
+								menuStyle(sub)
+								for _, name := range others {
+									name := name
+									sub.Item(name).OnClick(func() { a.moveCommand(g.Name, c, name) })
+								}
+							}).Icon(miFolder)
+							move.Disabled(len(others) == 0)
 							m.Separator()
 							m.Item("删除").Icon(miTrash).Danger().
 								OnClick(func() { a.askDeleteCommand(g.Name, c.Name) })
