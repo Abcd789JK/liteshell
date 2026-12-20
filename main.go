@@ -1739,7 +1739,8 @@ func (a *app) formDialog() {
 					})
 					pair(func() {
 						colInput("主机", "主机", a.fHost, "IP 或域名")
-						fieldCol("端口", s.Of(s.Width(120), s.NoShrink(true)), func() {
+						// 端口占右半列，左边缘和上面文件夹对齐。
+						fieldCol("端口", s.Grow(1), func() {
 							a.formEls["端口"] = ui.TextInput(a.fPort).Placeholder("22").Label("端口").
 								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 						})
