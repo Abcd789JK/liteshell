@@ -606,7 +606,7 @@ func (a *app) clampLayoutFor(w int) {
 // cycleFocus F6 在终端→命令框→底栏→文件工具栏→监控列→工具栏间
 // 轮换焦点，不动 shell 的 Tab。
 func (a *app) cycleFocus(dir int) {
-	// 底栏整藏（没连接）或文件区无会话时，跳过对应焦点区。
+	// 底栏整藏（无页签）或文件区无会话时，跳过对应焦点区。
 	for {
 		a.focusZone = (a.focusZone + dir + 6) % 6
 		if a.focusZone == 1 && a.activeTab.Peek() == "" {
@@ -619,7 +619,7 @@ func (a *app) cycleFocus(dir int) {
 			continue
 		}
 		if a.focusZone == 5 && !a.bottomVisible() {
-			continue // 没连接时左上连接管理按钮不显示
+			continue // 无页签时左上连接管理按钮不显示
 		}
 		break
 	}
@@ -852,25 +852,17 @@ func (a *app) selectedConn() *store.Connection {
 	return nil
 }
 
-// bottomVisible 当前标签已连接（或连接/重连中）才显示整个底栏；
-// 没标签、已断开都整藏，终端/快速连接占满。传输进行中不例外。
+// bottomVisible 有页签（连接中/已连接/断开/重连中）就显示整个底栏；
+// 无页签的快速连接态整藏，快速连接占满。拨号中页签还没建也先显示，免布局跳。
 func (a *app) bottomVisible() bool {
 	if len(a.connecting.Get()) > 0 {
 		return true
 	}
-	a.tabs.Get()
-	t := a.tabByID(a.activeTab.Get())
-	if t == nil {
-		return false
-	}
-	if t.reconnecting != nil && t.reconnecting.Get() {
-		return true
-	}
-	return t.exited == nil || !t.exited.Get()
+	return len(a.tabs.Get()) > 0
 }
 
 // rightPane 右边：标签栏 + 终端 + 命令框，下方底部面板（文件/传输/命令）。
-// 没连接时底栏整藏；展开/收起与所选页签状态不动，连上原样恢复。
+// 无页签时底栏整藏；展开/收起与所选页签状态不动，有页签原样恢复。
 func (a *app) rightPane() {
 	// 底栏高度变化（拖分隔条/收起展开）后补一帧，文件行按新高度填满。
 	ui.Effect(func() {
@@ -900,8 +892,8 @@ func (a *app) rightPane() {
 func (a *app) termPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(bar).Children(func() {
-			// 没连接时左上不显示（与底栏同一口径），入口在快速连接卡片
-			// 标题行/空状态/断线横幅；连上后有标签缩成图标给标签让地方。
+			// 无页签时左上不显示（与底栏同一口径），入口在快速连接卡片
+			// 标题行/空状态；连上后有标签缩成图标给标签让地方。
 			ui.Dynamic(func() {
 				if !a.bottomVisible() {
 					return
@@ -1052,31 +1044,22 @@ func (a *app) termPane() {
 					return
 				}
 				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(space3)).Children(func() {
-					// 断线/重连语义提示条：重连中蓝底转圈，断开红底加立即重连。
+					// 重连中状态条：蓝底转圈。单纯断开不显示横幅，
+					// 重连走命令栏「重新连接」按钮或页签右键。
 					ui.Dynamic(func() {
 						reconn := t.reconnecting != nil && t.reconnecting.Get()
-						exited := t.exited != nil && t.exited.Get()
-						if !reconn && !exited {
+						auto := 0
+						if t.autoAttempt != nil {
+							auto = t.autoAttempt.Get()
+						}
+						if !reconn && auto == 0 {
 							return
 						}
-						bg, bdr, fg := cErrBg, cErrBorder, cRed
-						if reconn {
-							bg, bdr, fg = cInfoBg, cInfoBorder, cAccent
-						}
-						msg := reconnectStatusText(reconn, t.autoAttemptNow(), t.reconnectErrNow(), t.manualDiscNow())
+						msg := reconnectStatusText(reconn, auto, t.reconnectErrNow(), t.manualDiscNow())
 						ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Padding(6, space4),
-							s.Background(bg), s.BorderWidth(1), s.BorderColor(bdr), s.Radius(radiusControl)).Children(func() {
-							if reconn {
-								spinner("正在重连")
-							} else {
-								ui.Icon(iconSized(iconUnplug, 14)).Style(s.FontSize(textCaption), s.TextColor(fg), s.NoShrink(true))
-							}
-							ui.Text(msg).Style(s.FontSize(textCaption), s.TextColor(fg), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).Role(ui.RoleStatus)
-							if !reconn {
-								// 断开时左上按钮藏了，横幅留连接管理入口。
-								ui.Button("连接管理").Style(btn, s.Height(26), s.Padding(0, space4), s.FontSize(textCaption)).
-									OnClick(a.openConnWindow)
-							}
+							s.Background(cInfoBg), s.BorderWidth(1), s.BorderColor(cInfoBorder), s.Radius(radiusControl)).Children(func() {
+							spinner("正在重连")
+							ui.Text(msg).Style(s.FontSize(textCaption), s.TextColor(cAccent), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).Role(ui.RoleStatus)
 							if !reconn && a.canReconnect(t) {
 								ui.Button("立即重连").Style(btn, s.Height(26), s.Padding(0, space4), s.FontSize(textCaption)).
 									OnClick(func() { a.reconnectTab(t) })

@@ -516,21 +516,25 @@ func TestUIShots(t *testing.T) {
 	shot(t, "main-connected-toggle", withTab.view, 1440, 900, "断开连接")
 	disc.exited.Set(true)
 	disc.manualDisc.Set(true)
-	shot(t, "main-disconnected", withTab.view, 1440, 900, "hk（已断开）", "已断开连接", "立即重连", "重新连接", "连接管理")
+	withTab.fileReady.Set(false) // 断开后 showFiles 的结果：无 SFTP
+	// 有页签断开也显示底栏，文件页出待命空状态；不显示断线横幅，
+	// 重连入口是命令栏「重新连接」按钮，左上连接管理照常。
+	shot(t, "main-disconnected", withTab.view, 1440, 900, "hk（已断开）", "重新连接",
+		"文件", "传输", "命令", "远程文件待命")
 	{
 		tt := ui.NewTester(withTab.view, 1440, 900)
 		tt.Frame()
 		mgr := 0
 		for _, txt := range tt.Texts() {
-			if txt == "文件" || txt == "传输" || txt == "命令" {
-				t.Error("已断开时整个底栏应隐藏")
+			if txt == "已断开连接" || txt == "立即重连" {
+				t.Errorf("已断开时不应有断线横幅文案 %q", txt)
 			}
 			if txt == "连接管理" {
 				mgr++
 			}
 		}
 		if mgr != 1 {
-			t.Errorf("已断开时连接管理入口应只有断线横幅一个，实际 %d 个", mgr)
+			t.Errorf("已断开时左上连接管理应只有一个，实际 %d 个", mgr)
 		}
 		tt.Close()
 	}
@@ -542,6 +546,7 @@ func TestUIShots(t *testing.T) {
 	shot(t, "main-disconnected-connecting", withTab.view, 1440, 900, "hk（连接中…）", "正在重新连接…", "连接中…", "文件", "传输", "命令")
 	disc.reconnecting.Set(false)
 	disc.exited.Set(false)
+	withTab.fileReady.Set(true)
 	ttTab := ui.NewTester(withTab.view, 1440, 900)
 	ttTab.Frame()
 	// 图标按钮的无障碍 Label 是「连接管理」，HasText 能查到它；
