@@ -446,6 +446,19 @@ func TestUIShots(t *testing.T) {
 	withTab.activeTab.Set("t1")
 	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "发送", "历史")
 	shotDark(t, "main-tab-dark", withTab.view, 1440, 900, true, "hk", "发送", "历史")
+	// 断线横幅三态：手动重连、自动重连第 n 次、连接中禁用。
+	disc := withTab.tabs.Peek()[0]
+	disc.connID = "c1"
+	disc.ensureReconnectSignals()
+	disc.exited.Set(true)
+	shot(t, "main-disconnected", withTab.view, 1440, 900, "连接已断开", "重新连接")
+	disc.autoAttempt.Set(2)
+	shot(t, "main-disconnected-auto", withTab.view, 1440, 900, "正在自动重连（第 2 次）", "重新连接")
+	disc.autoAttempt.Set(0)
+	disc.reconnecting.Set(true)
+	shot(t, "main-disconnected-connecting", withTab.view, 1440, 900, "正在重新连接", "连接中…")
+	disc.reconnecting.Set(false)
+	disc.exited.Set(false)
 	ttTab := ui.NewTester(withTab.view, 1440, 900)
 	ttTab.Frame()
 	// 图标按钮的无障碍 Label 是「连接管理」，HasText 能查到它；

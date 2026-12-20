@@ -65,6 +65,11 @@ type tab struct {
 	shellPID      int                     // 认准的终端 shell 进程号
 	reconnects    int                     // 自动重连已试次数
 	forwards      []sshconn.ForwardStatus // 转发启动状态，监控列显示
+	reconnecting  *ui.Signal[bool]        // 正在重连（横幅按钮禁用）
+	autoAttempt   *ui.Signal[int]         // 自动重连第几次，0 为无
+	reconnectErr  *ui.Signal[string]      // 上次重连失败原因，横幅显示
+	autoGen       int                     // 自动重连计时作废计数
+	sessionGen    int                     // 会话代数，旧终端退出回调不误报
 }
 
 type app struct {
@@ -298,6 +303,8 @@ type app struct {
 	monHoverLat  *ui.Signal[int]  // 延迟图悬停采样点下标，-1 为无
 	tabScroll    *ui.ScrollState  // 标签区横向滚动位置
 	tabRevealed  string           // 上次滚入可见区的激活标签，避免每帧拉回
+	termVer      *ui.Signal[int]  // 重连换终端后递增，终端视图重建
+	reconnectDial func(store.Connection) (*sshconn.Session, sshconn.Config, error) // 单测注入，空为真拨号
 
 	upd *updateState
 
@@ -332,6 +339,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		setSchemeOpts:     ui.NewSignalFunc[[]string](nil, nil),
 		setConcurrency:    ui.NewSignal(set.TransferConcurrency),
 		upd:               newUpdateState(),
+		termVer:           ui.NewSignal(0),
 		connSearch:        ui.NewSignal(""),
 		recent:            ui.NewSignalFunc(set.RecentConnections, nil),
 		recentOff:         ui.NewSignal(set.RecentCleared),
@@ -709,6 +717,7 @@ func (a *app) termPane() {
 						}
 						return tabChip
 					}), s.NoShrink(true)).Focusable().Role(ui.RoleTab).Checked(a.activeTab.Get() == t.id).
+						ContextMenu(func(m *ui.Menu) { a.tabMenu(m, t) }).
 						Label(func() string {
 							if t.exited.Get() {
 								return t.title + "，已断开"
@@ -792,19 +801,29 @@ func (a *app) termPane() {
 			}
 			return s.Of(s.Padding(space4, space4, space2), s.Background(cWindow))
 		})).Children(func() {
-			ui.DynamicOn(a.activeTab.Get, func(id string) {
+			ui.DynamicOn(func() string {
+				ver := 0
+				if a.termVer != nil {
+					ver = a.termVer.Get()
+				}
+				return a.activeTab.Get() + "/" + strconv.Itoa(ver)
+			}, func(key string) {
+				id, _, _ := strings.Cut(key, "/")
 				t := a.tabByID(id)
 				if t == nil {
 					a.connPicker()
 					return
 				}
-				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4),
-					s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
-					s.Dynamic(func() s.Attr {
-						a.setVer.Get() // 配色变了卡片底色跟着变
-						return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
-					})).Children(func() {
-					terminal.View(t.term).Style(fill).Ref(&a.termEl).Focus()
+				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(space3)).Children(func() {
+					a.disconnectBanner(t)
+					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4),
+						s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
+						s.Dynamic(func() s.Attr {
+							a.setVer.Get() // 配色变了卡片底色跟着变
+							return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
+						})).Children(func() {
+							terminal.View(t.term).Style(fill).Ref(&a.termEl).Focus()
+					})
 				})
 			})
 		})
@@ -858,42 +877,20 @@ func (a *app) addTab(t *tab) {
 	})
 }
 
-// markExited 终端的 OnExit 在它自己的 goroutine 里跑，同样回主线程。
-func (a *app) markExited(t *tab) {
+// markExitedGen 终端的 OnExit 在它自己的 goroutine 里跑，同样回主线程。
+// gen 对不上是重连前旧终端的退出，不误报断线。
+func (a *app) markExitedGen(t *tab, gen int) {
 	mygo.RunOnMain(func() {
+		if t.sessionGen != gen || t.reconnectingNow() {
+			return
+		}
 		t.exited.Set(true)
+		if a.activeTab.Peek() == t.id {
+			a.showFiles()
+			a.showMonCache()
+		}
 		a.maybeReconnect(t)
 	})
-}
-
-// maybeReconnect 断线自动重连：等 3 秒，标签还在（没被手动关）才重连，最多 5 次。
-func (a *app) maybeReconnect(t *tab) {
-	cur := a.getSettings()
-	if !cur.AutoReconnect || t.connID == "" || t.sess == nil || t.reconnects >= 5 {
-		return
-	}
-	conn := a.cfg.Find(t.connID)
-	if conn == nil || conn.Deleted {
-		return
-	}
-	c := *conn
-	go func() {
-		time.Sleep(3 * time.Second)
-		mygo.RunOnMain(func() {
-			alive := false
-			for _, x := range a.tabs.Peek() {
-				if x == t {
-					alive = true
-				}
-			}
-			if !alive || !a.getSettings().AutoReconnect {
-				return
-			}
-			n := t.reconnects + 1
-			a.closeTab(t)
-			a.connectN(c, n)
-		})
-	}()
 }
 
 // setActive 切标签并让 SFTP 面板跟随，主线程调用。
@@ -947,6 +944,8 @@ func (a *app) closeTabUI(t *tab) {
 }
 
 func (a *app) closeTab(t *tab) {
+	t.autoGen++
+	t.sessionGen++
 	a.stopExtWatchers(t)
 	if t.files != nil {
 		t.files.Close()
@@ -1096,14 +1095,7 @@ func (a *app) resolveOne(c store.Connection) (sshconn.Config, error) {
 // dialAndOpen 拨号并开标签，连接列表和环境变量直连共用。
 func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, title, detail string) {
 	defer recoverPanic("连接")
-	dial.VerifyHostKey = a.verifyHostKey
-	if dial.Jump != nil {
-		dial.Jump.VerifyHostKey = a.verifyHostKey
-	}
-	cur := a.getSettings()
-	dial.Timeout = time.Duration(cur.ConnectTimeoutSec) * time.Second
-	dial.Keepalive = time.Duration(cur.KeepaliveSec) * time.Second
-	sess, err := sshconn.Dial(dial)
+	sess, err := a.dialSession(dial)
 	if err != nil {
 		if errors.Is(err, knownhosts.ErrRejected) || errors.Is(err, knownhosts.ErrMismatch) {
 			return // verifyHostKey 已经弹窗说明
@@ -1114,7 +1106,9 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 	}
 	t := &tab{id: a.nextTabID(), connID: connID, title: title, detail: detail, host: dial.Host,
 		sess: sess, exited: ui.NewSignal(false), reconnects: reconnects,
-		forwards: sess.ForwardStatus()}
+		forwards: sess.ForwardStatus(), sessionGen: 1,
+		reconnecting: ui.NewSignal(false), autoAttempt: ui.NewSignal(0),
+		reconnectErr: ui.NewSignal("")}
 	// 终端创建和开标签都在主线程做，拨号 goroutine 只负责网络。
 	var termErr error
 	mygo.RunOnMain(func() {
@@ -1122,8 +1116,12 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		opts := a.termOptions()
 		opts.ShellIntegration = true
 		opts.Conn = sess
-		opts.OnExit = func(int) { a.markExited(t) }
-		opts.OnDirChange = func(dir string) { a.onTermDir(t, dir) }
+		opts.OnExit = func(int) { a.markExitedGen(t, 1) }
+		opts.OnDirChange = func(dir string) {
+			if t.sessionGen == 1 {
+				a.onTermDir(t, dir)
+			}
+		}
 		a.wireTermKeys(t, &opts)
 		term, termErr = terminal.New(opts)
 		if termErr == nil {

@@ -74,6 +74,7 @@ var (
 	cFileKey     = s.LightDark(s.Hex("#C2610A"), s.Hex("#F0A13C"))
 	cFileExec    = s.LightDark(s.Hex("#0E8A8A"), s.Hex("#4FB8B8"))
 	cWhite       = s.Hex("#FFFFFF")
+	cDisconnectBg = s.LightDark(s.Hex("#8B2323"), s.Hex("#7F1D1D")) // 断线横幅深红底，白字达标
 )
 
 // 圆角三档全应用统一：控件/按钮/输入框/卡片 10，弹窗/大面板 14，小元素 6。
