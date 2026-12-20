@@ -237,7 +237,9 @@ var (
 	// 轨道 28，页签条整条 35（外层上下内边距 3 + 分隔线 1）。
 	bottomTabTrack = s.Of(s.Direction(s.Horizontal), s.Padding(space1), s.Gap(space1),
 		s.Radius(radiusControl+2), s.Background(cTrack), s.NoShrink(true))
+	// MinHeight 24：页签高不随字体行高变，没中文字体的机器上也保持点击区。
 	bottomTabItem = s.Of(s.Direction(s.Horizontal), s.Padding(1, 12, 1, 10), s.Gap(space3), s.Align(s.Center), s.NoShrink(true),
+		s.MinHeight(24),
 		s.Cursor(s.CursorPointer), s.TextColor(cMuted), s.FontSize(textBody), s.Radius(radiusControl),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.TextColor(cText)),

@@ -4,6 +4,10 @@
 
 公开首版。
 
+### 修复
+
+- CI 截图测试在没中文字体的 runner 上失败：CI 与 Release 的 verify 先装 Noto CJK；底部页签加最小高 24，不随字体行高缩水。
+
 ### 变更
 
 - 删环境变量直连入口（LITESHELL_HOST 等设了自动连）和 cmd/sshcheck 样机工具；测试与演示数据全换假数据；.gitignore 补全本地数据文件（config/known_hosts/commands/settings/history/crash.log/temp）。
