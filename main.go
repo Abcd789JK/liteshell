@@ -289,6 +289,8 @@ type app struct {
 	monDraws     []*ui.Element    // 占用条与历史图，数据变时 Repaint
 	monWake      chan struct{}    // 切标签唤醒监控立即采集，不等轮询
 	procSortCPU  *ui.Signal[bool] // 进程表按 CPU 排（默认按内存），不落盘
+	monHoverNet  *ui.Signal[int]  // 网络图悬停采样点下标，-1 为无
+	monHoverLat  *ui.Signal[int]  // 延迟图悬停采样点下标，-1 为无
 	tabScroll    *ui.ScrollState  // 标签区横向滚动位置
 	tabRevealed  string           // 上次滚入可见区的激活标签，避免每帧拉回
 
@@ -395,6 +397,8 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		monData:          ui.NewSignal[*monView](nil),
 		monWake:          make(chan struct{}, 1),
 		procSortCPU:      ui.NewSignal(false),
+		monHoverNet:      ui.NewSignal(-1),
+		monHoverLat:      ui.NewSignal(-1),
 		tabScroll:        ui.NewScrollState(),
 		monIfaceSel:      ui.NewSignal(set.MonitorIface),
 		monIfaceOpen:     ui.NewSignal(false),

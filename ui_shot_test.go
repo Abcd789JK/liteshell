@@ -50,6 +50,16 @@ func fakeLatHist() []float64 {
 	return vals
 }
 
+// fakeTimes 造 30 个采样时刻（2 秒一格，末点固定时刻方便截图断言）。
+func fakeTimes(n int) []time.Time {
+	end := time.Date(2026, 12, 20, 11, 20, 0, 0, time.Local)
+	out := make([]time.Time, n)
+	for i := range out {
+		out[i] = end.Add(-time.Duration(n-1-i) * 2 * time.Second)
+	}
+	return out
+}
+
 // fakeApp 造一份假数据 app：地址用保留段，不碰真实配置与钥匙串。
 func fakeApp(t *testing.T) *app {
 	t.Helper()
@@ -79,6 +89,7 @@ func fakeApp(t *testing.T) *app {
 		netRx: fakeHist(128000, 0.9, 30), netTx: fakeHist(64000, 2.1, 30),
 		netMax: 128000, latencyMs: 42, latKnown: true,
 		latHist: fakeLatHist(), latMax: 60,
+		netTimes: fakeTimes(30), latTimes: fakeTimes(30),
 		disks: []monitor.Disk{
 			{Mount: "/", TotalKB: 5140000, UsedKB: 2600000, AvailKB: 2540000},
 			{Mount: "/dev", TotalKB: 228000, AvailKB: 228000},
@@ -200,34 +211,41 @@ func TestUIShots(t *testing.T) {
 		a.sftpH.Set(bottom)
 		a.treeW.Set(tree)
 		shot(t, "main-"+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), a.view,
-			float32(sz[0]), float32(sz[1]), "系统信息", "快速连接", "连接管理", "文件", "传输", "命令")
+			float32(sz[0]), float32(sz[1]), "详情", "快速连接", "连接管理", "文件", "传输", "命令")
 	}
 	d := settings.Default().Window
 	a.leftW.Set(d.LeftW)
 	a.sftpH.Set(d.BottomH)
 	a.treeW.Set(d.TreeW)
-	shot(t, "main", a.view, 1280, 820, "系统信息", "快速连接", "文件", "传输", "命令")
+	shot(t, "main", a.view, 1280, 820, "详情", "快速连接", "文件", "传输", "命令")
 	// 保存布局 244+200 在 900 窗口：组合约束钳回，文件表全列可见。
 	a.leftW.Set(244)
 	a.treeW.Set(200)
 	a.clampLayoutFor(900)
-	shot(t, "main-narrow", a.view, 900, 600, "系统信息", "文件名", "大小", "类型", "修改时间", "权限", "用户组", "config.yaml")
+	shot(t, "main-narrow", a.view, 900, 600, "详情", "文件名", "大小", "类型", "修改时间", "权限", "用户组", "config.yaml")
 	if a.leftW.Peek()+a.treeW.Peek() > 900-504 {
 		t.Errorf("900 窗口监控+目录树应钳到 %v 内，实测 %v+%v", 900-504, a.leftW.Peek(), a.treeW.Peek())
 	}
 	shot(t, "connwin", a.connWindowView, 980, 640, "新建连接", "密钥管理", "名称", "主机")
-	shot(t, "monitor", a.monitorPane, 220, 820, "系统信息", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
+	shot(t, "monitor", a.monitorPane, 220, 820, "详情", "IP 地址", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
 	// 最小宽 200：运行/负载分两行不截断，关键文案都在。
-	shot(t, "monitor-min", a.monitorPane, 200, 820, "系统信息", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "路径", "可用/大小")
+	shot(t, "monitor-min", a.monitorPane, 200, 820, "详情", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "挂载路径", "可用/大小")
 	// 高窗口：16 个挂载点应全展开（末行 /snap/core 在场），不内滚动、不留大片空白。
-	shot(t, "main-tall", a.view, 1280, 1000, "系统信息", "/snap/core")
-	shot(t, "monitor-tall", a.monitorPane, 220, 1200, "系统信息", "/snap/core")
+	shot(t, "main-tall", a.view, 1280, 1000, "详情", "/snap/core")
+	shot(t, "monitor-tall", a.monitorPane, 220, 1200, "详情", "/snap/core")
 	// 矮窗口：上面内容不被挤没，磁盘区保最小高、靠滚动看全。
-	shot(t, "monitor-short", a.monitorPane, 220, 560, "系统信息", "路径")
+	shot(t, "monitor-short", a.monitorPane, 220, 560, "详情", "挂载路径")
 	// 网卡下拉展开：每行速率在场，面板左缘与触发框对齐。
 	a.monIfaceOpen.Set(true)
 	shot(t, "monitor-iface", a.view, 1280, 820, "eth0", "lo", "↑62.5K ↓125K")
 	a.monIfaceOpen.Set(false)
+	// 历史图悬停态：网络图第 20 点标记+浮层（时刻/下行/上行）。
+	a.monHoverNet.Set(20)
+	shot(t, "monitor-hover", a.monitorPane, 220, 820, "11:19:42", "下行", "上行")
+	a.monHoverNet.Set(-1)
+	a.monHoverLat.Set(17)
+	shot(t, "monitor-hover-lat", a.monitorPane, 220, 820, "11:19:36", "延迟 60ms")
+	a.monHoverLat.Set(-1)
 	shot(t, "files", a.filesPane, 900, 420, "文件名", "大小", "类型", "修改时间", "权限", "用户组", "0/0", "文件夹", "YAML 文件", "搜索文件")
 	// 窄窗：工具栏一排、右侧按钮不裁（跟随 cd 在场）。
 	shot(t, "files-narrow", a.filesPane, 640, 420, "跟随 cd", "上一级", "上传文件", "搜索文件")
@@ -450,7 +468,7 @@ func TestUIShots(t *testing.T) {
 	a.syncSettingSignals()
 	shot(t, "settings", a.settingsWindowView, 760, 560, "外观", "终端", "连接", "监控", "文件", "命令", "关于", "主题", "默认布局", "恢复默认布局")
 	shotDark(t, "settings-dark", a.settingsWindowView, 760, 560, true, "外观", "主题", "深色")
-	shotDark(t, "main-dark", a.view, 1440, 900, true, "系统信息", "快速连接", "名称", "文件夹", "用户名")
+	shotDark(t, "main-dark", a.view, 1440, 900, true, "详情", "快速连接", "名称", "文件夹", "用户名")
 	shotDark(t, "connwin-dark", a.connWindowView, 980, 640, true, "新建连接", "名称")
 	shotDark(t, "keywin-dark", a.keyWindowView, 760, 480, true, "新建密钥", "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。")
 	shot(t, "keywin-empty", a.keyWindowView, 760, 480, "新建密钥", "还没有登记的密钥")
@@ -557,7 +575,7 @@ func TestMonitorDiskFillsHeight(t *testing.T) {
 	ts := ui.NewTester(a.monitorPane, 220, 560)
 	defer ts.Close()
 	ts.Frame()
-	if _, ok := ts.Find("系统信息"); !ok {
+	if _, ok := ts.Find("详情"); !ok {
 		t.Fatal("矮窗上面内容被挤没")
 	}
 	for i := 0; i < 10; i++ {
@@ -705,13 +723,13 @@ func TestFileBlankMenu(t *testing.T) {
 }
 
 // TestMonitorTableHeadAlign 表头与列对齐：磁盘「可用/大小」右对齐压数字列、
-// 「路径」左对齐；进程表头三列与表体同 x。
+// 「挂载路径」左对齐；进程表头三列与表体同 x。
 func TestMonitorTableHeadAlign(t *testing.T) {
 	a := fakeApp(t)
 	tt := ui.NewTester(a.monitorPane, 180, 820)
 	defer tt.Close()
 	tt.Frame()
-	path, ok1 := tt.Find("路径")
+	path, ok1 := tt.Find("挂载路径")
 	avail, ok2 := tt.Find("可用/大小")
 	size, ok3 := tt.Find("2.4G/4.9G")
 	if !ok1 || !ok2 || !ok3 {
@@ -723,14 +741,14 @@ func TestMonitorTableHeadAlign(t *testing.T) {
 	if d := (avail.X + avail.W) - (size.X + size.W); d > 2 || d < -2 {
 		t.Errorf("可用/大小右缘应压数字列右缘 head=%+v size=%+v", avail, size)
 	}
-	// 进程表头「命令」与表体命令同 x（内存/CPU 与占用条标签同名，不查）。
-	cmd, ok3 := tt.Find("命令")
+	// 进程表头「进程」与表体进程名同 x（内存/CPU 与占用条标签同名，不查）。
+	cmd, ok3 := tt.Find("进程")
 	proc, ok4 := tt.Find("worker")
 	if !ok3 || !ok4 {
 		t.Fatalf("进程表元素缺失 cmd=%v proc=%v", ok3, ok4)
 	}
 	if cmd.X != proc.X {
-		t.Errorf("命令表头应与表体同 x head=%v body=%v", cmd.X, proc.X)
+		t.Errorf("进程表头应与表体同 x head=%v body=%v", cmd.X, proc.X)
 	}
 }
 
