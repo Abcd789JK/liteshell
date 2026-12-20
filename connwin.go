@@ -410,6 +410,10 @@ func (a *app) connRow(c store.Connection, alt bool) {
 		OnClick(func() { a.clickConn(c) }).
 		ContextMenu(func(m *ui.Menu) { a.connMenu(m, c) }).
 		Children(func() {
+			// 文件夹里的连接缩进一层，和文件夹行拉开层级；未分组不缩进。
+			if c.Group != "" {
+				ui.Box().Style(s.Width(28), s.MinWidth(0), s.NoShrink(true))
+			}
 			ui.Row().Style(s.Width(24), s.Align(s.Center), s.Justify(s.End),
 				s.Gap(space3)).Children(func() {
 				// 已连接的绿点，只在连着时出现
