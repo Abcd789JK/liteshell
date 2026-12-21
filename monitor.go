@@ -142,25 +142,20 @@ func (a *app) monitorPane() {
 }
 
 func (a *app) monitorBody() {
-	// IP 地址标签 + 大号 IP + 复制图标，右侧「系统信息」与 IP 一排，开系统信息弹窗。
-	ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
-			ui.Text("IP 地址").Style(smallText, s.MaxLines(1))
-			ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
-				ui.Text(func() string {
-					if h := a.mon().host; h != "" {
-						return h
-					}
-					return "未连接"
-				}).Style(mono, s.FontSize(textEmphasis), s.TextColor(cText), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
-				a.iconBtn(iconCopy, "复制 IP", func() bool { return a.mon().host != "" }, func() {
-					if h := a.monData.Peek(); h != nil && h.host != "" {
-						mygo.Clipboard.WriteText(h.host)
-					}
-				})
-			})
+	// 一排：IP - 地址 + 复制图标，右侧「系统信息」开系统信息弹窗。
+	ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
+		ui.Text(func() string {
+			if h := a.mon().host; h != "" {
+				return "IP - " + h
+			}
+			return "IP - 未连接"
+		}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
+		a.iconBtn(iconCopy, "复制 IP", func() bool { return a.mon().host != "" }, func() {
+			if h := a.monData.Peek(); h != nil && h.host != "" {
+				mygo.Clipboard.WriteText(h.host)
+			}
 		})
-		ui.Row().Style(btn, s.Direction(s.Horizontal), s.Height(26), s.Padding(0, space4),
+		ui.Row().Style(btn, s.Direction(s.Horizontal), s.Height(26), s.Padding(0, space3),
 			s.Gap(space2), s.Align(s.Center), s.Cursor(s.CursorPointer)).
 			Ref(&a.monitorEl).Focusable().Role(ui.RoleButton).Label("系统信息详情").
 			Disabled(func() bool { return !a.mon().hasData }).

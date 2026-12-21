@@ -300,7 +300,7 @@ func TestUIShots(t *testing.T) {
 		a.tabs.Set(nil)
 		a.activeTab.Set("")
 	}
-	shot(t, "monitor", a.monitorPane, 220, 820, "系统信息", "IP 地址", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
+	shot(t, "monitor", a.monitorPane, 220, 820, "系统信息", "IP - 192.0.2.10", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
 	// 最小宽 200：运行/负载分两行不截断，关键文案都在。
 	shot(t, "monitor-min", a.monitorPane, 200, 820, "系统信息", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "挂载路径", "已用/总量")
 	// 高窗口：16 个挂载点应全展开（末行 /snap/core 在场），不内滚动、不留大片空白。
