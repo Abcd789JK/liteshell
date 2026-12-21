@@ -568,7 +568,8 @@ func (a *app) quickEmptyButtons() {
 // connPicker 没开标签时的「快速连接」列表：最近连接优先，双击直连；
 // 从未连过列全部，清空后保持空，已删除的不出现。
 func (a *app) connPicker() {
-	ui.Column().Style(fill, s.Background(cWindow), s.Padding(space6)).Children(func() {
+	// 外边距 8 与连接后终端卡片一致，连接前后右区边缘不跳。
+	ui.Column().Style(fill, s.Background(cWindow), s.Padding(space4)).Children(func() {
 		// 卡片空白点击取消选中，行/连接/清空按钮是内层优先不冒泡。
 		ui.Column().Style(fill, s.Background(cPanel),
 			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),

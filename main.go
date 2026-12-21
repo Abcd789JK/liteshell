@@ -912,7 +912,15 @@ func (a *app) rightPane() {
 
 func (a *app) termPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Row().Style(bar).Children(func() {
+		// 无页签没拨号时工具栏整行收起（与底栏同一口径），不留空灰条和横线；
+		// 拨号开始与底栏一起出现。子元素此时本就全藏，只压行高和底色边框。
+		ui.Row().Style(s.Dynamic(func() s.Attr {
+			if a.bottomVisible() {
+				return bar
+			}
+			return s.Of(bar, s.Height(0), s.Padding(0), s.BorderWidth(0),
+				s.Background(s.Transparent))
+		})).Children(func() {
 			// 无页签时左上不显示（与底栏同一口径），入口在快速连接卡片
 			// 标题行/空状态；连上后有标签缩成图标给标签让地方。
 			ui.Dynamic(func() {
@@ -1707,17 +1715,14 @@ func proxyTypeLabel(v string) string {
 }
 
 // formDialog 新建/编辑连接：左导航三页（连接/代理/隧道），底部按钮固定。
+// 外壳照设置窗口：灰侧栏贴边、右侧白内容区，标题和底部按钮带分隔线。
 func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
+		// 内边距清零，侧栏才能贴边；留白由左右两列各自管。
+		// 高 656：标题行带分隔线后连接页仍整页放得下，不出滚动条。
 		panel.Style(dlgPanel, s.Width(700), s.MaxWidth(s.Percent(94)),
-			s.Height(640), s.MaxHeight(s.Percent(96)))
-		ui.Text(func() string {
-			if a.editingID == "" {
-				return "新建连接"
-			}
-			return "编辑连接"
-		}).Style(dlgTitle)
+			s.Height(656), s.MaxHeight(s.Percent(96)), s.Padding(0), s.Gap(0))
 
 		section := func(title string, build func()) {
 			ui.Column().Style(s.Gap(space4)).Children(func() {
@@ -1953,13 +1958,17 @@ func (a *app) formDialog() {
 			name string
 			icon *ui.SVG
 		}{{"连接", iconServer}, {"代理", iconForward}, {"隧道", iconTransfer}}
-		ui.Row().Style(s.Gap(space6), s.Grow(1), s.MinHeight(0), s.Align(s.Start)).Children(func() {
-			// 左导航，样式跟设置窗口一致；已配置的页带提示。
-			ui.Column().Style(s.Width(148), s.NoShrink(true), s.Gap(space1), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			// 左导航照设置窗口：156 宽灰侧栏贴边、行高 26；已配置的页带提示。
+			// 顶部内边距 15，让首行中心和右侧标题中心对齐；左圆角跟弹窗。
+			ui.Column().Style(s.Width(156), s.NoShrink(true), s.Height(s.Fill),
+				s.Padding(15, space4, space5), s.Gap(space1),
+				s.Background(cMaterial), s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder),
+				s.Radius(radiusPanel, 0, 0, radiusPanel)).Children(func() {
 				for i, pg := range pages {
 					i, pg := i, pg
 					ui.Row().Style(s.Dynamic(func() s.Attr {
-						base := s.Of(s.Direction(s.Horizontal), s.Height(28), s.Padding(0, 12, 0, 10), s.Gap(space4),
+						base := s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, 12, 0, 10), s.Gap(space4),
 							s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 							s.FontSize(textBody), s.TextColor(cText), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
 							s.BorderWidth(1), s.BorderColor(s.Transparent))
@@ -2000,31 +2009,42 @@ func (a *app) formDialog() {
 						})
 				}
 			})
-			// 右页滚动，底部按钮在滚动区外固定。
-			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.formScroll).
-				Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Height(s.Fill)).Children(func() {
-				ui.Column().Style(gutterRight(a.formScroll, 0), s.Justify(s.Start)).Children(func() {
-					ui.DynamicOn(a.formPage.Get, func(page int) {
-						switch page {
-						case 1:
-							pageProxy()
-						case 2:
-							pageTunnel()
-						default:
-							pageConn()
+			// 右内容区：标题行带分隔线，右页滚动，错误和底部按钮在滚动区外固定。
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill),
+				s.Padding(18, 18, 14), s.Gap(space5)).Children(func() {
+				ui.Row().Style(s.Padding(0, 0, space4, 0),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+					ui.Text(func() string {
+						if a.editingID == "" {
+							return "新建连接"
 						}
+						return "编辑连接"
+					}).Style(dlgTitle)
+				})
+				ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.formScroll).
+					Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(gutterRight(a.formScroll, 0), s.Justify(s.Start)).Children(func() {
+						ui.DynamicOn(a.formPage.Get, func(page int) {
+							switch page {
+							case 1:
+								pageProxy()
+							case 2:
+								pageTunnel()
+							default:
+								pageConn()
+							}
+						})
 					})
 				})
+				ui.Show(func() bool { return a.formErr.Get() != "" }, func() {
+					ui.Text(func() string { return a.formErr.Get() }).
+						Style(s.FontSize(textBody), s.TextColor(cRed))
+				})
+				dlgFooter(func() {
+					ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.formOpen.Set(false) })
+					ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveForm)
+				})
 			})
-		})
-		ui.Show(func() bool { return a.formErr.Get() != "" }, func() {
-			ui.Text(func() string { return a.formErr.Get() }).
-				Style(s.FontSize(textBody), s.TextColor(cRed))
-		})
-		ui.Row().Style(s.Gap(space5)).Children(func() {
-			ui.Spacer()
-			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.formOpen.Set(false) })
-			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveForm)
 		})
 	})
 	a.fwdEditDialog()
