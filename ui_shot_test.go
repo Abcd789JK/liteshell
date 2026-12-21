@@ -628,8 +628,8 @@ func TestUIShots(t *testing.T) {
 	}
 	tt.Close()
 	a.syncSettingSignals()
-	shot(t, "settings", a.settingsWindowView, 760, 760, "外观", "终端", "连接", "监控", "文件", "命令", "关于", "主题", "默认布局", "恢复默认布局")
-	shotDark(t, "settings-dark", a.settingsWindowView, 760, 760, true, "外观", "主题", "深色")
+	shot(t, "settings", a.settingsWindowView, 660, 660, "外观", "终端", "连接", "监控", "文件", "命令", "关于", "主题", "默认布局", "恢复默认布局")
+	shotDark(t, "settings-dark", a.settingsWindowView, 660, 660, true, "外观", "主题", "深色")
 	shotDark(t, "main-dark", a.view, 1440, 900, true, "系统信息", "快速连接", "名称", "文件夹", "用户名")
 	shotDark(t, "connwin-dark", a.connWindowView, 980, 640, true, "新建连接", "名称")
 	shotDark(t, "keywin-dark", a.keyWindowView, 760, 480, true, "新建密钥", "还没有登记的密钥")
@@ -649,11 +649,11 @@ func TestUIShots(t *testing.T) {
 		6: {"版本", "检查更新", "打开配置目录"},
 	} {
 		a.setPage.Set(page)
-		shot(t, "settings-"+setPages[page], a.settingsWindowView, 760, 760, want...)
+		shot(t, "settings-"+setPages[page], a.settingsWindowView, 660, 660, want...)
 	}
 	// 终端页不再双写标签：开关文字就是标签，重复说明灰字不回来。
 	a.setPage.Set(1)
-	ttSet := ui.NewTester(a.settingsWindowView, 700, 660)
+	ttSet := ui.NewTester(a.settingsWindowView, 660, 660)
 	ttSet.Frame()
 	for _, gone := range []string{"松开鼠标就复制到剪贴板", "右键直接粘贴", "随外观浅/深切换",
 		"留空用系统等宽字体。", "关掉一直用上面所选配色。", "焦点切换"} {

@@ -150,7 +150,7 @@ func (a *app) openSettings() {
 	a.syncSettingSignals()
 	win := mygo.NewWindow(mygo.WindowOptions{
 		BackgroundColor: windowBG,
-		Title:           "设置", Width: 700, Height: 660,
+		Title:           "设置", Width: 660, Height: 660,
 		MinWidth: 640, MinHeight: 440,
 		Content: ui.View(a.settingsWindowView),
 	})
