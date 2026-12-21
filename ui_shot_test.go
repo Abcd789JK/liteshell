@@ -454,7 +454,8 @@ func TestUIShots(t *testing.T) {
 	a.activeTab.Set("t1")
 	a.cmdInput.Set("docker p")
 	a.cmdSuggest.Set([]string{"docker ps", "docker ps -a", "docker pull"})
-	shot(t, "cmdsuggest", a.termPane, 900, 500, "docker ps", "Tab", "发送", "历史")
+	// 输入时不弹补全列表：候选算了也不显示，历史走「历史」按钮。
+	shot(t, "cmdtyping", a.termPane, 900, 500, "发送", "历史")
 	a.cmdSuggest.Set(nil)
 	a.cmdInput.Set("")
 	// 历史列表弹出：命令框上方，最近在前、重复只出一次。

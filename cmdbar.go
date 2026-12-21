@@ -1,4 +1,4 @@
-// 命令栏：输入框 + 历史（上下键/历史按钮列表）+ 补全下拉（Tab/点击）。
+// 命令栏：输入框 + 历史（上下键/历史按钮列表）+ Tab 补全（不弹列表）。
 // 历史存 exe 同目录 history.json，补全来源历史 > 快捷命令 > 常用词表。
 package main
 
@@ -44,42 +44,12 @@ func mixColor(a, b s.Color, t float32) s.Color {
 }
 
 // commandBar 命令输入框（终端列底部，>_ 前缀），回车发到当前标签。
-// 补全列表在输入框上方展开、终端让高，不被底部面板挡住。
+// 输入时不弹补全列表，历史点「历史」按钮看，Tab 仍补全第一项。
 func (a *app) commandBar() {
 	pal := a.cmdColors()
 	// 融合版：区底与终端同色，输入胶囊深一档浮在里面，整区高 40
-	//（上留 2、胶囊 32、下留 6；上方同色不用多留，下方与底栏隔开）。
-	// 补全列表在命令区上方，左右留 12 与胶囊对齐。
+	//（上留 6、胶囊 28、下留 6，上下肉眼对称）。
 	ui.Column().Style(s.Width(s.Fill), s.Gap(space2), s.Background(pal.bg)).Children(func() {
-		ui.Dynamic(func() {
-			list := a.cmdSuggest.Get()
-			if len(list) == 0 {
-				return
-			}
-			ui.Column().Style(s.Margin(0, space5, 0, space5), s.Padding(space2), s.Gap(0), s.Background(cPanel),
-				s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.12)})).Children(func() {
-				for i, sug := range list {
-					sug := sug
-					style := s.Of(s.Direction(s.Horizontal), s.Height(28),
-						s.Padding(0, 10), s.Gap(space4), s.Align(s.Center), s.Radius(radiusSmall),
-						s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
-					if i == 0 {
-						style = s.Of(style, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
-					}
-					ui.Row().Style(style).Focusable().Role(ui.RoleButton).Label(sug).
-						OnClick(func() { a.acceptSuggest(sug) }).
-						Children(func() {
-							ui.Text(sug).Style(mono, s.FontSize(textBody), s.TextColor(cText),
-								s.Grow(1), s.MinWidth(0), s.MaxLines(1)).TooltipTruncated().Description(sug)
-							if i == 0 {
-								ui.Text("Tab").Style(muted, mono, s.FontSize(textCaption),
-									s.NoShrink(true))
-							}
-						})
-				}
-			})
-		})
 		// 输入胶囊、发送、历史、断开、设置同一行，控件同高 28，上下留白各 6 肉眼对称。
 		ui.Row().Style(s.Padding(space3, space5, space3, space5), s.Gap(space4), s.Align(s.Center)).Children(func() {
 			// 点胶囊任意处（含 >_ 和留白）都聚焦输入框。
