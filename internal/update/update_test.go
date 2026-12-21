@@ -208,3 +208,48 @@ func TestPickAssetsBindsVersion(t *testing.T) {
 		t.Error("穿越名应拒绝")
 	}
 }
+
+func TestDownloadSuccessAndDirPerm(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("hello-update"))
+	}))
+	defer srv.Close()
+	dir := filepath.Join(t.TempDir(), "update")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path, err := Download(context.Background(), srv.URL, dir, "liteshell-0.3.5-windows-amd64.zip", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "hello-update" {
+		t.Fatalf("下载内容不对：%q err=%v", data, err)
+	}
+	if _, err := os.Stat(path + ".part"); !os.IsNotExist(err) {
+		t.Error("成功后不应残留 .part")
+	}
+	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm() != 0o700 {
+		t.Errorf("update 目录权限 = %o，期望 700", fi.Mode().Perm())
+	}
+	if _, err := Download(context.Background(), srv.URL, dir, "../evil.zip", nil); err == nil {
+		t.Error("带路径的文件名应拒绝")
+	}
+}
+
+func TestFetchTextAndParseVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("abc123  file.zip\n"))
+	}))
+	defer srv.Close()
+	got, err := FetchText(context.Background(), srv.URL)
+	if err != nil || got != "abc123  file.zip\n" {
+		t.Fatalf("FetchText = %q err=%v", got, err)
+	}
+	if v, ok := ParseVersion("v1.2.3"); !ok || v != [3]int{1, 2, 3} {
+		t.Errorf("ParseVersion v1.2.3 = %v %v", v, ok)
+	}
+	if _, ok := ParseVersion("not-a-version"); ok {
+		t.Error("非法版本应解析失败")
+	}
+}

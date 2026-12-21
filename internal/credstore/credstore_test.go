@@ -37,3 +37,39 @@ func TestProxyPasswordSeparate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 私钥口令与连接密码分开存；删除幂等；没存过取回 ErrNotFound。
+func TestKeyPassphraseSeparate(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockRestore()
+	if _, err := Get("none"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("没存过应 ErrNotFound，得到 %v", err)
+	}
+	if err := Set("c1", "login-pw"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetKeyPassphrase("k1", "key-pass"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := GetKeyPassphrase("k1"); err != nil || got != "key-pass" {
+		t.Fatalf("私钥口令不对：%q err=%v", got, err)
+	}
+	if got, err := Get("c1"); err != nil || got != "login-pw" {
+		t.Fatalf("连接密码被口令覆盖：%q err=%v", got, err)
+	}
+	if err := DeleteKeyPassphrase("k1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteKeyPassphrase("k1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetKeyPassphrase("k1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("删后应 ErrNotFound，得到 %v", err)
+	}
+	if err := Delete("c1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Delete("c1"); err != nil {
+		t.Fatal(err)
+	}
+}
