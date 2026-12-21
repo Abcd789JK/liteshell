@@ -295,7 +295,7 @@ func Dial(cfg Config) (*Session, error) {
 		if cfg.Proxy != nil {
 			jumpCfg.Proxy = cfg.Proxy // 代理在最外层，先拨跳板
 		}
-		jc, _, err := dialClient(jumpCfg, nil)
+		jc, _, err := dialClient(&jumpCfg, nil)
 		if err != nil {
 			name := jumpCfg.Name
 			if name == "" {
@@ -303,10 +303,13 @@ func Dial(cfg Config) (*Session, error) {
 			}
 			return nil, fmt.Errorf("跳板机「%s」连接失败: %w", name, err)
 		}
+		if !jumpCfg.deadline.IsZero() {
+			cfg.deadline = jumpCfg.deadline // 跳板确认暂停顺延的总截止带回来
+		}
 		via = jc
 		s.jumpClient = jc
 	}
-	client, fp, err := dialClient(cfg, via)
+	client, fp, err := dialClient(&cfg, via)
 	if err != nil {
 		if s.jumpClient != nil {
 			s.jumpClient.Close()
@@ -377,7 +380,7 @@ func (s *Session) openShell(timeout time.Duration) error {
 
 // dialClient 建一条 SSH 客户端连接；via 非空时经跳板 direct-tcpip 拨号。
 // 返回客户端与主机密钥指纹，主机密钥确认按 cfg.VerifyHostKey 各自生效。
-func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
+func dialClient(cfg *Config, via *ssh.Client) (*ssh.Client, string, error) {
 	var auth []ssh.AuthMethod
 	if cfg.Key != "" {
 		keyBytes, err := os.ReadFile(cfg.Key)
@@ -476,6 +479,7 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 	}()
 	timer := time.NewTimer(cfg.stageTimeout())
 	defer timer.Stop()
+	var pauseStart time.Time
 	for {
 		select {
 		case r := <-resCh:
@@ -485,8 +489,13 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 			}
 			return ssh.NewClient(r.conn, r.chans, r.reqs), fingerprint, nil
 		case <-pause:
+			pauseStart = time.Now()
 			timer.Stop()
 		case <-resume:
+			// 确认花的时间不算进总截止，不然确认久了开 shell 只剩 1ms。
+			if !cfg.deadline.IsZero() && !pauseStart.IsZero() {
+				cfg.deadline = cfg.deadline.Add(time.Since(pauseStart))
+			}
 			timer.Reset(cfg.stageTimeout())
 		case <-timer.C:
 			conn.Close()
