@@ -397,7 +397,7 @@ func (a *app) settingsWindowView() {
 }
 
 // setRow 一行设置：标签在控件上方左对齐小字，和连接表单同规格；
-// hint 是控件下的一句说明（可空）。开关类控件本身开关+文字一行不拆。
+// hint 是控件下的一句说明（可空），只留控件本身说不清的。
 func setRow(label, hint string, build func()) {
 	ui.Column().Style(s.Gap(space2)).Children(func() {
 		ui.Text(label).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
@@ -408,6 +408,21 @@ func setRow(label, hint string, build func()) {
 			ui.Text(hint).Style(s.FontSize(textCaption), s.TextColor(cMuted))
 		}
 	})
+}
+
+// setSwitch 开关行：开关旁的文字就是标签，不再在上面重复一遍。
+func setSwitch(label, hint string, sig *ui.Signal[bool]) {
+	ui.Column().Style(s.Gap(space2)).Children(func() {
+		ui.Switch(sig, label)
+		if hint != "" {
+			ui.Text(hint).Style(s.FontSize(textCaption), s.TextColor(cMuted))
+		}
+	})
+}
+
+// setDivider 设置页分组发丝线：一页里的几组设置靠它分开，不加组标题。
+func setDivider() {
+	ui.Box().Style(s.Height(1), s.Background(cDivider))
 }
 
 func (a *app) setPageAppearance() {
@@ -470,45 +485,38 @@ func (a *app) restoreDefaultLayout() {
 func (a *app) setPageTerminal() {
 	ui.Text("终端").Style(dlgTitle)
 	setRow("字号", "", func() {
-		ui.Button("−").Style(btn).Label("减小字号").OnClick(func() { a.stepFont(-1) })
+		ui.Button("−").Style(btn, s.Width(26), s.Padding(0)).Label("减小字号").OnClick(func() { a.stepFont(-1) })
 		ui.Text(func() string { return fmt.Sprintf("%.0f", a.setFont.Get()) }).
 			Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(28), s.TextAlign(s.Center))
-		ui.Button("＋").Style(btn).Label("增大字号").OnClick(func() { a.stepFont(1) })
+		ui.Button("＋").Style(btn, s.Width(26), s.Padding(0)).Label("增大字号").OnClick(func() { a.stepFont(1) })
 	})
-	setRow("字体", "留空用系统等宽字体。", func() {
+	setRow("字体", "", func() {
 		ui.TextInput(a.setFontFamily).Placeholder("系统等宽字体").
 			OnSubmit(func() { flushTextSetting("fontFamily") }).
 			Label("终端字体").OnFocusLeave(func() { flushTextSetting("fontFamily") }).
 			Style(inputStyle, s.Width(240))
 	})
-	setRow("光标样式", "对新开的标签生效。", func() {
+	setRow("光标样式", "", func() {
 		segmented(a.setCursor, "光标样式", "方块", "竖线", "下划线")
 	})
-	setRow("滚动回溯", "对新开的标签生效。", func() {
+	setRow("滚动回溯", "光标和回溯对新开的标签生效。", func() {
 		a.stepper("滚动回溯", a.setScrollback, 500, 50000, 500, "行")
 	})
-	setRow("选中自动复制", "", func() {
-		ui.Switch(a.setCopyOnSelect, "松开鼠标就复制到剪贴板")
-	})
-	setRow("右键粘贴", "关掉时右键是菜单（复制/粘贴/全选/清除）。", func() {
-		ui.Switch(a.setRightPaste, "右键直接粘贴")
-	})
+	setDivider()
+	setSwitch("选中自动复制", "", a.setCopyOnSelect)
+	setSwitch("右键粘贴", "关掉时右键出菜单。", a.setRightPaste)
+	setDivider()
 	setRow("配色方案", "", func() {
 		ui.SelectNamed(a.setScheme, a.setSchemeOpts, func(id string) string {
 			return termscheme.Lookup(id).Name
-		}).Label("配色方案").Style(inputStyle, s.Width(220), s.MinWidth(0))
+		}).Label("配色方案").Style(inputStyle, s.Width(240), s.MinWidth(0))
 	})
-	setRow("配色跟随外观", "关掉一直用上面所选配色。", func() {
-		ui.Switch(a.setSchemeFollow, "随外观浅/深切换")
-	})
-	setRow("焦点切换", "F6 在终端、命令框、底栏、工具栏之间轮换焦点，Shift+F6 反向。", nil)
-	// 配色预览：底色块 + 示例字 + 16 色点。
+	// 配色预览紧跟配色方案：底色块 + 示例字 + 16 色点，静态条不带阴影。
 	ui.DynamicOn(a.setScheme.Get, func(id string) {
 		sc := termscheme.Lookup(id)
 		ui.Row().Style(s.Padding(12, 16), s.Gap(space5),
-			s.Align(s.Center), s.Radius(radiusControl+2), s.Background(s.Hex(sc.Background)),
-			s.BorderWidth(1), s.BorderColor(cBorder),
-			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.10)})).Children(func() {
+			s.Align(s.Center), s.Radius(radiusControl), s.Background(s.Hex(sc.Background)),
+			s.BorderWidth(1), s.BorderColor(cBorder)).Children(func() {
 			ui.Text("root@server-1:~# ls").Style(mono, s.FontSize(textBody),
 				s.TextColor(s.Hex(sc.Foreground)), s.NoShrink(true))
 			ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
@@ -519,6 +527,10 @@ func (a *app) setPageTerminal() {
 			})
 		})
 	})
+	setSwitch("配色跟随外观", "", a.setSchemeFollow)
+	setDivider()
+	ui.Text("F6 轮换焦点，Shift+F6 反向。").
+		Style(s.FontSize(textCaption), s.TextColor(cMuted))
 }
 
 func (a *app) setPageConnection() {
@@ -529,15 +541,10 @@ func (a *app) setPageConnection() {
 	setRow("保活间隔", "0 为关。", func() {
 		a.stepper("保活间隔", a.setKeepalive, 0, 600, 5, "秒")
 	})
-	setRow("断线自动重连", "断开后等 3 秒重连，最多 5 次。", func() {
-		ui.Switch(a.setAutoRecon, "自动重连")
-	})
-	setRow("连接后关闭连接管理", "", func() {
-		ui.Switch(a.connCloseAfter, "连接后关闭窗口")
-	})
-	setRow("自动选中新标签", "", func() {
-		ui.Switch(a.setAutoSelect, "自动切到新标签")
-	})
+	setDivider()
+	setSwitch("断线自动重连", "断开后等 3 秒重连，最多 5 次。", a.setAutoRecon)
+	setSwitch("连接后关闭连接管理", "", a.connCloseAfter)
+	setSwitch("自动选中新标签", "", a.setAutoSelect)
 }
 
 func (a *app) setPageMonitor() {
@@ -545,7 +552,7 @@ func (a *app) setPageMonitor() {
 	setRow("刷新间隔", "磁盘固定 30 秒一轮。", func() {
 		segmented(a.setInterval, "刷新间隔", "关闭", "1 秒", "2 秒", "3 秒", "5 秒")
 	})
-	setRow("进程表行数", "点表头切换排序。", func() {
+	setRow("进程表行数", "", func() {
 		a.stepper("进程表行数", a.setProcRows, 3, 15, 1, "行")
 	})
 	setRow("历史图点数", "", func() {
@@ -555,12 +562,9 @@ func (a *app) setPageMonitor() {
 
 func (a *app) setPageFiles() {
 	ui.Text("文件").Style(dlgTitle)
-	setRow("跟随终端 cd", "每个标签工具栏上也能单独开关。", func() {
-		ui.Switch(a.setFollow, "默认跟随终端目录")
-	})
-	setRow("显示隐藏文件", "", func() {
-		ui.Switch(a.setShowHidden, "显示以 . 开头的文件和目录")
-	})
+	setSwitch("跟随终端 cd", "每个标签工具栏上也能单独开关。", a.setFollow)
+	setSwitch("显示隐藏文件", "", a.setShowHidden)
+	setDivider()
 	setRow("下载默认目录", "默认桌面 LiteShell 文件夹，留空每次选。", func() {
 		ui.TextInput(a.setDownloadDir).Placeholder("每次弹窗选").
 			OnSubmit(func() { flushTextSetting("downloadDir") }).
@@ -577,25 +581,18 @@ func (a *app) setPageFiles() {
 			}()
 		})
 	})
-	setRow("传输完成提示", "", func() {
-		ui.Switch(a.setTransferNote, "完成后发系统通知")
-	})
-	setRow("并行传输数", "其余排队。", func() {
+	setDivider()
+	setSwitch("传输完成提示", "", a.setTransferNote)
+	setRow("并行传输数", "", func() {
 		a.stepper("并行传输数", a.setConcurrency, 1, 8, 1, "个")
 	})
 }
 
 func (a *app) setPageCommands() {
 	ui.Text("命令").Style(dlgTitle)
-	setRow("危险命令确认", "只拦名字带 ⚠️ 的快捷命令，命令框手输不拦。", func() {
-		ui.Switch(a.setDanger, "发送前先确认")
-	})
-	setRow("关闭窗口确认", "", func() {
-		ui.Switch(a.setConfirmWindow, "关闭窗口前先确认")
-	})
-	setRow("关闭标签确认", "", func() {
-		ui.Switch(a.setConfirmSession, "关闭标签前先确认")
-	})
+	setSwitch("危险命令确认", "只拦名字带 ⚠️ 的快捷命令，命令框手输不拦。", a.setDanger)
+	setSwitch("关闭窗口确认", "", a.setConfirmWindow)
+	setSwitch("关闭标签确认", "", a.setConfirmSession)
 }
 
 func (a *app) setPageAbout() {
@@ -647,7 +644,7 @@ func (a *app) stepper(name string, sig *ui.Signal[int], lo, hi, step int, unit s
 		}
 		sig.Set(min(max(sig.Peek()+dir*n, lo), hi))
 	}
-	ui.Button("−").Style(btn).Label("减小" + name).OnClick(func() { stepBy(-1) })
+	ui.Button("−").Style(btn, s.Width(26), s.Padding(0)).Label("减小" + name).OnClick(func() { stepBy(-1) })
 	ui.TextInput(text).OnSubmit(commit).
 		Label(name).Tooltip("可直接输入，Shift+点击步长 ×10").
 		OnFocus(func(in bool) {
@@ -657,7 +654,7 @@ func (a *app) stepper(name string, sig *ui.Signal[int], lo, hi, step int, unit s
 			}
 		}).
 		Style(inputStyle, mono, s.Width(64), s.TextAlign(s.Center))
-	ui.Button("＋").Style(btn).Label("增大" + name).OnClick(func() { stepBy(1) })
+	ui.Button("＋").Style(btn, s.Width(26), s.Padding(0)).Label("增大" + name).OnClick(func() { stepBy(1) })
 	ui.Text(unit).Style(s.FontSize(textBody), s.TextColor(cMuted))
 }
 

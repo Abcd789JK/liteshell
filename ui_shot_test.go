@@ -641,7 +641,7 @@ func TestUIShots(t *testing.T) {
 	a.cfg.Keys = nil
 	a.keyVer.Set(a.keyVer.Peek() + 1)
 	for page, want := range map[int][]string{
-		1: {"字号", "字体", "光标样式", "滚动回溯", "选中自动复制", "右键粘贴", "配色方案", "默认深灰", "配色跟随外观"},
+		1: {"字号", "字体", "光标样式", "滚动回溯", "选中自动复制", "右键粘贴", "配色方案", "默认深灰", "配色跟随外观", "F6 轮换焦点，Shift+F6 反向。"},
 		2: {"连接超时", "保活间隔", "断线自动重连", "连接后关闭连接管理", "自动选中新标签"},
 		3: {"刷新间隔", "进程表行数", "历史图点数"},
 		4: {"跟随终端 cd", "显示隐藏文件", "下载默认目录", "传输完成提示", "并行传输数"},
@@ -651,6 +651,17 @@ func TestUIShots(t *testing.T) {
 		a.setPage.Set(page)
 		shot(t, "settings-"+setPages[page], a.settingsWindowView, 760, 760, want...)
 	}
+	// 终端页不再双写标签：开关文字就是标签，重复说明灰字不回来。
+	a.setPage.Set(1)
+	ttSet := ui.NewTester(a.settingsWindowView, 700, 660)
+	ttSet.Frame()
+	for _, gone := range []string{"松开鼠标就复制到剪贴板", "右键直接粘贴", "随外观浅/深切换",
+		"留空用系统等宽字体。", "关掉一直用上面所选配色。", "焦点切换"} {
+		if ttSet.HasText(gone) {
+			t.Errorf("设置终端页不应再显示 %q", gone)
+		}
+	}
+	ttSet.Close()
 	a.setPage.Set(6)
 	// 在线升级：假 Release 注入发现新版与下载中两态。
 	a.upd.rel = &update.Release{Tag: "v0.3.0", Body: "示例更新说明：监控改版与传输表格。", Assets: []update.Asset{
