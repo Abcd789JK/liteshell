@@ -23,8 +23,7 @@ const (
 	bottomCommands
 )
 
-// bottomBarH 底栏收起后只剩页签条的高度：上下边距 2 + 轨道内距 2
-// + 页签 23 + 底边框 1。
+// bottomBarH 底栏收起后只剩页签条的高度：上下边距 2 + 页签 27 + 底边框 1。
 const bottomBarH = 32
 
 // toggleBottom 收起/展开底部面板：收起只留页签条，终端吃满；
@@ -52,7 +51,8 @@ func (a *app) bottomPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(cPanel)).Children(func() {
 		ui.Row().Style(s.Padding(2, 10), s.Align(s.Center), s.NoShrink(true),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder)).Children(func() {
-			ui.Row().Style(bottomTabTrack).Children(func() {
+			// 页签无外层胶囊：选中灰片、其余无底，图标保留。
+			ui.Row().Style(s.Direction(s.Horizontal), s.Gap(space1), s.NoShrink(true)).Children(func() {
 				a.bottomTabBtn(bottomFiles, iconFolder, "文件", true)
 				a.bottomTabBtn(bottomTransfers, iconTransfer, "传输", false)
 				a.bottomTabBtn(bottomCommands, iconCommand, "命令", false)

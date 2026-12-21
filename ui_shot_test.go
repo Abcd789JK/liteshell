@@ -488,9 +488,9 @@ func TestUIShots(t *testing.T) {
 	if send.X < 245 {
 		t.Errorf("命令框不应横跨监控栏 send.X=%v", send.X)
 	}
-	// 页签条：页签高 23，整条 32。
-	if fileTab.H < 23 || fileTab.H > 25 {
-		t.Errorf("底部页签高度应为 23 左右，实际 %v", fileTab.H)
+	// 页签条：无外层胶囊，页签高 27，整条 32。
+	if fileTab.H < 27 || fileTab.H > 29 {
+		t.Errorf("底部页签高度应为 27 左右，实际 %v", fileTab.H)
 	}
 	ttCmd.Close()
 	a.tabs.Set(nil)

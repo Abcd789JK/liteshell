@@ -18,7 +18,6 @@ var (
 	cMaterial     = s.LightDark(s.Hex("#EEF0F3"), s.Hex("#232326")) // 侧栏材质底
 	cToolbar      = s.LightDark(s.Hex("#E8EAEE"), s.Hex("#26262A")) // 顶部工具栏实色底
 	cTrack        = s.LightDark(s.Hex("#E6E8EC"), s.Hex("#1F1F22")) // 分段控件轨道
-	cSegSel       = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#48484A")) // 分段选中片，深色提亮不和轨道同色
 	cPanel        = s.LightDark(s.Hex("#FFFFFF"), s.Hex("#2C2C2E")) // 内容面板
 	cBorder       = s.LightDark(s.Hex("#DFE2E7"), s.Hex("#3A3A3C")) // 结构边框
 	cBorderStrong = s.LightDark(s.Hex("#7A7F87"), s.Hex("#8A8F98")) // 输入框/按钮边界，非文本对比达 3:1
@@ -253,20 +252,18 @@ var (
 	bar = s.Of(s.Padding(4, 10), s.Gap(space3), s.Align(s.Center), s.Background(cToolbar),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder))
 
-	// 底部页签：分段胶囊，灰轨道 + 选中白片微阴影。页签高 24（点击区下限），
-	// 轨道 28，页签条整条 37（轨道 28 + 外层上下内边距 4 + 分隔线 1）。
-	bottomTabTrack = s.Of(s.Direction(s.Horizontal), s.Padding(space1), s.Gap(space1),
-		s.Radius(radiusControl+2), s.Background(cTrack), s.NoShrink(true))
-	// Height 23 固定：页签高不随字体行高变，没中文字体的机器上也保持点击区。
+	// 底部页签：无外层胶囊，选中灰片、其余无底。页签高 27，
+	// 页签条整条 32（上下内边距 2 + 页签 27 + 分隔线 1）。
+	// Height 27 固定：页签高不随字体行高变，没中文字体的机器上也保持点击区。
 	bottomTabItem = s.Of(s.Direction(s.Horizontal), s.Padding(1, 12, 1, 10), s.Gap(space3), s.Align(s.Center), s.NoShrink(true),
-		s.Height(23),
+		s.Height(27),
 		s.Cursor(s.CursorPointer), s.TextColor(cMuted), s.FontSize(textBody), s.Radius(radiusControl),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.TextColor(cText)),
 		s.Pressed(s.Background(cPressed)), s.Focused(s.Background(cHover), s.TextColor(cText)))
 	bottomTabOn = s.Of(bottomTabItem, s.TextColor(cText),
-		s.Background(cSegSel), s.Shadow(s.BoxShadow{Blur: 4, Color: s.RGBA(0, 0, 0, 0.12)}),
-		s.Hover(s.Background(cSegSel)), s.Pressed(s.Background(cSegSel)))
+		s.Background(cTrack),
+		s.Hover(s.Background(cTrack)), s.Pressed(s.Background(cTrack)))
 
 	// 目录树行。
 	treeRow = s.Of(s.Direction(s.Horizontal), s.Height(treeRowH), s.Padding(0, space3), s.Gap(space2),
@@ -336,18 +333,17 @@ func schemeTheme(id string) *terminal.Theme {
 // searchRow 搜索框外层行：输入框无边框，外层行是框；不画焦点框。
 var searchRow = s.Of(inputStyle, s.Padding(0, space4), s.Gap(space3), s.Align(s.Center))
 
-// segmented 分段控件：自绘成底栏页签同款（轨道 12/片 10），
-// label 是组名给读屏，选项文字就是可见标签。
+// segmented 分段控件：与底栏页签同款，无外层轨道，选中灰片、其余无底，
+// 选中一眼能认。label 是组名给读屏，选项文字就是可见标签。
 func segmented(selected *ui.Signal[int], label string, labels ...string) {
 	parts := ui.SegmentedBase(selected)
-	parts.Group.Style(bottomTabTrack).Label(label).Children(func() {
+	parts.Group.Style(s.Direction(s.Horizontal), s.Gap(space1), s.NoShrink(true)).Label(label).Children(func() {
 		for i, lb := range labels {
-			parts.Segment().Style(bottomTabItem, s.Padding(space1, space5, space1, space5),
+			parts.Segment().Style(bottomTabItem, s.Height(23), s.Padding(space1, space5, space1, space5),
 				s.Dynamic(func() s.Attr {
 					if selected.Get() == i {
-						return s.Of(s.Background(cSegSel), s.TextColor(cText),
-							s.Shadow(s.BoxShadow{Blur: 4, Color: s.RGBA(0, 0, 0, 0.12)}),
-							s.Hover(s.Background(cSegSel)), s.Pressed(s.Background(cSegSel)))
+						return s.Of(s.Background(cTrack), s.TextColor(cText),
+							s.Hover(s.Background(cTrack)), s.Pressed(s.Background(cTrack)))
 					}
 					return s.Of()
 				})).
