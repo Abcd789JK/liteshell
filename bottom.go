@@ -867,6 +867,12 @@ func isCancelErr(err error) bool { return errors.Is(err, context.Canceled) }
 // finishTransfer 收尾一条传输并刷新列表（后台可调用）。
 func (a *app) finishTransfer(id int64, err error) {
 	a.transfers.Finish(id, err)
+	if err == nil {
+		// 成功不需要重试入口，删 job 防只增不减（审核 29）。
+		a.transferJobsMu.Lock()
+		delete(a.transferJobs, id)
+		a.transferJobsMu.Unlock()
+	}
 	a.refreshTransfers()
 	if err == nil && a.getSettings().TransferNotify {
 		name := ""

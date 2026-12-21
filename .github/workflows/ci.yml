@@ -28,6 +28,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: 安装 Go（版本按 go.mod）
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -53,8 +55,8 @@ jobs:
       # 平台相关 breakage 提前暴露，不等发版构建才红
       - name: 跨平台 go vet（windows/darwin）
         run: |
-          GOOS=windows go vet ./internal/...
-          GOOS=darwin go vet ./internal/...
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
 
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...

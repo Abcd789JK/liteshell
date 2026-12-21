@@ -28,7 +28,7 @@ type Config struct {
 	Timeout time.Duration
 	// Keepalive 保活间隔，>0 时连接成功后定时发 keepalive 请求；<=0 关。
 	Keepalive time.Duration
-	// VerifyHostKey 核对主机密钥指纹，返回错误就断开；nil 时只记录不校验。
+	// VerifyHostKey 核对主机密钥指纹，返回错误就断开；nil 时拒绝连接（fail-closed，审核 22）。
 	VerifyHostKey func(hostport, fingerprint string) error
 	// Jump 跳板机参数，设了就先连跳板再经它拨目标；跳板自身不能再带跳板。
 	Jump *Config
@@ -165,6 +165,40 @@ func keepaliveLoop(done <-chan struct{}, interval time.Duration, send func() err
 	}
 }
 
+// limitedBuffer 输出上限缓冲：超限截断并记标记（审核 27）。
+type limitedBuffer struct {
+	buf       []byte
+	truncated bool
+}
+
+const maxCmdOutput = 4 << 20
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if remain := maxCmdOutput - len(b.buf); remain > 0 {
+		if len(p) > remain {
+			b.buf = append(b.buf, p[:remain]...)
+			b.truncated = true
+		} else {
+			b.buf = append(b.buf, p...)
+		}
+	} else {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+// runLimited 跑命令合并输出，上限 4MB，超限报错不撑爆内存。
+func runLimited(sess *ssh.Session, cmd string) ([]byte, error) {
+	var buf limitedBuffer
+	sess.Stdout = &buf
+	sess.Stderr = &buf
+	err := sess.Run(cmd)
+	if buf.truncated {
+		return buf.buf, fmt.Errorf("命令输出超过 4MB，已截断")
+	}
+	return buf.buf, err
+}
+
 // Run 在同一连接上另开会话跑一条命令（监控采集、无头测试用），10 秒超时。
 func (s *Session) Run(cmd string) (string, error) {
 	return s.RunTimeout(cmd, 10*time.Second)
@@ -184,7 +218,7 @@ func (s *Session) RunTimeout(cmd string, timeout time.Duration) (string, error) 
 	}
 	ch := make(chan result, 1)
 	go func() {
-		out, err := sess.CombinedOutput(cmd)
+		out, err := runLimited(sess, cmd)
 		ch <- result{out, err}
 	}()
 	if timeout <= 0 {
@@ -214,7 +248,7 @@ func (s *Session) RunCtx(ctx context.Context, cmd string) (string, error) {
 	}
 	ch := make(chan result, 1)
 	go func() {
-		out, err := sess.CombinedOutput(cmd)
+		out, err := runLimited(sess, cmd)
 		ch <- result{out, err}
 	}()
 	select {
@@ -350,11 +384,18 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 		// 同一密码只试一次，错了不再换一种方法重发，免得触发 fail2ban。
 		tried := false
 		auth = append(auth, ssh.KeyboardInteractive(
-			func(_, _ string, questions []string, _ []bool) ([]string, error) {
+			func(_, _ string, questions []string, echos []bool) ([]string, error) {
 				answers := make([]string, len(questions))
-				if len(answers) > 0 {
-					tried = true
-					answers[0] = cfg.Password // 只答第一个问题，其余留空
+				// 密码全程只发一次（审核 25）：多轮挑战第二轮不再把
+				// 密码当 OTP 重发；只答 echo=false 的问题。
+				if !tried {
+					for i := range questions {
+						if i < len(echos) && !echos[i] {
+							tried = true
+							answers[i] = cfg.Password
+							break
+						}
+					}
 				}
 				return answers, nil
 			}))
@@ -377,7 +418,7 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 		HostKeyCallback: func(hostport string, _ net.Addr, key ssh.PublicKey) error {
 			fingerprint = ssh.FingerprintSHA256(key)
 			if cfg.VerifyHostKey == nil {
-				return nil
+				return fmt.Errorf("未设置主机密钥校验，拒绝连接")
 			}
 			pause <- struct{}{}
 			defer func() { resume <- struct{}{} }()

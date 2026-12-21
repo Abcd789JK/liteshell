@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -35,12 +36,16 @@ func (a *app) openKeyWindow() {
 	})
 }
 
-// keyInfoCache 缓存私钥解析结果（类型/指纹），文件变了靠路径+登记 ID 区分，
-// 登记增删时 refreshConns 会 bump keyVer 触发重画，缓存条目按 ID 复用。
+// keyInfoCache 缓存私钥解析结果（类型/指纹），键带文件 mtime+size，
+// 原地替换私钥文件后自动失效（审核 32）。
 var keyInfoCache = map[string]string{}
 
 func keyInfoText(e store.KeyEntry) string {
-	if v, ok := keyInfoCache[e.ID+"|"+e.Path]; ok {
+	key := e.ID + "|" + e.Path
+	if fi, err := os.Stat(e.Path); err == nil {
+		key += "|" + fi.ModTime().String() + "|" + fmt.Sprint(fi.Size())
+	}
+	if v, ok := keyInfoCache[key]; ok {
 		return v
 	}
 	info, err := keyfile.Parse(e.Path, "")
@@ -53,7 +58,7 @@ func keyInfoText(e store.KeyEntry) string {
 	default:
 		text = "读不了：" + err.Error()
 	}
-	keyInfoCache[e.ID+"|"+e.Path] = text
+	keyInfoCache[key] = text
 	return text
 }
 
@@ -280,7 +285,11 @@ func (a *app) doDeleteKey() {
 	if err := credstore.DeleteKeyPassphrase(id); err != nil {
 		a.alertsKey.errorRaw("凭据库口令条目没删掉", errHuman, err.Error())
 	}
-	delete(keyInfoCache, id)
+	for k := range keyInfoCache {
+		if strings.HasPrefix(k, id+"|") {
+			delete(keyInfoCache, k)
+		}
+	}
 	if a.keySel.Peek() == id {
 		a.keySel.Set("")
 	}

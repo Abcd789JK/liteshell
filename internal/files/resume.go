@@ -86,7 +86,9 @@ func resumeOffset(partSize int64, partMod, srcMod time.Time, srcSize int64, note
 	if partSize <= 0 {
 		return 0
 	}
-	if partSize > srcSize || srcMod.After(partMod) {
+	// meta 已精确匹配（调用方保证）时不再比 part mtime：
+	// 两台机器时钟偏差会让续传永远从头（审核 45）。只防 part 比源大。
+	if partSize > srcSize {
 		if note != nil {
 			note("源文件已变化，已从头传输")
 		}
@@ -434,6 +436,9 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 		}
 	}
 	err = copyCtx(ctx, dst, src, offset, info.Size(), progress)
+	if err == nil {
+		err = dst.Sync() // rename 前落盘，断电不留零长度目标（审核 44）
+	}
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
@@ -449,6 +454,10 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	}
 	if err := os.Rename(part, local); err != nil {
 		return err
+	}
+	if d, err := os.Open(filepath.Dir(local)); err == nil {
+		_ = d.Sync()
+		d.Close()
 	}
 	_ = os.Remove(part + ".meta")
 	return nil

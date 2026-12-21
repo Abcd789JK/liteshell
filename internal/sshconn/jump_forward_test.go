@@ -229,7 +229,7 @@ func freePort(t *testing.T) int {
 }
 
 func baseCfg(port int) Config {
-	return Config{Host: "127.0.0.1", Port: port, User: "root", Password: "pw", Timeout: 5 * time.Second}
+	return Config{Host: "127.0.0.1", Port: port, User: "root", Password: "pw", Timeout: 5 * time.Second, VerifyHostKey: func(string, string) error { return nil }}
 }
 
 func TestDialViaJump(t *testing.T) {

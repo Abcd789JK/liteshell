@@ -173,7 +173,7 @@ func startFakeHTTPProxy(t *testing.T, user, pass string) *fakeProxy {
 
 func proxyCfg(target *fakeSSH, p *Proxy) Config {
 	return Config{Host: "127.0.0.1", Port: target.port(), User: "root",
-		Password: "pw", Timeout: 5 * time.Second, Proxy: p}
+		Password: "pw", Timeout: 5 * time.Second, Proxy: p, VerifyHostKey: func(string, string) error { return nil }}
 }
 
 func TestDialViaSocks5NoAuth(t *testing.T) {
@@ -236,7 +236,7 @@ func TestDialProxyPlusJump(t *testing.T) {
 	target := startFakeSSH(t)
 	px := startFakeSocks5(t, "", "")
 	cfg := proxyCfg(target, &Proxy{Type: "socks5", Host: "127.0.0.1", Port: px.port})
-	cfg.Jump = &Config{Name: "跳板", Host: "127.0.0.1", Port: jump.port(), User: "root", Password: "pw"}
+	cfg.Jump = &Config{Name: "跳板", Host: "127.0.0.1", Port: jump.port(), User: "root", Password: "pw", VerifyHostKey: func(string, string) error { return nil }}
 	s, err := Dial(cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/update"
 	"github.com/egoist/mygo"
@@ -101,8 +102,10 @@ func (a *app) downloadUpdate(asset update.Asset) {
 			}
 			dir = filepath.Join(home, "Downloads")
 		}
+		lastReport := time.Time{}
 		path, err := update.Download(ctx, asset.URL, dir, asset.Name, func(done, total int64) {
-			if total > 0 {
+			if total > 0 && (done >= total || time.Since(lastReport) >= 150*time.Millisecond) {
+				lastReport = time.Now()
 				p := float64(done) / float64(total)
 				mygo.RunOnMain(func() { u.progress.Set(p) })
 			}
