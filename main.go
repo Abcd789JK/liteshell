@@ -1794,12 +1794,19 @@ func (a *app) formDialog() {
 						} else if a.editingID != "" {
 							ph = "留空不改已保存的密码"
 						}
-						// 用户名、密码上下排：和密钥模式（用户名行 + 路径行）同高，切换不跳。
+						// 用户名、密码上下排左列宽（与名称/主机同宽）：和密钥模式
+						// （用户名行 + 路径行）同高，切换不跳；满宽没必要，内容都短。
 						ui.Column().Style(s.Gap(space4)).Children(func() {
-							colInput("用户名", "用户名", a.fUser, "root")
-							fieldCol("密码", s.Width(s.Fill), func() {
-								a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(ph).Label("密码").
-									Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+							pair(func() {
+								colInput("用户名", "用户名", a.fUser, "root")
+								ui.Box().Style(s.Width(160), s.NoShrink(true))
+							})
+							pair(func() {
+								fieldCol("密码", s.Grow(1), func() {
+									a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(ph).Label("密码").
+										Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+								})
+								ui.Box().Style(s.Width(160), s.NoShrink(true))
 							})
 						})
 						ui.Text("保存在系统凭据库，不写入配置文件。").Style(smallText)
