@@ -776,7 +776,12 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 			}
 			continue
 		}
-		if t.files.Exists(remote) {
+		exists, exErr := t.files.ExistsErr(remote)
+		if exErr != nil {
+			errorDialogRaw("检查远程文件失败", remote+" 是否存在没查清，为防误覆盖已跳过。", exErr.Error())
+			continue
+		}
+		if exists {
 			kind := "文件"
 			if info.IsDir() {
 				kind = "文件夹"

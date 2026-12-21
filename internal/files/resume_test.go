@@ -497,3 +497,27 @@ func TestCopyCtxCancelInterruptsBlockedRead(t *testing.T) {
 		t.Fatal("取消没打断阻塞读")
 	}
 }
+
+// 重命名不覆盖已有目标、禁 ./..（审核 19）；目录目标碰撞预检（审核 16）。
+func TestRenameGuardsAndCollisions(t *testing.T) {
+	c := memClient(t)
+	if err := c.WriteFile("/a.txt", []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteFile("/b.txt", []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rename("/a.txt", "/b.txt"); err == nil {
+		t.Error("重命名到已存在目标应报错")
+	}
+	if err := c.Rename("/a.txt", "/.."); err == nil {
+		t.Error("重命名到 .. 应报错")
+	}
+	if ok, err := c.ExistsErr("/nope.txt"); ok || err != nil {
+		t.Errorf("不存在应 (false,nil), got (%v,%v)", ok, err)
+	}
+	items := []string{"/x/A.txt", "/x/a.txt"}
+	if err := checkCollisions(items, func(s string) string { return s }); err == nil {
+		t.Error("大小写碰撞应报错")
+	}
+}

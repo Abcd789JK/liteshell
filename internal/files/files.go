@@ -480,10 +480,23 @@ func (c *Client) invalidateTree(dir string) {
 	c.gen[dir]++
 }
 
-// Exists 远程路径在不在。
+// Exists 远程路径在不在（检查失败也算不在，粗略判断用）。
 func (c *Client) Exists(p string) bool {
+	ok, _ := c.ExistsErr(p)
+	return ok
+}
+
+// ExistsErr 区分「不存在」与「检查失败」：覆盖确认前用，
+// 权限/网络错误不能当不存在跳过确认（审核 19）。
+func (c *Client) ExistsErr(p string) (bool, error) {
 	_, err := c.c.Stat(p)
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
 }
 
 func (c *Client) Mkdir(p string) error {
@@ -492,6 +505,15 @@ func (c *Client) Mkdir(p string) error {
 	return err
 }
 func (c *Client) Rename(old, new string) error {
+	base := path.Base(new)
+	if base == "." || base == ".." || base == "/" || base == "" {
+		return fmt.Errorf("新名字不合法：%s", base)
+	}
+	if ok, err := c.ExistsErr(new); err != nil {
+		return fmt.Errorf("检查目标是否存在失败：%w", err)
+	} else if ok {
+		return fmt.Errorf("目标已存在：%s", new)
+	}
 	err := c.c.Rename(old, new)
 	c.invalidateTree(old)
 	c.Invalidate(Parent(new))
@@ -630,6 +652,11 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 			total += info.Size()
 		}
 	}
+	if err := checkCollisions(items, func(it dirItem) string {
+		return LocalTarget(localBase, remote, it.remote)
+	}); err != nil {
+		return err
+	}
 	var done int64
 	for _, it := range items {
 		local := LocalTarget(localBase, remote, it.remote)
@@ -686,6 +713,11 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	if err := checkCollisions(items, func(it item) string {
+		return RemoteTarget(remoteBase, local, it.local)
+	}); err != nil {
 		return err
 	}
 	var done int64
@@ -791,4 +823,19 @@ func (c *Client) WriteFileChecked(remote string, data []byte, baseline string) e
 		}
 	}
 	return c.WriteFile(remote, data)
+}
+
+// checkCollisions 目录传输预检：净化/大小写折叠后目标重名的先报错，
+// 不传到一半静默覆盖（审核 16）。
+func checkCollisions[T any](items []T, target func(T) string) error {
+	seen := map[string]string{}
+	for _, it := range items {
+		tg := target(it)
+		key := strings.ToLower(tg)
+		if prev, ok := seen[key]; ok && prev != tg {
+			return fmt.Errorf("目录里有名字冲突（净化或大小写折叠后同名）：%s 与 %s，改名后再传", prev, tg)
+		}
+		seen[key] = tg
+	}
+	return nil
 }
