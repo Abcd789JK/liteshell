@@ -930,7 +930,7 @@ func (a *app) termPane() {
 					return
 				}
 				if len(a.tabs.Get()) > 0 {
-					a.iconBtnSized(iconFolder, "连接管理", 18, func() bool { return true }, a.openConnWindow, &a.toolbarEl)
+					a.iconBtnSized(iconFolder, "连接管理", 21, func() bool { return true }, a.openConnWindow, &a.toolbarEl)
 				} else {
 					ui.Button("连接管理").Style(btn).Ref(&a.toolbarEl).OnClick(a.openConnWindow)
 				}
