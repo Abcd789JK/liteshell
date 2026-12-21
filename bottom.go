@@ -901,10 +901,11 @@ func (a *app) refreshTransfers() {
 	})
 }
 
-// servicesPane 服务页签：systemd 运行中/失败服务，失败排前面。
+// servicesPane 服务页签：状态胶囊墙，失败红底排前面。
 // 数据跟监控慢频采（30 秒），非 systemd 机器显示空状态。
 func (a *app) servicesPane() {
-	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(space4, space5), s.Gap(space3)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill),
+		s.Padding(space4, space5), s.Gap(space3)).Children(func() {
 		ui.Dynamic(func() {
 			svcs := a.mon().services
 			if len(svcs) == 0 {
@@ -917,29 +918,42 @@ func (a *app) servicesPane() {
 					failed++
 				}
 			}
-			title := fmt.Sprintf("%d 运行中", len(svcs)-failed)
-			if failed > 0 {
-				title += fmt.Sprintf(" · %d 失败", failed)
-			}
-			ui.Text(title).Style(smallText, s.MaxLines(1))
+			// 汇总行：绿点计数 + 失败红字，右侧注明刷新节奏。
+			ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(7), s.Height(7), s.Radius(4),
+					s.Background(cGreen), s.NoShrink(true))
+				ui.Text(fmt.Sprintf("%d 运行中", len(svcs)-failed)).
+					Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
+				if failed > 0 {
+					ui.Row().Style(s.Width(7), s.Height(7), s.Radius(4),
+						s.Background(cRed), s.NoShrink(true), s.Margin(0, 0, 0, space3))
+					ui.Text(fmt.Sprintf("%d 失败", failed)).
+						Style(s.FontSize(textCaption), s.TextColor(cRed), s.MaxLines(1))
+				}
+				ui.Spacer()
+				ui.Text("每 30 秒刷新").Style(smallText, s.MaxLines(1))
+			})
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
 				Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-				ui.Column().Style(s.Gap(2)).Children(func() {
+				// 胶囊墙：圆点表状态、名字等宽，失败红底；宽面板自动多列。
+				ui.Row().Style(s.Wrap(true), s.Gap(space2)).Children(func() {
 					for _, pass := range []bool{true, false} {
 						for _, sv := range svcs {
 							if (sv.State == "failed") != pass {
 								continue
 							}
-							color, state := cText, "运行中"
+							dot, bg, fg := cGreen, cPanel, cText
 							if sv.State == "failed" {
-								color, state = cRed, "失败"
+								dot, bg, fg = cRed, cErrBg, cRed
 							}
-							ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Height(monRowH)).Children(func() {
+							ui.Row().Style(s.Gap(space2), s.Align(s.Center),
+								s.Padding(5, 10), s.Background(bg),
+								s.BorderWidth(1), s.BorderColor(cBorder),
+								s.Radius(14), s.NoShrink(true)).Children(func() {
+								ui.Row().Style(s.Width(7), s.Height(7), s.Radius(4),
+									s.Background(dot), s.NoShrink(true))
 								ui.Text(sv.Name).Style(mono, s.FontSize(textCaption),
-									s.TextColor(color), s.Grow(1), s.MinWidth(0),
-									s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
-								ui.Text(state).Style(s.FontSize(textCaption),
-									s.TextColor(color), s.NoShrink(true), s.MaxLines(1))
+									s.TextColor(fg), s.MaxLines(1))
 							})
 						}
 					}
