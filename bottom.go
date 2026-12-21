@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Abcd789JK/liteshell/internal/commands"
 	"github.com/Abcd789JK/liteshell/internal/dirtree"
@@ -713,6 +715,19 @@ func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string,
 	a.refreshTransfers()
 	go func() {
 		defer recoverPanic("传输")
+		// 同一本地目标的下载在队列层先串行：第二个保持排队状态等
+		// 第一个完成，不占并行槽、不共写同一 .part。
+		if dir == transfers.Download && local != "" {
+			release, err := a.targetGate().acquire(ctx, local)
+			if err != nil {
+				a.finishTransfer(id, err)
+				if done != nil {
+					done(err)
+				}
+				return
+			}
+			defer release()
+		}
 		err := a.transferQueue.RunContext(ctx, func() error {
 			a.transfers.MarkRunning(id)
 			a.refreshTransfers()
@@ -723,6 +738,58 @@ func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string,
 			done(err)
 		}
 	}()
+}
+
+// targetGate 同一本地目标的传输串行门：按归一后的路径认目标，
+// 大小写与斜杠方向不同也算同一个（Windows 路径两种写法都可能出现）。
+type targetGate struct {
+	mu sync.Mutex
+	m  map[string]*gateSlot
+}
+
+type gateSlot struct {
+	sem  chan struct{}
+	refs int
+}
+
+func newTargetGate() *targetGate {
+	return &targetGate{m: map[string]*gateSlot{}}
+}
+
+func (a *app) targetGate() *targetGate {
+	a.transferJobsMu.Lock()
+	defer a.transferJobsMu.Unlock()
+	if a.transferGate == nil {
+		a.transferGate = newTargetGate()
+	}
+	return a.transferGate
+}
+
+func (g *targetGate) acquire(ctx context.Context, local string) (func(), error) {
+	key := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(local, `\`, "/"))))
+	g.mu.Lock()
+	slot, ok := g.m[key]
+	if !ok {
+		slot = &gateSlot{sem: make(chan struct{}, 1)}
+		g.m[key] = slot
+	}
+	slot.refs++
+	g.mu.Unlock()
+	drop := func() {
+		g.mu.Lock()
+		slot.refs--
+		if slot.refs == 0 {
+			delete(g.m, key)
+		}
+		g.mu.Unlock()
+	}
+	select {
+	case slot.sem <- struct{}{}:
+		return func() { <-slot.sem; drop() }, nil
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	}
 }
 
 // cancelTransfer 取消一条排队/进行中的传输，已传部分留 .part。

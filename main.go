@@ -183,6 +183,7 @@ type app struct {
 	transferUndo      *ui.Signal[[]transfers.Record] // 刚清空的已完成传输，可撤销
 	transferJobsMu    sync.Mutex
 	transferJobs      map[int64]*transferJob // 取消/重试入口，按记录 id
+	transferGate      *targetGate            // 同一本地目标下载串行门
 	treeLoading       map[string]bool        // 目录树在飞的层，主线程访问
 
 	// 连接表单
