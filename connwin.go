@@ -572,59 +572,64 @@ func (a *app) connPicker() {
 		ui.Column().Style(fill, s.Background(cPanel),
 			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
 			s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(15, 23, 42, 0.05)})).OnClick(a.deselectConn).Children(func() {
-			ui.Row().Style(s.Height(40), s.Padding(0, space6), s.Gap(space4), s.Align(s.Center),
-				s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
-				ui.Text("快速连接").Style(s.FontSize(textEmphasis),
-					s.TextColor(cText), s.Grow(1))
-				// 列表非空时标题行右侧留低调入口：没连接左上按钮藏了，
-				// 空状态有大按钮，这里只补列表态，保证随时能进管理器。
-				ui.Show(func() bool { return len(a.quickConns()) > 0 }, func() {
-					ui.Button("连接管理").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.openConnWindow)
-				})
-				// 清空常驻标题行：直接清、不弹窗不撤销，只是最近记录，连接本身不动。
-				ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
-				// 设置齿轮在清空后面：没连接命令栏藏了，设置入口留标题行；
-				// 标题行空状态也常驻，空列表同样能进设置。
-				a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
-			})
-			ui.Dynamic(func() {
-				// 一条连接都没有：中间放大按钮引导首次新建；有连接只列列表。
-				has := false
-				for _, c := range a.conns.Get() {
-					if !c.Deleted {
-						has = true
-						break
-					}
-				}
-				if !has {
-					emptyState(iconServer, "还没有连接", "", a.quickEmptyButtons)
-					return
-				}
-				// 列表为空（如清空最近记录）时一并隐藏表头，直接居中展示空状态。
-				list := a.quickConns()
-				if len(list) == 0 {
-					hint := "还没有连接。"
-					if a.recentOff.Get() {
-						hint = "最近连接已清空，连一次后会重新出现在这里。"
-					}
-					emptyState(iconServer, "快速连接为空", hint, a.quickEmptyButtons)
-					return
-				}
-				// 内缩圆角表头，消除方角外露。
-				// margin 4 + padding 12 = 行 padding 16，列与行逐像素对齐。
-				ui.Row().Style(s.Height(22), s.Margin(space2, space2, 0, space2),
-					s.Padding(0, 12, 0, 12), gutterRight(a.quickScroll, 12), s.Gap(space4),
-					s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
-					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
-					ui.Row().Style(s.Width(30), s.NoShrink(true))
-					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(140))
-					ui.Text("文件夹").Style(head, s.Width(200), s.NoShrink(true))
-					ui.Text("用户名").Style(head, s.Width(110), s.NoShrink(true))
-					ui.Row().Style(s.Width(64), s.NoShrink(true))
-				})
-				ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.quickScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-					ui.Column().Style(s.Gap(0), s.Padding(space1, 0, space3, 0), gutterRight(a.quickScroll, 0)).Children(func() {
-						a.quickList(list)
+			// 内容限宽 880 居中：宽窗时名称列不被拉空，白底卡片仍撑满。
+			ui.Row().Style(fill, s.Justify(s.Center)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MaxWidth(880), s.Height(s.Fill)).Children(func() {
+					ui.Row().Style(s.Height(40), s.Padding(0, space6), s.Gap(space4), s.Align(s.Center),
+						s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+						ui.Text("快速连接").Style(s.FontSize(textEmphasis),
+							s.TextColor(cText), s.Grow(1))
+						// 列表非空时标题行右侧留低调入口：没连接左上按钮藏了，
+						// 空状态有大按钮，这里只补列表态，保证随时能进管理器。
+						ui.Show(func() bool { return len(a.quickConns()) > 0 }, func() {
+							ui.Button("连接管理").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.openConnWindow)
+						})
+						// 清空常驻标题行：直接清、不弹窗不撤销，只是最近记录，连接本身不动。
+						ui.Button("清空").Style(btnGhost, s.Background(s.Transparent), s.Height(24), s.FontSize(textCaption)).OnClick(a.clearRecent)
+						// 设置齿轮在清空后面：没连接命令栏藏了，设置入口留标题行；
+						// 标题行空状态也常驻，空列表同样能进设置。
+						a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
+					})
+					ui.Dynamic(func() {
+						// 一条连接都没有：中间放大按钮引导首次新建；有连接只列列表。
+						has := false
+						for _, c := range a.conns.Get() {
+							if !c.Deleted {
+								has = true
+								break
+							}
+						}
+						if !has {
+							emptyState(iconServer, "还没有连接", "", a.quickEmptyButtons)
+							return
+						}
+						// 列表为空（如清空最近记录）时一并隐藏表头，直接居中展示空状态。
+						list := a.quickConns()
+						if len(list) == 0 {
+							hint := "还没有连接。"
+							if a.recentOff.Get() {
+								hint = "最近连接已清空，连一次后会重新出现在这里。"
+							}
+							emptyState(iconServer, "快速连接为空", hint, a.quickEmptyButtons)
+							return
+						}
+						// 内缩圆角表头，消除方角外露。
+						// margin 4 + padding 12 = 行 padding 16，列与行逐像素对齐。
+						ui.Row().Style(s.Height(22), s.Margin(space2, space2, 0, space2),
+							s.Padding(0, 12, 0, 12), gutterRight(a.quickScroll, 12), s.Gap(space4),
+							s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
+							head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
+							ui.Row().Style(s.Width(30), s.NoShrink(true))
+							ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(140))
+							ui.Text("文件夹").Style(head, s.Width(200), s.NoShrink(true))
+							ui.Text("用户名").Style(head, s.Width(110), s.NoShrink(true))
+							ui.Row().Style(s.Width(64), s.NoShrink(true))
+						})
+						ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.quickScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+							ui.Column().Style(s.Gap(0), s.Padding(space1, 0, space3, 0), gutterRight(a.quickScroll, 0)).Children(func() {
+								a.quickList(list)
+							})
+						})
 					})
 				})
 			})
@@ -671,12 +676,8 @@ func (a *app) quickList(list []store.Connection) {
 		if c.Group != "" {
 			path = "/" + c.Group
 		}
-		addr := c.Host
-		if c.Port > 0 && c.Port != 22 {
-			addr = fmt.Sprintf("%s:%d", c.Host, c.Port)
-		}
 		ui.Row().Style(s.Dynamic(func() s.Attr {
-			base := s.Of(s.Direction(s.Horizontal), s.Height(48), s.Padding(0, space6),
+			base := s.Of(s.Direction(s.Horizontal), s.Height(36), s.Padding(0, space6),
 				s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
@@ -719,10 +720,7 @@ func (a *app) quickList(list []store.Connection) {
 							return s.TextColor(cMuted)
 						}))
 				})
-				ui.Column().Style(s.Grow(1), s.MinWidth(140), s.Gap(1)).Children(func() {
-					ui.Text(c.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1)).TooltipTruncated().Description(c.Name)
-					ui.Text(addr).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
-				})
+				ui.Text(c.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(140), s.MaxLines(1)).TooltipTruncated().Description(c.Name)
 				ui.Text(path).Style(muted, s.FontSize(textBody), s.Width(200), s.NoShrink(true), s.MaxLines(1)).TooltipTruncated().Description(path)
 				ui.Text(c.User).Style(muted, mono, s.FontSize(textCaption), s.Width(110), s.NoShrink(true), s.MaxLines(1)).TooltipTruncated().Description(c.User)
 				ui.Row().Style(s.Width(64), s.Justify(s.End), s.NoShrink(true)).Children(func() {
