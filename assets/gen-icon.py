@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """按 icon.svg 的规格生成 PNG 各尺寸和 Windows .ico（需要 Pillow）。
 
-造型（ml 提示符版）：墨绿圆角底 #123B2C、白色尖拱 m #F4F1E6、
-右峰伸出绿色 > 提示符尖 #7FD1A8、黄色 l 竖光标 #F2C14E。
+造型（>L 提示符版）：墨绿圆角底 #123B2C、薄荷绿 > 提示符 #7FD1A8、
+黄色 L #F2C14E，两个符号同高同基线、线宽 112。
 改造型先改 icon.svg，再同步这里的坐标，然后重跑本脚本。
 """
 from pathlib import Path
@@ -30,11 +30,8 @@ def draw(size):
     d = ImageDraw.Draw(im)
     d.rounded_rectangle([64 * k, 64 * k, 960 * k, 960 * k],
                         radius=200 * k, fill=(18, 59, 44, 255))
-    white = (244, 241, 230, 255)
-    stroke(d, [(215, 725), (215, 445), (355, 590), (495, 445), (495, 725)], k, white)
-    stroke(d, [(355, 590), (355, 725)], k, white)
-    stroke(d, [(495, 445), (640, 585), (495, 725)], k, (127, 209, 168, 255))
-    stroke(d, [(745, 330), (745, 725), (845, 725)], k, (242, 193, 78, 255))
+    stroke(d, [(255, 355), (435, 512), (255, 669)], k, (127, 209, 168, 255), 112)
+    stroke(d, [(595, 355), (595, 669), (765, 669)], k, (242, 193, 78, 255), 112)
     return im.resize((size, size), Image.LANCZOS)
 
 
