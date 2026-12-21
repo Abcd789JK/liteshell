@@ -914,15 +914,9 @@ func (a *app) rightPane() {
 
 func (a *app) termPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		// 无页签没拨号时工具栏整行收起（与底栏同一口径），不留空灰条和横线；
-		// 拨号开始与底栏一起出现。子元素此时本就全藏，只压行高和底色边框。
-		ui.Row().Style(s.Dynamic(func() s.Attr {
-			if a.bottomVisible() {
-				return bar
-			}
-			return s.Of(bar, s.Height(0), s.Padding(0), s.BorderWidth(0),
-				s.Background(s.Transparent))
-		})).Children(func() {
+		// 工具栏位置常驻预留：未连接时是空灰条，连接时标签直接填进来，
+		// 下面内容不跳。子元素未连接时全藏。
+		ui.Row().Style(bar).Children(func() {
 			// 无页签时左上不显示（与底栏同一口径），入口在快速连接卡片
 			// 标题行/空状态；连上后有标签缩成图标给标签让地方。
 			ui.Dynamic(func() {
