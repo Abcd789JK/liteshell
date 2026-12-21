@@ -85,9 +85,6 @@ func (a *app) fileOpsMenu(m *ui.Menu, ft *fileTarget) {
 	m.Separator()
 	menuAddIcon(m, "打开", miOpen, sel, func() { a.openEntry(ft.e) })
 	menuAddIcon(m, "编辑", miEdit, sel && !isDir, func() { a.openEditor(t, ft.e) })
-	if hasVSCode() {
-		menuAddIcon(m, "用 VS Code 打开", miCode, sel && !isDir, func() { a.openInVSCode(t, ft.e) })
-	}
 	m.Separator()
 	menuAddIcon(m, "复制", miCopy, sel, func() { a.copyEntry(t, *ft) })
 	menuAddIcon(m, "粘贴", miPaste, ready && a.canPaste(t), func() { a.pasteEntry(t, dir) })

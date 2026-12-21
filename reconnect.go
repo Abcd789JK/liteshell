@@ -234,7 +234,6 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 		}
 		return
 	}
-	a.stopExtWatchers(t)
 	if t.files != nil {
 		t.files.Close()
 		t.files = nil
@@ -335,7 +334,6 @@ func (a *app) disconnectTab(t *tab) bool {
 	t.reconnectErr.Set("")
 	t.reconnects = 0
 	t.exited.Set(true)
-	a.stopExtWatchers(t)
 	if t.files != nil {
 		t.files.Close()
 		t.files = nil

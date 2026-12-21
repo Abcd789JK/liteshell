@@ -275,30 +275,28 @@ type app struct {
 	chmodBits       [9]*ui.Signal[bool] // rwxrwxrwx，特殊位不显示、保存时保留原值
 	chmodCount      *ui.Signal[int]     // 递归项数，-1 未知/统计中
 	chmodConfirm    *ui.Signal[bool]
-
-	extWatchers   map[string]*extWatcher
-	cmdPath       string
-	cmdBroken     bool // commands.json 读不懂时不覆盖
-	cmdGroupsSig  *ui.Signal[[]commands.Group]
-	cmdGroupNames *ui.Signal[[]string]
-	cmdFormOpen   *ui.Signal[bool]
-	cmdEditGroup  string
-	cmdEditName   string
-	fCmdName      *ui.Signal[string]
-	fCmdBody      *ui.Signal[string]
-	fCmdGroup     *ui.Signal[string]
-	fCmdNewGroup  *ui.Signal[string]
-	fCmdConfirm   *ui.Signal[bool]
-	groupFormOpen *ui.Signal[bool]
-	groupEditOld  string
-	fGroupName    *ui.Signal[string]
-	cmdDelOpen    *ui.Signal[bool]
-	cmdDelGroup   string
-	cmdDelName    string
-	groupDelOpen  *ui.Signal[bool]
-	groupDelName  string
-	cmdInput      *ui.Signal[string]
-	cmdSelGroup   *ui.Signal[string] // 命令页签选中的分类，空为全部
+	cmdPath         string
+	cmdBroken       bool // commands.json 读不懂时不覆盖
+	cmdGroupsSig    *ui.Signal[[]commands.Group]
+	cmdGroupNames   *ui.Signal[[]string]
+	cmdFormOpen     *ui.Signal[bool]
+	cmdEditGroup    string
+	cmdEditName     string
+	fCmdName        *ui.Signal[string]
+	fCmdBody        *ui.Signal[string]
+	fCmdGroup       *ui.Signal[string]
+	fCmdNewGroup    *ui.Signal[string]
+	fCmdConfirm     *ui.Signal[bool]
+	groupFormOpen   *ui.Signal[bool]
+	groupEditOld    string
+	fGroupName      *ui.Signal[string]
+	cmdDelOpen      *ui.Signal[bool]
+	cmdDelGroup     string
+	cmdDelName      string
+	groupDelOpen    *ui.Signal[bool]
+	groupDelName    string
+	cmdInput        *ui.Signal[string]
+	cmdSelGroup     *ui.Signal[string] // 命令页签选中的分类，空为全部
 
 	// 命令栏历史与补全
 	cmdHist       *cmdhist.Store
@@ -450,7 +448,6 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		pwPromptOpen:  ui.NewSignal(false),
 		pwPromptText:  ui.NewSignal(""),
 		deleteOpen:    ui.NewSignal(false),
-		extWatchers:   map[string]*extWatcher{},
 		cmdGroupsSig:  ui.NewSignalFunc[[]commands.Group](nil, nil),
 		cmdGroupNames: ui.NewSignalFunc[[]string](nil, nil),
 		cmdFormOpen:   ui.NewSignal(false),
@@ -1220,7 +1217,6 @@ func (a *app) closeTabUI(t *tab) {
 func (a *app) closeTab(t *tab) {
 	t.autoGen++
 	t.sessionGen++
-	a.stopExtWatchers(t)
 	if t.files != nil {
 		t.files.Close()
 		t.files = nil
@@ -2605,7 +2601,6 @@ func main() {
 			a.saveWindowState()
 		})
 		a.win.OnClosed(func() {
-			a.stopExtWatchers(nil)
 			for _, t := range a.tabs.Peek() {
 				if t.files != nil {
 					t.files.Close()

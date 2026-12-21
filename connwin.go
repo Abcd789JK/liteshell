@@ -37,7 +37,6 @@ var (
 	miPaste    = menuIcon(iconPaste)
 	miPackage  = menuIcon(iconPackage)
 	miLock     = menuIcon(iconLock)
-	miCode     = menuIcon(iconCode)
 	miOpen     = menuIcon(iconFolderOpen)
 	miDownload = menuIcon(iconDownload)
 	miUpload   = menuIcon(iconUpload)
