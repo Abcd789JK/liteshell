@@ -366,7 +366,7 @@ func (a *app) settingsWindowView() {
 		})
 		// 右内容页
 		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.setScroll).Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
-			ui.Column().Style(s.Padding(16, 16, 16, 20), gutterRight(a.setScroll, 16), s.Gap(space4)).Children(func() {
+			ui.Column().Style(s.Padding(16), gutterRight(a.setScroll, 16), s.Gap(space4)).Children(func() {
 				if a.settingsBroken {
 					ui.Text("settings.json 是坏的，这里的改动只对这次运行生效，不会覆盖它。先修好或删掉它再改。").
 						Style(s.FontSize(textCaption), s.TextColor(cRed))
