@@ -326,7 +326,7 @@ type app struct {
 	monIfaceOpen   *ui.Signal[bool]
 	monIfaces      *ui.Signal[[]string]
 	monDraws       []*ui.Element    // 占用条与历史图，数据变时 Repaint
-	monWake        chan struct{}    // 切标签唤醒监控立即采集，不等轮询
+	monWake        chan bool        // 唤醒监控立即采集：true 全采（切标签），false 轻采（切网卡）
 	procSortCPU    *ui.Signal[bool] // 进程表按 CPU 排（默认按内存），不落盘
 	monHoverNet    *ui.Signal[int]  // 网络图悬停采样点下标，-1 为无
 	monHoverLat    *ui.Signal[int]  // 延迟图悬停采样点下标，-1 为无
@@ -467,7 +467,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		findStatus:    ui.NewSignal(""),
 		confirmOpen:   ui.NewSignal(false),
 		monData:       ui.NewSignal[*monView](nil),
-		monWake:       make(chan struct{}, 1),
+		monWake:       make(chan bool, 1),
 		procSortCPU:   ui.NewSignal(false),
 		monHoverNet:   ui.NewSignal(-1),
 		monHoverLat:   ui.NewSignal(-1),
@@ -1183,7 +1183,7 @@ func (a *app) showMonCache() {
 		a.monData.Set(&monView{})
 		a.monIfaces.Set(nil)
 	case t.monCache != nil:
-		a.monData.Set(t.monCache)
+		a.monData.Set(applyIfaceToView(t.monCache, a.getSettings().MonitorIface))
 		a.monIfaces.Set(t.monIfaces)
 		a.monIfaceSel.Set(a.getSettings().MonitorIface)
 	case t.exited.Peek():
@@ -1194,12 +1194,17 @@ func (a *app) showMonCache() {
 }
 
 // wakeMonitor 通知监控循环立刻采一轮（合并多次唤醒，不阻塞）。
-func (a *app) wakeMonitor() {
+func (a *app) wakeMonitor() { a.wakeMonitorMode(true) }
+
+// wakeMonitorLight 切网卡用：只补速率点，不带 df、不查 shell 目录。
+func (a *app) wakeMonitorLight() { a.wakeMonitorMode(false) }
+
+func (a *app) wakeMonitorMode(full bool) {
 	if a.monWake == nil {
 		return
 	}
 	select {
-	case a.monWake <- struct{}{}:
+	case a.monWake <- full:
 	default:
 	}
 }

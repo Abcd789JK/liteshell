@@ -47,7 +47,8 @@ type monView struct {
 	netRx     []float64
 	netTx     []float64
 	netMax    float64
-	netTimes  []time.Time // 与 netRx/netTx 等长，悬停浮层显示时刻
+	netTimes  []time.Time          // 与 netRx/netTx 等长，悬停浮层显示时刻
+	hists     map[string]ifaceHist // 各网卡自己的速率历史，切网卡立刻换图
 
 	latencyMs float64
 	latKnown  bool
@@ -60,14 +61,24 @@ type monView struct {
 }
 
 // monState 是每标签的采样状态，只在 monitorLoop 里访问。
+// ifaceHist 一块网卡的速率历史快照（显示用）。
+type ifaceHist struct {
+	rx, tx []float64
+	times  []time.Time
+	max    float64
+}
+
+type ifaceHistState struct {
+	rx, tx *monitor.History
+	times  []time.Time
+}
+
 type monState struct {
 	prev     monitor.Sample
 	prevAt   time.Time
 	hasPrev  bool
-	rxHist   *monitor.History
-	txHist   *monitor.History
+	hists    map[string]*ifaceHistState // 按网卡分开记，切换不混图
 	latHist  *monitor.History
-	netTimes []time.Time
 	latTimes []time.Time
 	disks    []monitor.Disk // 上次慢频采到的磁盘，快频轮沿用
 	diskAt   time.Time      // 上次采磁盘的时间，零值为还没采过
@@ -83,6 +94,25 @@ func (a *app) mon() *monView {
 		return v
 	}
 	return &monView{}
+}
+
+// applyIfaceToView 把快照切到指定网卡：速率与历史都用已采到的数据，
+// 立刻生效；原快照不改（缓存还要用）。
+func applyIfaceToView(v *monView, sel string) *monView {
+	out := *v
+	out.iface = monitor.PickIface(v.ifaces, sel)
+	out.rxRate, out.txRate, out.rateKnown = 0, 0, false
+	for _, r := range v.ifaces {
+		if r.Name == out.iface {
+			out.rxRate, out.txRate, out.rateKnown = r.RxPerSec, r.TxPerSec, true
+		}
+	}
+	if h, ok := v.hists[out.iface]; ok {
+		out.netRx, out.netTx, out.netTimes, out.netMax = h.rx, h.tx, h.times, h.max
+	} else {
+		out.netRx, out.netTx, out.netTimes, out.netMax = nil, nil, nil, 0
+	}
+	return &out
 }
 
 func (a *app) monitorPane() {
@@ -122,12 +152,16 @@ func (a *app) monitorPane() {
 			})
 		})
 	})
-	// 网卡选择变了落盘并立即重采；程序同步同值不触发。
+	// 网卡选择变了落盘，并立刻用已采到的速率与该网卡历史刷新显示，
+	// 不等下一轮 SSH 采集（全采一轮要几秒）；程序同步同值不触发。
 	ui.Effect(func() {
 		sel := a.monIfaceSel.Get()
 		if sel != a.getSettings().MonitorIface {
 			a.updateSettings(func(st *settings.Settings) { st.MonitorIface = sel })
-			a.wakeMonitor()
+			if v := a.monData.Peek(); v != nil && v.hasData {
+				a.monData.Set(applyIfaceToView(v, sel))
+			}
+			a.wakeMonitorLight()
 		}
 	})
 	// 数据变了重画条和图（Draw 不订阅信号，靠 Effect 触发 Repaint）。
@@ -535,8 +569,9 @@ func diskBarColor(pct float64) s.Color {
 // 自绘触发框避开框架 Select 最小宽 140 把弹出层撑偏右的问题。
 func (a *app) ifaceSelect() {
 	sel := ui.SelectBaseOpen(a.monIfaceSel, a.monIfaceOpen)
-	sel.Trigger.Label("监控网卡").Style(s.Width(64), s.MinWidth(0),
-		s.Height(24), s.FontSize(textBody), s.Padding(0, space2), s.NoShrink(true), s.Radius(radiusSmall),
+	// 触发框给足长网卡名（veth100180i0 这类）的宽度，窄列时可收缩截断。
+	sel.Trigger.Label("监控网卡").Style(s.Width(112), s.MinWidth(64), s.Shrink(1),
+		s.Height(24), s.FontSize(textCaption), s.Padding(0, space1), s.Radius(radiusSmall),
 		s.TextColor(cMuted), s.Hover(s.Background(cHover), s.TextColor(cText)),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Direction(s.Horizontal), s.Gap(space1), s.Align(s.Center),
@@ -899,21 +934,25 @@ func (a *app) monitorLoop() {
 		})
 	}
 	for first := true; ; first = false {
-		// 切标签唤醒的这一轮全采（含磁盘），定时轮询按慢频决定带不带 df。
+		// 切标签唤醒的这一轮全采（含磁盘），定时轮询按慢频决定带不带 df；
+		// 切网卡的轻唤醒不带 df、不查 shell 目录，只补一个速率点。
 		forceDisk := first
+		light := false
 		if !first {
-			// 等轮询间隔，或切标签唤醒立即采；间隔为关闭时只等唤醒
+			// 等轮询间隔，或唤醒立即采；间隔为关闭时只等唤醒
 			if sec := a.getSettings().MonitorIntervalSec; sec > 0 {
 				timer := time.NewTimer(time.Duration(sec) * time.Second)
 				select {
 				case <-timer.C:
-				case <-a.monWake:
+				case full := <-a.monWake:
 					timer.Stop()
-					forceDisk = true
+					forceDisk = full
+					light = !full
 				}
 			} else {
-				<-a.monWake
-				forceDisk = true
+				full := <-a.monWake
+				forceDisk = full
+				light = !full
 			}
 		}
 		var t *tab
@@ -936,14 +975,14 @@ func (a *app) monitorLoop() {
 			show(t, &monView{host: t.host, status: "已断开"})
 			continue
 		}
-		if a.followCd.Peek() {
+		if a.followCd.Peek() && !light {
 			a.pollShellDir(t)
 		}
 		histCap := a.getSettings().HistoryPoints
 		st := states[t.id]
 		if st == nil {
 			st = &monState{
-				rxHist: monitor.NewHistory(histCap), txHist: monitor.NewHistory(histCap),
+				hists:   map[string]*ifaceHistState{},
 				latHist: monitor.NewHistory(histCap),
 			}
 			states[t.id] = st
@@ -963,8 +1002,10 @@ func (a *app) monitorLoop() {
 			show(t, st.failView(t.host))
 			continue
 		}
-		st.rxHist.Resize(histCap)
-		st.txHist.Resize(histCap)
+		for _, h := range st.hists {
+			h.rx.Resize(histCap)
+			h.tx.Resize(histCap)
+		}
 		st.latHist.Resize(histCap)
 		now := time.Now()
 		v := &monView{host: t.host, hasData: true, uptime: monitor.UptimeShort(cur.Uptime),
@@ -1005,11 +1046,16 @@ func (a *app) monitorLoop() {
 			}
 		}
 		if v.rateKnown {
-			st.rxHist.Push(v.rxRate)
-			st.txHist.Push(v.txRate)
-			st.netTimes = append(st.netTimes, now)
-			if len(st.netTimes) > histCap {
-				st.netTimes = st.netTimes[len(st.netTimes)-histCap:]
+			h := st.hists[v.iface]
+			if h == nil {
+				h = &ifaceHistState{rx: monitor.NewHistory(histCap), tx: monitor.NewHistory(histCap)}
+				st.hists[v.iface] = h
+			}
+			h.rx.Push(v.rxRate)
+			h.tx.Push(v.txRate)
+			h.times = append(h.times, now)
+			if len(h.times) > histCap {
+				h.times = h.times[len(h.times)-histCap:]
 			}
 		}
 		st.latHist.Push(float64(latency) / float64(time.Millisecond))
@@ -1017,12 +1063,20 @@ func (a *app) monitorLoop() {
 		if len(st.latTimes) > histCap {
 			st.latTimes = st.latTimes[len(st.latTimes)-histCap:]
 		}
-		v.netRx, v.netTx = st.rxHist.Values(), st.txHist.Values()
-		v.netMax = max(st.rxHist.Max(), st.txHist.Max())
+		v.hists = make(map[string]ifaceHist, len(st.hists))
+		for name, h := range st.hists {
+			v.hists[name] = ifaceHist{
+				rx: h.rx.Values(), tx: h.tx.Values(),
+				times: append([]time.Time(nil), h.times...),
+				max:   max(h.rx.Max(), h.tx.Max()),
+			}
+		}
+		if h, ok := v.hists[v.iface]; ok {
+			v.netRx, v.netTx, v.netMax, v.netTimes = h.rx, h.tx, h.max, h.times
+		}
 		v.latencyMs = float64(latency) / float64(time.Millisecond)
 		v.latKnown = true
 		v.latHist, v.latMax = st.latHist.Values(), st.latHist.Max()
-		v.netTimes = append([]time.Time(nil), st.netTimes...)
 		v.latTimes = append([]time.Time(nil), st.latTimes...)
 		if cur.HasDisk {
 			st.diskAt = now
