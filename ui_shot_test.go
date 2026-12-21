@@ -470,6 +470,7 @@ func TestUIShots(t *testing.T) {
 		}
 	}
 	a.cmdHist = hist
+	a.cmdHistSel.Set(1) // 键盘选中第二条，高亮
 	a.cmdHistOpen.Set(true)
 	shot(t, "cmdhistory", a.view, 1440, 900, "历史", "ss -tlnp", "ls -la /root", "systemctl status nginx")
 	a.cmdHistOpen.Set(false)

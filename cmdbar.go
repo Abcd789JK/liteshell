@@ -94,15 +94,17 @@ func (a *app) commandBar() {
 }
 
 // historyButton 命令框外右侧的历史按钮：点开在命令框上方弹出最近命令，
-// 点一条只填入不发送；点列表外或 Esc 关闭（Popover 自带）。
+// 上下键选中、回车或点击填入不发送，焦点回命令框，再回车发送；
+// 点列表外或 Esc 关闭（Popover 自带）。
 func (a *app) historyButton(pal cmdPalette) {
 	btnEl := ui.Button("").Style(btn, s.Height(28), s.Radius(14), s.Gap(space2),
 		s.Background(pal.pill), s.BorderColor(pal.border), s.TextColor(pal.fg),
 		s.Hover(s.Background(pal.hover), s.BorderColor(pal.border)),
 		s.Pressed(s.Background(pal.hover))).Label("历史").OnClick(func() {
 		if !a.cmdHistOpen.Peek() {
-			a.cmdSuggest.Set(nil) // 历史列表和补全下拉不叠着出
+			a.cmdSuggest.Set(nil)
 			a.cmdSuggestOff = true
+			a.cmdHistSel.Set(0) // 每次打开选中最近一条
 		}
 		a.cmdHistOpen.Set(!a.cmdHistOpen.Peek())
 	}).Children(func() {
@@ -110,27 +112,54 @@ func (a *app) historyButton(pal cmdPalette) {
 		ui.Text("历史").Style(s.FontSize(textBody), s.TextColor(pal.fg), s.MaxLines(1))
 	})
 	ui.Popover(btnEl, a.cmdHistOpen, func(panel ui.Element) {
-		panel.Style(popoverPanel, s.Width(380), s.MaxHeight(320), s.Padding(space2), s.Gap(0))
 		var list []string
 		if a.cmdHist != nil {
 			list = recentHistory(a.cmdHist.List(), 15)
 		}
+		// 面板拿焦点接上下键与回车；选中行高亮，回车填入并把焦点还命令框。
+		panel.Style(popoverPanel, s.Width(380), s.MaxHeight(320), s.Padding(space2), s.Gap(0)).
+			Focusable().AutoFocus().OnKey(func(k ui.KeyEvent) bool {
+			if len(list) == 0 || k.Mods != 0 {
+				return false
+			}
+			sel := a.cmdHistSel.Peek()
+			switch k.Key {
+			case ui.KeyDown:
+				a.cmdHistSel.Set((sel + 1) % len(list))
+			case ui.KeyUp:
+				a.cmdHistSel.Set((sel - 1 + len(list)) % len(list))
+			case ui.KeyEnter:
+				if sel >= 0 && sel < len(list) {
+					a.pickHistory(list[sel])
+				}
+			default:
+				return false
+			}
+			return true
+		})
 		if len(list) == 0 {
 			ui.Text("暂无历史").Style(muted, s.FontSize(textBody), s.Padding(8, 10))
 			return
 		}
-		for _, cmd := range list {
-			cmd := cmd
-			ui.Row().Style(s.Direction(s.Horizontal), s.Height(28),
-				s.Padding(0, 10), s.Align(s.Center), s.Radius(radiusSmall),
-				s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).
-				Focusable().Role(ui.RoleButton).Label(cmd).
-				OnClick(func() { a.pickHistory(cmd) }).
-				Children(func() {
-					ui.Text(cmd).Style(mono, s.FontSize(textBody), s.TextColor(cText),
-						s.Grow(1), s.MinWidth(0), s.MaxLines(1)).TooltipTruncated().Description(cmd)
-				})
-		}
+		ui.Dynamic(func() {
+			sel := a.cmdHistSel.Get()
+			for i, cmd := range list {
+				cmd := cmd
+				style := s.Of(s.Direction(s.Horizontal), s.Height(28),
+					s.Padding(0, 10), s.Align(s.Center), s.Radius(radiusSmall),
+					s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
+				if i == sel {
+					style = s.Of(style, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)))
+				}
+				ui.Row().Style(style).
+					Focusable().Role(ui.RoleButton).Label(cmd).
+					OnClick(func() { a.pickHistory(cmd) }).
+					Children(func() {
+						ui.Text(cmd).Style(mono, s.FontSize(textBody), s.TextColor(cText),
+							s.Grow(1), s.MinWidth(0), s.MaxLines(1)).TooltipTruncated().Description(cmd)
+					})
+			}
+		})
 	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 6})
 }
 

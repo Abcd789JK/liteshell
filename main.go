@@ -306,14 +306,15 @@ type app struct {
 	cmdSuggest    *ui.Signal[[]string]
 	cmdSuggestOff bool // Esc 关掉或翻历史时暂时不弹，输入变化后恢复
 	cmdHistOpen   *ui.Signal[bool]
-	cmdInputEl    ui.Element // 命令输入框，历史选中后把焦点还回去
-	termEl        ui.Element // 当前终端元素，F6 轮换焦点用
-	bottomTabEl   ui.Element // 底栏文件页签，F6 轮换焦点用
-	filePaneEl    ui.Element // 文件面板，量宽算文件名列封顶
-	toolbarEl     ui.Element // 工具栏连接管理按钮，F6 轮换焦点用
-	fileAddrEl    ui.Element // 文件工具栏地址框，F6 轮换焦点用
-	monitorEl     ui.Element // 监控列详情按钮，F6 轮换焦点用
-	focusZone     int        // F6 当前区：0 终端 1 命令框 2 底栏 3 文件工具栏 4 监控列 5 工具栏
+	cmdHistSel    *ui.Signal[int] // 历史列表键盘选中行
+	cmdInputEl    ui.Element      // 命令输入框，历史选中后把焦点还回去
+	termEl        ui.Element      // 当前终端元素，F6 轮换焦点用
+	bottomTabEl   ui.Element      // 底栏文件页签，F6 轮换焦点用
+	filePaneEl    ui.Element      // 文件面板，量宽算文件名列封顶
+	toolbarEl     ui.Element      // 工具栏连接管理按钮，F6 轮换焦点用
+	fileAddrEl    ui.Element      // 文件工具栏地址框，F6 轮换焦点用
+	monitorEl     ui.Element      // 监控列详情按钮，F6 轮换焦点用
+	focusZone     int             // F6 当前区：0 终端 1 命令框 2 底栏 3 文件工具栏 4 监控列 5 工具栏
 
 	// 终端查找条（Ctrl+F）
 	findOpen       *ui.Signal[bool]
@@ -463,6 +464,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		cmdInput:      ui.NewSignal(""),
 		cmdSuggest:    ui.NewSignalFunc[[]string](nil, nil),
 		cmdHistOpen:   ui.NewSignal(false),
+		cmdHistSel:    ui.NewSignal(0),
 		findOpen:      ui.NewSignal(false),
 		findQuery:     ui.NewSignal(""),
 		findStatus:    ui.NewSignal(""),
