@@ -1,4 +1,4 @@
-// 底部面板：命令输入框 + 文件/传输/命令三页签，布局参考 FinalShell。
+// 底部面板：命令输入框 + 文件/传输/命令/服务四页签，布局参考 FinalShell。
 package main
 
 import (
@@ -25,6 +25,7 @@ const (
 	bottomFiles = iota
 	bottomTransfers
 	bottomCommands
+	bottomServices
 )
 
 // bottomBarH 底栏收起后只剩页签条的高度：上下边距 2 + 页签 27 + 底边框 1。
@@ -60,6 +61,7 @@ func (a *app) bottomPane() {
 				a.bottomTabBtn(bottomFiles, iconFolder, "文件", true)
 				a.bottomTabBtn(bottomTransfers, iconTransfer, "传输", false)
 				a.bottomTabBtn(bottomCommands, iconCommand, "命令", false)
+				a.bottomTabBtn(bottomServices, iconActivity, "服务", false)
 			})
 			ui.Spacer()
 			ui.Dynamic(func() {
@@ -76,6 +78,8 @@ func (a *app) bottomPane() {
 					switch tab {
 					case bottomTransfers:
 						a.transfersPane()
+					case bottomServices:
+						a.servicesPane()
 					case bottomCommands:
 						a.commandsPane()
 					default:
@@ -894,5 +898,53 @@ func (a *app) refreshTransfers() {
 	mygo.RunOnMain(func() {
 		a.transferList.Set(list)
 		a.finishedTransfers.Set(finished)
+	})
+}
+
+// servicesPane 服务页签：systemd 运行中/失败服务，失败排前面。
+// 数据跟监控慢频采（30 秒），非 systemd 机器显示空状态。
+func (a *app) servicesPane() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(space4, space5), s.Gap(space3)).Children(func() {
+		ui.Dynamic(func() {
+			svcs := a.mon().services
+			if len(svcs) == 0 {
+				emptyState(iconActivity, "暂无服务数据", "连接 systemd 机器后，这里显示运行中和失败的服务。", nil)
+				return
+			}
+			failed := 0
+			for _, sv := range svcs {
+				if sv.State == "failed" {
+					failed++
+				}
+			}
+			title := fmt.Sprintf("%d 运行中", len(svcs)-failed)
+			if failed > 0 {
+				title += fmt.Sprintf(" · %d 失败", failed)
+			}
+			ui.Text(title).Style(smallText, s.MaxLines(1))
+			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
+				Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					for _, pass := range []bool{true, false} {
+						for _, sv := range svcs {
+							if (sv.State == "failed") != pass {
+								continue
+							}
+							color, state := cText, "运行中"
+							if sv.State == "failed" {
+								color, state = cRed, "失败"
+							}
+							ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Height(monRowH)).Children(func() {
+								ui.Text(sv.Name).Style(mono, s.FontSize(textCaption),
+									s.TextColor(color), s.Grow(1), s.MinWidth(0),
+									s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
+								ui.Text(state).Style(s.FontSize(textCaption),
+									s.TextColor(color), s.NoShrink(true), s.MaxLines(1))
+							})
+						}
+					}
+				})
+			})
+		})
 	})
 }

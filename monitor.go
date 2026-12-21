@@ -244,43 +244,6 @@ func (a *app) monitorBody() {
 				s.MaxLines(1), s.Ellipsis("…")).Tooltip(st.Err)
 		}
 	})
-	// 服务状态：慢频采（30 秒），失败红字排前面，最多列 12 个。
-	ui.Dynamic(func() {
-		svcs := a.mon().services
-		if len(svcs) == 0 {
-			return
-		}
-		failed := 0
-		for _, sv := range svcs {
-			if sv.State == "failed" {
-				failed++
-			}
-		}
-		a.monDivider()
-		title := fmt.Sprintf("服务 · %d 运行中", len(svcs)-failed)
-		if failed > 0 {
-			title += fmt.Sprintf(" · %d 失败", failed)
-		}
-		ui.Text(title).Style(smallText, s.MaxLines(1))
-		shown := 0
-		for _, pass := range []bool{true, false} {
-			for _, sv := range svcs {
-				if (sv.State == "failed") != pass || shown >= 12 {
-					continue
-				}
-				shown++
-				color, state := cMuted, "运行中"
-				if sv.State == "failed" {
-					color, state = cRed, "失败"
-				}
-				ui.Text(sv.Name+" · "+state).Style(s.FontSize(textCaption),
-					s.TextColor(color), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
-			}
-		}
-		if len(svcs) > shown {
-			ui.Text(fmt.Sprintf("…还有 %d 个", len(svcs)-shown)).Style(smallText, s.MaxLines(1))
-		}
-	})
 	a.monDivider()
 	// 进程表
 	// 表头与数据列同宽：内存、CPU 固定宽，命令吃剩余，表头压在数据正上方。
