@@ -31,7 +31,6 @@ var cChartRx = theme.CChartRx
 var cChartRxText = theme.CChartRxText
 var cChartTx = theme.CChartTx
 var cChartTxText = theme.CChartTxText
-var cDisabled = theme.CDisabled
 var cDivider = theme.CDivider
 var cErrBg = theme.CErrBg
 var cErrBorder = theme.CErrBorder

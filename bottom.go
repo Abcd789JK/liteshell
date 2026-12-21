@@ -591,6 +591,15 @@ func (a *app) commandsPane() {
 				ui.Show(func() bool { return a.activeTab.Get() == "" }, func() {
 					ui.Text("连接后可用，右键可编辑").Style(smallText, s.MaxLines(1))
 				})
+				ui.Spacer()
+				ui.Row().Style(searchRow, s.Padding(0, space3), s.Width(220), s.NoShrink(true)).Children(func() {
+					ui.Icon(iconSized(iconSearch, 14)).Style(s.FontSize(textEmphasis), muted, s.NoShrink(true))
+					ui.TextInput(a.cmdSearch).Placeholder("搜索...").Label("搜索命令").
+						Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0),
+							s.Height(26), s.Padding(0), s.BorderWidth(0),
+							s.Background(s.Transparent),
+							s.Focused(s.BorderColor(s.Transparent)))
+				})
 			})
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.cmdListScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(space5), gutterRight(a.cmdListScroll, 0)).Children(func() {
@@ -651,6 +660,7 @@ func (a *app) cmdGroupRow(name string, count int, on bool, onClick func(), menu 
 func (a *app) commandGroups() {
 	groups := a.cmdGroupsSig.Get()
 	sel := a.cmdSelGroup.Get()
+	query := strings.ToLower(strings.TrimSpace(a.cmdSearch.Get()))
 	if len(groups) == 0 {
 		emptyState(iconCommand, "还没有快捷命令", "加第一条，或先在左边建个分类。", func() {
 			ui.Button("＋ 新建命令").Style(btn).OnClick(func() { a.openCmdForm("", nil) })
@@ -666,29 +676,52 @@ func (a *app) commandGroups() {
 			if sel == "" {
 				ui.Text(g.Name).Style(paneHead)
 			}
+			shown := 0
+			for _, c := range g.Commands {
+				if query == "" || strings.Contains(strings.ToLower(c.Name), query) ||
+					strings.Contains(strings.ToLower(c.Command), query) {
+					shown++
+				}
+			}
 			if len(g.Commands) == 0 {
 				ui.Text("这个分类还没有命令，点「＋ 新建命令」加一条。").Style(muted, s.FontSize(textCaption))
+			} else if shown == 0 && sel != "" {
+				ui.Text("没有匹配的命令。").Style(muted, s.FontSize(textCaption))
 			}
 			ui.Row().Style(s.Wrap(true), s.Gap(space3)).Children(func() {
 				for _, c := range g.Commands {
 					c := c
-					// 不用 Disabled：禁用会挡右键编辑，未连接只变淡、点击无操作。
-					style := s.Dynamic(func() s.Attr {
-						if a.activeTab.Get() == "" {
-							return s.Of(btn, s.TextColor(cDisabled))
-						}
-						if commands.NeedsConfirm(c.Name) {
-							return s.Of(btn, s.TextColor(cRed))
-						}
-						return btn
-					})
-					ui.Button(c.Name).Style(style).
-						Tooltip("连接后可用，右键可编辑").
+					if query != "" && !strings.Contains(strings.ToLower(c.Name), query) &&
+						!strings.Contains(strings.ToLower(c.Command), query) {
+						continue
+					}
+					// 卡片：名称在上、命令预览在下。不用 Disabled：禁用会挡
+					// 右键编辑，未连接只变淡、点击无操作。
+					nameColor := cText
+					if commands.NeedsConfirm(c.Name) {
+						nameColor = cRed
+					}
+					ui.Column().Style(s.Width(240), s.Padding(10, 12), s.Gap(4),
+						s.Background(cPanel), s.BorderWidth(1), s.BorderColor(cBorder),
+						s.Radius(radiusControl), s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
+						s.Dynamic(func() s.Attr {
+							if a.activeTab.Get() == "" {
+								return s.Opacity(0.55)
+							}
+							return s.Opacity(1)
+						})).Focusable().Role(ui.RoleButton).Label(c.Name).
+						Tooltip(c.Command).
 						OnClick(func() {
 							if a.activeTab.Peek() != "" {
 								a.sendQuick(c)
 							}
-						}).
+						}).Children(func() {
+						ui.Text(c.Name).Style(s.FontSize(textBody), s.TextColor(nameColor),
+							s.MaxLines(1), s.Ellipsis("…"))
+						ui.Text(c.Command).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted),
+							s.MaxLines(1), s.Ellipsis("…"))
+					}).
 						ContextMenu(func(m *ui.Menu) {
 							menuStyle(m)
 							m.Item("编辑").Icon(miEdit).OnClick(func() { a.openCmdForm(g.Name, &c) })

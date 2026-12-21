@@ -295,6 +295,7 @@ type cmdState struct {
 	groupDelName  string
 	cmdInput      *ui.Signal[string]
 	cmdSelGroup   *ui.Signal[string] // 命令页签选中的分类，空为全部
+	cmdSearch     *ui.Signal[string] // 命令页签搜索词
 
 	// 命令栏历史与补全
 	cmdHist       *cmdhist.Store
@@ -476,7 +477,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 			sysInfoData:      ui.NewSignal[*monitor.SysInfo](nil),
 		},
 		cmdState: cmdState{
-			cmdSelGroup:   ui.NewSignal(""),
+			cmdSelGroup: ui.NewSignal(""), cmdSearch: ui.NewSignal(""),
 			cmdGroupsSig:  ui.NewSignalFunc[[]commands.Group](nil, nil),
 			cmdGroupNames: ui.NewSignalFunc[[]string](nil, nil),
 			cmdFormOpen:   ui.NewSignal(false),
