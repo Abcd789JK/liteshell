@@ -400,7 +400,7 @@ func TestUIShots(t *testing.T) {
 	}
 	ttFile.Frame()
 	menuHas(t, ttFile, "刷新", "打开", "编辑", "复制", "粘贴",
-		"复制路径", "下载", "下载到", "上传文件", "打包传输", "新建文件",
+		"复制路径", "下载", "上传文件", "打包传输", "新建文件",
 		"重命名", "删除", "快速删除", "修改权限")
 	saveTesterShot(t, "menu-file", ttFile)
 	ttFile.Close()
@@ -1040,7 +1040,7 @@ func TestFileBlankMenu(t *testing.T) {
 	tt.RightClickAt(ui.Point{X: 450, Y: 380}) // 列表下方空白
 	tt.Frame()
 	menu := tt.Menu()
-	for _, want := range []string{"刷新", "后退", "前进", "打开", "编辑", "复制", "粘贴", "复制当前目录路径", "下载", "下载到…", "上传文件…", "上传文件夹…", "打包传输", "新建文件", "新建文件夹", "重命名", "删除", "快速删除（rm 命令）", "修改权限"} {
+	for _, want := range []string{"刷新", "后退", "前进", "打开", "编辑", "复制", "粘贴", "复制当前目录路径", "下载", "上传文件…", "上传文件夹…", "打包传输", "新建文件", "新建文件夹", "重命名", "删除", "快速删除（rm 命令）", "修改权限"} {
 		found := false
 		for _, item := range menu {
 			if item == want {

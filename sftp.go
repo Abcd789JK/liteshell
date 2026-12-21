@@ -768,12 +768,12 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 
 // downloadEntry 下载当前目录的选中项，进并行队列。
 func (a *app) downloadEntry(t *tab, e files.Entry) {
-	a.downloadRemote(t, files.Join(t.fileDir, e.Name), e.Name, e.IsDir, e.Size, false)
+	a.downloadRemote(t, files.Join(t.fileDir, e.Name), e.Name, e.IsDir, e.Size)
 }
 
 // downloadRemote 下载远程文件或整个文件夹，进并行队列。
-// choose 为真时必弹选位置（下载到…），否则优先用设置里的下载目录。
-func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64, choose bool) {
+// 落到设置里的下载目录；目录留空时每次弹窗选。
+func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64) {
 	if t.files == nil {
 		return
 	}
@@ -787,7 +787,7 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 		}
 		if e.IsDir {
 			bases := []string{a.getSettings().DownloadDir}
-			if choose || bases[0] == "" {
+			if bases[0] == "" {
 				var err error
 				bases, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
 					Parent: a.win, Title: "下载文件夹到", Directory: true,
@@ -809,7 +809,7 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 				}, done)
 		} else {
 			local := ""
-			if dd := a.getSettings().DownloadDir; dd != "" && !choose {
+			if dd := a.getSettings().DownloadDir; dd != "" {
 				_ = os.MkdirAll(dd, 0o755)
 				local = files.LocalJoin(dd, e.Name)
 			} else {

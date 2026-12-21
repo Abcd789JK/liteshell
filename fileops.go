@@ -95,10 +95,7 @@ func (a *app) fileOpsMenu(m *ui.Menu, ft *fileTarget) {
 	}
 	m.Separator()
 	menuAddIcon(m, "下载", miDownload, sel, func() {
-		a.downloadRemote(t, ft.path(), ft.e.Name, ft.e.IsDir, ft.e.Size, false)
-	})
-	menuAddIcon(m, "下载到…", miDownload, sel, func() {
-		a.downloadRemote(t, ft.path(), ft.e.Name, ft.e.IsDir, ft.e.Size, true)
+		a.downloadRemote(t, ft.path(), ft.e.Name, ft.e.IsDir, ft.e.Size)
 	})
 	menuAddIcon(m, "上传文件…", miUpload, ready, func() { a.uploadFilesTo(dir) })
 	menuAddIcon(m, "上传文件夹…", miUpload, ready, func() { a.uploadDirTo(dir) })
@@ -156,7 +153,7 @@ func (a *app) treeMenu(m *ui.Menu, t *tab, dir string) {
 	menuAddIcon(m, "复制路径", miCopy, ready, func() { a.copyPath(dir) })
 	m.Separator()
 	menuAddIcon(m, "下载", miDownload, ready, func() {
-		a.downloadRemote(t, dir, name, true, 0, false)
+		a.downloadRemote(t, dir, name, true, 0)
 	})
 	upload := m.Submenu("上传", func(sub *ui.Menu) {
 		menuStyle(sub)
