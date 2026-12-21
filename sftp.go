@@ -583,7 +583,7 @@ func (a *app) applyLoadDir(t *tab, dir string, entries []files.Entry, err error,
 }
 
 // listWithTimeout 列目录带 30 秒超时：服务器假死不无限挂起，
-// 超时关掉该标签 SFTP 客户端，下次操作自动重建（审核 7）。
+// 超时关掉该标签 SFTP 客户端，下次操作自动重建。
 func listWithTimeout(t *tab, fc *files.Client, dir string, fresh bool) ([]files.Entry, error) {
 	if fc == nil {
 		return nil, fmt.Errorf("连接已断开")
@@ -640,7 +640,7 @@ func (t *tab) closeFilesIf(fc *files.Client) {
 }
 
 // ensureFiles 懒创建标签的 SFTP 客户端，后台调用。
-// 持锁创建：文件表与目录树同时首次加载只建一个（审核 6）。
+// 持锁创建：文件表与目录树同时首次加载只建一个。
 func (a *app) ensureFiles(t *tab) error {
 	t.filesMu.Lock()
 	defer t.filesMu.Unlock()

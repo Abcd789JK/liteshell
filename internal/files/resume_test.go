@@ -394,7 +394,7 @@ func TestConcurrentDownloadSameTargetSerializes(t *testing.T) {
 	}
 }
 
-// 下载保留远程权限位，.part 期间不放宽（审核 18）。
+// 下载保留远程权限位，.part 期间不放宽。
 func TestDownloadPreservesPerm(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 无 POSIX 权限位")
@@ -415,7 +415,7 @@ func TestDownloadPreservesPerm(t *testing.T) {
 	}
 }
 
-// 上传保留本地权限位（审核 18）。
+// 上传保留本地权限位。
 func TestUploadPreservesPerm(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 无 POSIX 权限位")
@@ -436,7 +436,7 @@ func TestUploadPreservesPerm(t *testing.T) {
 	}
 }
 
-// 编辑器冲突检测：打开后远程被改，带基线保存不覆盖（审核 13）。
+// 编辑器冲突检测：打开后远程被改，带基线保存不覆盖。
 func TestWriteFileCheckedConflict(t *testing.T) {
 	c := memClient(t)
 	if err := c.WriteFile("/a.conf", []byte("v1")); err != nil {
@@ -465,7 +465,7 @@ func TestWriteFileCheckedConflict(t *testing.T) {
 	}
 }
 
-// 取消打断阻塞读：源一直不回数据时取消应立刻返回（审核 7）。
+// 取消打断阻塞读：源一直不回数据时取消应立刻返回。
 type blockingReader struct{ closed chan struct{} }
 
 func (r *blockingReader) Read([]byte) (int, error) {
@@ -498,7 +498,7 @@ func TestCopyCtxCancelInterruptsBlockedRead(t *testing.T) {
 	}
 }
 
-// 重命名不覆盖已有目标、禁 ./..（审核 19）；目录目标碰撞预检（审核 16）。
+// 重命名不覆盖已有目标、禁 ./..；目录目标碰撞预检。
 func TestRenameGuardsAndCollisions(t *testing.T) {
 	c := memClient(t)
 	if err := c.WriteFile("/a.txt", []byte("a")); err != nil {

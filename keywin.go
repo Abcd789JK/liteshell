@@ -37,7 +37,7 @@ func (a *app) openKeyWindow() {
 }
 
 // keyInfoCache 缓存私钥解析结果（类型/指纹），键带文件 mtime+size，
-// 原地替换私钥文件后自动失效（审核 32）。
+// 原地替换私钥文件后自动失效。
 var keyInfoCache = map[string]string{}
 
 func keyInfoText(e store.KeyEntry) string {

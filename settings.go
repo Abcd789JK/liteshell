@@ -27,7 +27,7 @@ func (a *app) getSettings() settings.Settings {
 // updateSettings 改设置、落盘、即时生效。settings.json 是坏的就不覆盖，
 // 改动只在本机这次运行生效（设置窗口里有说明）。
 func (a *app) updateSettings(fn func(*settings.Settings)) {
-	// 持锁落盘：状态更新与写盘同序，并发改设置不旧快照后写（审核 15）。
+	// 持锁落盘：状态更新与写盘同序，并发改设置不旧快照后写。
 	a.setMu.Lock()
 	fn(&a.settings)
 	a.settings.Sanitize()

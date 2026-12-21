@@ -57,7 +57,7 @@ func (r ForwardRule) Short() string {
 }
 
 // IsLoopbackListen 监听地址是否只绑本机（空/127.0.0.1/::1/localhost）。
-// 非回环意味着局域网可达，保存时要警告（审核 10）。
+// 非回环意味着局域网可达，保存时要警告。
 func IsLoopbackListen(addr string) bool {
 	if addr == "" || addr == "localhost" {
 		return true
@@ -228,7 +228,7 @@ func proxyConns(a, b net.Conn) {
 
 // socksConnect 处理 SOCKS5 无认证 CONNECT，成功回成功应答并返回目标连接。
 func (s *Session) socksConnect(c net.Conn) (net.Conn, error) {
-	// 握手 10 秒 deadline，半截握手不长期占连接（审核 10）。
+	// 握手 10 秒 deadline，半截握手不长期占连接。
 	c.SetDeadline(time.Now().Add(10 * time.Second))
 	defer c.SetDeadline(time.Time{})
 	head := make([]byte, 2)

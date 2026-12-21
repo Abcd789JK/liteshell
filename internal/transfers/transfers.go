@@ -93,7 +93,7 @@ func (r *Registry) add(dir Direction, name, local, remote string, size int64, st
 	rec := &Record{ID: r.seq, Dir: dir, Name: name, Local: local,
 		Remote: remote, Size: size, Status: status, Started: now, lastAt: now}
 	r.records = append([]*Record{rec}, r.records...)
-	// 记录上限 200：超了淘汰最旧的已结束记录（审核 29）。
+	// 记录上限 200：超了淘汰最旧的已结束记录。
 	for len(r.records) > 200 {
 		idx := -1
 		for i := len(r.records) - 1; i >= 0; i-- {

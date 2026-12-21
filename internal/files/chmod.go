@@ -101,7 +101,7 @@ func (c *Client) collectRecursive(root string) (paths []string, links map[string
 	modes[root] = PermBits(st.Mode())
 	if st.Mode()&os.ModeSymlink != 0 {
 		links[root] = true
-		return paths, links, modes, nil // 根是链接不跟进目标树（审核 48）
+		return paths, links, modes, nil // 根是链接不跟进目标树
 	}
 	if err := walk(root); err != nil {
 		return nil, nil, nil, err

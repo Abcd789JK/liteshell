@@ -62,7 +62,7 @@ func (a *app) checkUpdate() {
 	}()
 }
 
-// updateCheckResult 检查更新结果到弹窗状态的纯映射（可单测，审核 21）。
+// updateCheckResult 检查更新结果到弹窗状态的纯映射（可单测）。
 func updateCheckResult(cur string, rel *update.Release, err error) (status, detail string) {
 	if err != nil {
 		if errors.Is(err, update.ErrRateLimited) {

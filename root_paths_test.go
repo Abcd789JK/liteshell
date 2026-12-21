@@ -10,7 +10,7 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/update"
 )
 
-// 检查更新状态流转（审核 21）：错误/限流/已最新/有新版四条路径。
+// 检查更新状态流转：错误/限流/已最新/有新版四条路径。
 func TestUpdateCheckResult(t *testing.T) {
 	if st, d := updateCheckResult("0.3.3", nil, errors.New("boom")); st != "error" || !strings.Contains(d, "网络") {
 		t.Errorf("普通错误 = %q %q", st, d)
@@ -29,7 +29,7 @@ func TestUpdateCheckResult(t *testing.T) {
 	}
 }
 
-// saveForm 校验失败不写配置、成功落盘（审核 21）。
+// saveForm 校验失败不写配置、成功落盘。
 func TestSaveFormValidationAndSave(t *testing.T) {
 	a := fakeApp(t)
 	before := len(a.cfg.Connections)
@@ -65,7 +65,7 @@ func TestSaveFormValidationAndSave(t *testing.T) {
 	}
 }
 
-// 配置被其他实例改过后保存被拒，不互相覆盖（审核 15）。
+// 配置被其他实例改过后保存被拒，不互相覆盖。
 func TestSaveCfgRefusesExternalChange(t *testing.T) {
 	a := fakeApp(t)
 	if err := a.saveCfgErr(); err != nil {

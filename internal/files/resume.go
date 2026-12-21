@@ -18,7 +18,7 @@ type NoteFunc func(string)
 
 // copyCtx 分块拷贝，ctx 取消即停；progress 报含续传偏移的已传/总量。
 // 取消时关掉两端句柄，打断阻塞中的 Read/Write（服务器假死时
-// 只在分块间查 ctx 会无限挂起，审核 7）。
+// 只在分块间查 ctx 会无限挂起）。
 func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total int64, progress Progress) error {
 	stop := make(chan struct{})
 	defer close(stop)
@@ -87,7 +87,7 @@ func resumeOffset(partSize int64, partMod, srcMod time.Time, srcSize int64, note
 		return 0
 	}
 	// meta 已精确匹配（调用方保证）时不再比 part mtime：
-	// 两台机器时钟偏差会让续传永远从头（审核 45）。只防 part 比源大。
+	// 两台机器时钟偏差会让续传永远从头。只防 part 比源大。
 	if partSize > srcSize {
 		if note != nil {
 			note("源文件已变化，已从头传输")
@@ -102,7 +102,7 @@ type partMeta struct {
 	Source string `json:"source"`
 	Size   int64  `json:"size"`
 	Mod    int64  `json:"mod"`              // 源 mtime，Unix 纳秒
-	Prefix string `json:"prefix,omitempty"` // 源前 64KB 哈希，防同大小同 mtime 换内容（审核 14）
+	Prefix string `json:"prefix,omitempty"` // 源前 64KB 哈希，防同大小同 mtime 换内容
 }
 
 // prefixHash 读 r 前 64KB 算哈希。
@@ -336,7 +336,7 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 		return err
 	}
 	// 先截断旧 .part 再写 meta：崩溃窗口里 meta 已换新、part 还是旧源
-	// 内容时，重试会把新源后半拼到旧源前半（审核 12）。
+	// 内容时，重试会把新源后半拼到旧源前半。
 	meta := metaFor(local, info)
 	meta.Prefix = srcPrefix
 	if err := c.writeRemoteMeta(part, meta); err != nil {
@@ -360,11 +360,11 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	if err != nil {
 		return err // .part 保留续传
 	}
-	// 结束复查源没变（审核 14）：变了保留 .part 报错不覆盖。
+	// 结束复查源没变：变了保留 .part 报错不覆盖。
 	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) {
 		return fmt.Errorf("传输期间源文件发生变化，已保留已传部分，请重试")
 	}
-	// 套回本地权限位再改名，chmod 失败中止不覆盖（审核 18）。
+	// 套回本地权限位再改名，chmod 失败中止不覆盖。
 	if err := c.c.Chmod(part, permOrDefault(info.Mode())); err != nil {
 		return fmt.Errorf("设置远程文件权限失败，已中止覆盖：%w", err)
 	}
@@ -446,7 +446,7 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	}
 	err = copyCtx(ctx, dst, src, offset, info.Size(), progress)
 	if err == nil {
-		err = dst.Sync() // rename 前落盘，断电不留零长度目标（审核 44）
+		err = dst.Sync() // rename 前落盘，断电不留零长度目标
 	}
 	if cerr := dst.Close(); err == nil {
 		err = cerr

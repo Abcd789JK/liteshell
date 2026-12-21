@@ -580,7 +580,7 @@ func (a *app) saveForm() {
 			return
 		}
 	}
-	// 非回环监听警告（审核 10）：局域网可达，动态 SOCKS 无认证更危险。
+	// 非回环监听警告：局域网可达，动态 SOCKS 无认证更危险。
 	// 第一次点保存只警告，再点一次才真保存。
 	var warnSig string
 	for _, r := range a.fwdRules {
@@ -606,7 +606,7 @@ func (a *app) saveForm() {
 			return
 		}
 	}
-	// 代理地址变了但密码框留空 = 旧密码会发给新代理（审核 23），先警告。
+	// 代理地址变了但密码框留空 = 旧密码会发给新代理，先警告。
 	if old := a.cfg.Find(a.editingID); old != nil && c.ProxyType != "" &&
 		a.fProxyPassword.Peek() == "" && c.ProxyUser != "" &&
 		(old.ProxyType != c.ProxyType || old.ProxyHost != c.ProxyHost ||

@@ -487,7 +487,7 @@ func (c *Client) Exists(p string) bool {
 }
 
 // ExistsErr 区分「不存在」与「检查失败」：覆盖确认前用，
-// 权限/网络错误不能当不存在跳过确认（审核 19）。
+// 权限/网络错误不能当不存在跳过确认。
 func (c *Client) ExistsErr(p string) (bool, error) {
 	_, err := c.c.Stat(p)
 	if err == nil {
@@ -838,7 +838,7 @@ func ContentHash(data []byte) string {
 }
 
 // WriteFileChecked 带冲突检测的 WriteFile：保存前读远程现内容与
-// 打开时基线哈希比对，不一致返回 ErrRemoteChanged 不覆盖（审核 13）。
+// 打开时基线哈希比对，不一致返回 ErrRemoteChanged 不覆盖。
 // baseline 为空表示不检测（强制覆盖）。
 func (c *Client) WriteFileChecked(remote string, data []byte, baseline string) error {
 	if baseline != "" {
@@ -854,7 +854,7 @@ func (c *Client) WriteFileChecked(remote string, data []byte, baseline string) e
 }
 
 // checkCollisions 目录传输预检：净化/大小写折叠后目标重名的先报错，
-// 不传到一半静默覆盖（审核 16）。
+// 不传到一半静默覆盖。
 func checkCollisions[T any](items []T, target func(T) string) error {
 	seen := map[string]string{}
 	for _, it := range items {

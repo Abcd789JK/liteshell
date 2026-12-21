@@ -193,7 +193,7 @@ func TestDownloadSizeLimit(t *testing.T) {
 	}
 }
 
-// 混入旧版本同后缀包时只挑目标版本；穿越名拒绝下载（审核 11）。
+// 混入旧版本同后缀包时只挑目标版本；穿越名拒绝下载。
 func TestPickAssetsBindsVersion(t *testing.T) {
 	assets := []Asset{
 		{Name: "liteshell-0.3.3-windows-amd64.zip"},

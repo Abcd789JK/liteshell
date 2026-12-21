@@ -28,7 +28,7 @@ type Config struct {
 	Timeout time.Duration
 	// Keepalive 保活间隔，>0 时连接成功后定时发 keepalive 请求；<=0 关。
 	Keepalive time.Duration
-	// VerifyHostKey 核对主机密钥指纹，返回错误就断开；nil 时拒绝连接（fail-closed，审核 22）。
+	// VerifyHostKey 核对主机密钥指纹，返回错误就断开；nil 时拒绝连接（fail-closed）。
 	VerifyHostKey func(hostport, fingerprint string) error
 	// Jump 跳板机参数，设了就先连跳板再经它拨目标；跳板自身不能再带跳板。
 	Jump *Config
@@ -48,7 +48,7 @@ func (c Config) timeout() time.Duration {
 	return c.Timeout
 }
 
-// stageTimeout 本阶段可用时长：单阶段上限与总截止剩余取小（审核 30）。
+// stageTimeout 本阶段可用时长：单阶段上限与总截止剩余取小。
 func (c Config) stageTimeout() time.Duration {
 	t := c.timeout()
 	if !c.deadline.IsZero() {
@@ -181,7 +181,7 @@ func keepaliveLoop(done <-chan struct{}, interval time.Duration, send func() err
 	}
 }
 
-// limitedBuffer 输出上限缓冲：超限截断并记标记（审核 27）。
+// limitedBuffer 输出上限缓冲：超限截断并记标记。
 type limitedBuffer struct {
 	buf       []byte
 	truncated bool
@@ -251,7 +251,7 @@ func (s *Session) RunTimeout(cmd string, timeout time.Duration) (string, error) 
 }
 
 // RunCtx 跑远程命令，ctx 取消时关 SSH 会话通道，服务器随之终止命令
-// （打包/解压取消不再让远程 tar 继续跑，审核 8）。
+// （打包/解压取消不再让远程 tar 继续跑）。
 func (s *Session) RunCtx(ctx context.Context, cmd string) (string, error) {
 	sess, err := s.client.NewSession()
 	if err != nil {
@@ -405,7 +405,7 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 		auth = append(auth, ssh.KeyboardInteractive(
 			func(_, _ string, questions []string, echos []bool) ([]string, error) {
 				answers := make([]string, len(questions))
-				// 密码全程只发一次（审核 25）：多轮挑战第二轮不再把
+				// 密码全程只发一次：多轮挑战第二轮不再把
 				// 密码当 OTP 重发；只答 echo=false 的问题。
 				if !tried {
 					for i := range questions {

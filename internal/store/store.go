@@ -291,7 +291,7 @@ func Load(path string) (*Config, error) {
 }
 
 // validateIDs 连接/密钥 ID 非空唯一且不含冒号：凭据库账号按
-// 裸 ID / key:<id> / <id>:proxy 区分，手改撞名会串凭据（审核 26）。
+// 裸 ID / key:<id> / <id>:proxy 区分，手改撞名会串凭据。
 func (c *Config) validateIDs() error {
 	seen := map[string]bool{}
 	check := func(kind, id string) error {

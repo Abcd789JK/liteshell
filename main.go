@@ -366,7 +366,7 @@ type app struct {
 	alertsSet  *alertCenter
 	editors    []*editorWin
 	cfgPath    string
-	cfgStamp   fileStamp // 配置文件落盘戳，多实例改过就拒绝覆盖（审核 15）
+	cfgStamp   fileStamp // 配置文件落盘戳，多实例改过就拒绝覆盖
 	cfg        *store.Config
 	known      *knownhosts.Store
 	conns      *ui.Signal[[]store.Connection]

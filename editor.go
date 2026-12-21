@@ -178,7 +178,7 @@ type editorWin struct {
 	closed   *atomic.Bool
 	saving   atomic.Bool
 	alerts   *alertCenter
-	baseline string // 打开/上次保存时远程内容哈希，保存前查冲突（审核 13）
+	baseline string // 打开/上次保存时远程内容哈希，保存前查冲突
 }
 
 // save 写回远程；closeAfter 为真时保存成功后关窗口。失败弹窗，内容保留。

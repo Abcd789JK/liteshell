@@ -81,7 +81,7 @@ func Newer(current, latest string) bool {
 
 // PickAssets 按平台与目标版本精确挑包：名字必须是
 // liteshell-<版本>-<平台后缀>，同 Release 混入旧包/同后缀杂文件不挑，
-// 每种包只出一个（审核 11）。
+// 每种包只出一个。
 func PickAssets(goos, tag string, assets []Asset) []Asset {
 	ver := strings.TrimPrefix(tag, "v")
 	var suffixes []string

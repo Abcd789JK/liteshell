@@ -781,7 +781,7 @@ func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string,
 	a.refreshTransfers()
 	go func() {
 		defer recoverPanic("传输")
-		// panic 也要收尾记录，否则永久「进行中」（审核 20）。
+		// panic 也要收尾记录，否则永久「进行中」。
 		// 注册顺序在 recoverPanic 之后，panic 时先收尾再抛给它记日志。
 		defer func() {
 			if r := recover(); r != nil {
@@ -911,7 +911,7 @@ func isCancelErr(err error) bool { return errors.Is(err, context.Canceled) }
 func (a *app) finishTransfer(id int64, err error) {
 	a.transfers.Finish(id, err)
 	if err == nil {
-		// 成功不需要重试入口，删 job 防只增不减（审核 29）。
+		// 成功不需要重试入口，删 job 防只增不减。
 		a.transferJobsMu.Lock()
 		delete(a.transferJobs, id)
 		a.transferJobsMu.Unlock()
