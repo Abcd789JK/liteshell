@@ -198,7 +198,7 @@ func (a *app) fwdEditDialog() {
 			})
 			// 端口定宽靠右，和连接表单端口同规格。
 			fieldCol("监听端口", s.Of(s.Width(180), s.NoShrink(true)), func() {
-				a.fwdEditEls["监听端口"] = ui.TextInput(a.eFwdListenPort).Placeholder("比如 8080").
+				a.fwdEditEls["监听端口"] = ui.TextInput(a.eFwdListenPort).Placeholder("8080").
 					Label("监听端口").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 			})
 		})
@@ -209,7 +209,7 @@ func (a *app) fwdEditDialog() {
 						Label("目标地址").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 				})
 				fieldCol("目标端口", s.Of(s.Width(180), s.NoShrink(true)), func() {
-					a.fwdEditEls["目标端口"] = ui.TextInput(a.eFwdTargetPort).Placeholder("比如 80").
+					a.fwdEditEls["目标端口"] = ui.TextInput(a.eFwdTargetPort).Placeholder("80").
 						Label("目标端口").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 				})
 			})

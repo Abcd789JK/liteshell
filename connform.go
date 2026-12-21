@@ -177,7 +177,7 @@ func (a *app) formDialog() {
 			ui.Column().Style(s.Gap(space5)).Children(func() {
 				section("常规", func() {
 					pair(func() {
-						colInput("名称", "名称", a.fName, "可选，比如 HK")
+						colInput("名称", "名称", a.fName, "可选")
 						fieldCol("文件夹", s.Of(s.Width(160), s.NoShrink(true)), func() {
 							a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
 								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
@@ -202,7 +202,7 @@ func (a *app) formDialog() {
 						})
 					})
 					fieldCol("备注", s.Width(s.Fill), func() {
-						a.formEls["备注"] = ui.TextArea(a.fNote).Placeholder("可空，比如示例备注").
+						a.formEls["备注"] = ui.TextArea(a.fNote).Placeholder("可选").
 							Lines(2, 2).Label("备注").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), s.Height(58), s.Padding(8, 10))
 					})
 				})
@@ -237,7 +237,7 @@ func (a *app) formDialog() {
 								ui.Box().Style(s.Width(160), s.NoShrink(true))
 							})
 						})
-						ui.Text("保存在系统凭据库，不写入配置文件。").Style(smallText)
+						ui.Text("保存在系统凭据库。").Style(smallText)
 					}, func() {
 						pair(func() {
 							colInput("用户名", "用户名", a.fUser, "root")
@@ -279,10 +279,10 @@ func (a *app) formDialog() {
 					ui.Show(func() bool { return a.fProxyType.Get() != "" }, func() {
 						ui.Column().Style(s.Gap(space4)).Children(func() {
 							pair(func() {
-								colInput("地址", "代理地址", a.fProxyHost, "比如 127.0.0.1")
+								colInput("地址", "代理地址", a.fProxyHost, "127.0.0.1")
 								// 端口定宽靠右，和连接页端口同规格。
 								fieldCol("端口", s.Of(s.Width(160), s.NoShrink(true)), func() {
-									a.formEls["代理端口"] = ui.TextInput(a.fProxyPort).Placeholder("比如 7890").Label("代理端口").
+									a.formEls["代理端口"] = ui.TextInput(a.fProxyPort).Placeholder("7890").Label("代理端口").
 										Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 								})
 							})
@@ -293,14 +293,14 @@ func (a *app) formDialog() {
 								ph = "留空不改已保存的代理密码"
 							}
 							pair(func() {
-								colInput("用户名", "代理用户", a.fProxyUser, "可空，无认证就不用填")
+								colInput("用户名", "代理用户", a.fProxyUser, "可选")
 								// 密码定宽靠右，和连接页密码列同规格。
 								fieldCol("密码", s.Of(s.Width(160), s.NoShrink(true)), func() {
 									a.formEls["代理密码"] = ui.TextInput(a.fProxyPassword).Password(true).Placeholder(ph).Label("代理密码").
 										Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 								})
 							})
-							ui.Text("保存在系统凭据库，不写入配置文件。").Style(smallText)
+							ui.Text("保存在系统凭据库。").Style(smallText)
 						})
 					})
 				})
@@ -339,7 +339,7 @@ func (a *app) formDialog() {
 						if len(a.fwdRules) == 0 {
 							ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center),
 								s.Padding(space6)).Children(func() {
-								ui.Text("还没有隧道。添加一个来转发端口。").Style(smallText)
+								ui.Text("还没有隧道。").Style(smallText)
 							})
 							return
 						}

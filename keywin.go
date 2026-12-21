@@ -80,12 +80,11 @@ func (a *app) keyWindowView() {
 					a.keyDelOpen.Set(true)
 				})
 			ui.Spacer()
-			ui.Text("只登记路径，私钥内容不进配置；口令存系统凭据库").
+			ui.Text("口令存系统凭据库").
 				Style(muted, s.FontSize(textCaption))
 		})
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
-			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
-			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.04)})).Children(func() {
+			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel)).Children(func() {
 			// 整表空时藏表头，和连接管理一致；有数据才出列名。
 			ui.Show(func() bool { a.keyVer.Get(); return len(a.cfg.Keys) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
@@ -132,7 +131,7 @@ func (a *app) keyWindowView() {
 func (a *app) keyRows() {
 	a.keyVer.Get()
 	if len(a.cfg.Keys) == 0 {
-		emptyState(iconKey, "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。", func() {
+		emptyState(iconKey, "还没有登记的密钥", "", func() {
 			ui.PrimaryButton("＋ 新建密钥").Style(btnPrimary).OnClick(func() {
 				a.fKeyName.Set("")
 				a.fKeyFile.Set("")
@@ -182,9 +181,9 @@ func (a *app) keyRows() {
 func (a *app) keyFormDialog() {
 	ui.Dialog(a.keyFormOpen, func(panel ui.Element) {
 		panel.Style(dlgPanel, s.Width(dlgL))
-		a.dlgHeader("新建密钥", "仅登记本地私钥路径，口令存入系统凭据库", func() { a.keyFormOpen.Set(false) })
+		a.dlgHeader("新建密钥", "", func() { a.keyFormOpen.Set(false) })
 		dlgField("名称", func() {
-			ui.TextInput(a.fKeyName).Placeholder("比如 主密钥").Label("密钥名称").
+			ui.TextInput(a.fKeyName).Placeholder("主密钥").Label("密钥名称").
 				Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
 		dlgField("私钥文件", func() {
@@ -209,7 +208,7 @@ func (a *app) keyFormDialog() {
 		})
 		dlgField("口令", func() {
 			ui.TextInput(a.fKeyPass).Password(true).
-				Placeholder("私钥没口令就留空；有口令存系统凭据库").Label("私钥口令").
+				Placeholder("没口令留空").Label("私钥口令").
 				Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
 		dlgFooter(func() {

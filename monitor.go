@@ -141,7 +141,7 @@ func (a *app) monitorPane() {
 		ui.DynamicOn(func() bool { return a.mon().host != "" }, func(connected bool) {
 			a.monDraws = a.monDraws[:0] // 切换连接态重建时清旧绘图引用
 			if !connected {
-				emptyState(iconActivity, "实时监控待命", "连接任意主机后，这里会显示 CPU、内存、网络与磁盘。", nil)
+				emptyState(iconActivity, "未连接", "", nil)
 				return
 			}
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.monScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {

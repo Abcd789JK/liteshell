@@ -149,7 +149,7 @@ func (a *app) connWindowView() {
 			ui.Row().Style(searchRow,
 				s.Width(320), s.MinWidth(220), s.Shrink(1), s.Margin(0, 0, 0, space3)).Children(func() {
 				ui.Icon(iconSized(iconSearch, 14)).Style(s.FontSize(textEmphasis), muted)
-				ui.TextInput(a.connSearch).Placeholder("搜索名称、主机、用户名或备注").Label("搜索连接").
+				ui.TextInput(a.connSearch).Placeholder("搜索连接").Label("搜索连接").
 					Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0),
 						s.Height(26), s.Padding(0), s.BorderWidth(0),
 						s.Background(s.Transparent),
@@ -159,8 +159,7 @@ func (a *app) connWindowView() {
 		// 五列表格：白面板细边框，表头次要灰小字
 		// 表格面板空白点击取消选中，行/文件夹点击是内层优先不冒泡。
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
-			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
-			s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.04)})).OnClick(a.deselectConn).Children(func() {
+			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel)).OnClick(a.deselectConn).Children(func() {
 			// 一条连接都没有时藏表头，和密钥管理一致；只是过滤无结果时留着。
 			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
@@ -298,7 +297,7 @@ func (a *app) connRows() {
 	rows := a.cfg.Rows(a.connFilter(), a.expandedGroups)
 	if len(rows) == 0 {
 		if strings.TrimSpace(a.connSearch.Peek()) != "" {
-			emptyState(iconSearch, "没有匹配的连接", "换个关键词试试。", func() {
+			emptyState(iconSearch, "没有匹配的连接", "", func() {
 				ui.Button("清除搜索").Style(btn).OnClick(func() { a.connSearch.Set("") })
 			})
 		} else {
@@ -500,7 +499,7 @@ func (a *app) folderDialog() {
 		}
 		a.dlgHeader(title, "", func() { a.folderFormOpen.Set(false) })
 		dlgField("文件夹名", func() {
-			ui.TextInput(a.fFolderName).Placeholder("文件夹名，比如 VPS").
+			ui.TextInput(a.fFolderName).Placeholder("VPS").
 				OnSubmit(a.saveFolderForm).Label("文件夹名").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 		})
 		dlgFooter(func() {
@@ -603,11 +602,11 @@ func (a *app) connPicker() {
 						// 列表为空（如清空最近记录）时一并隐藏表头，直接居中展示空状态。
 						list := a.quickConns()
 						if len(list) == 0 {
-							hint := "还没有连接。"
+							title := "还没有连接"
 							if a.recentOff.Get() {
-								hint = "最近连接已清空，连一次后会重新出现在这里。"
+								title = "最近连接已清空"
 							}
-							emptyState(iconServer, "快速连接为空", hint, a.quickEmptyButtons)
+							emptyState(iconServer, title, "", a.quickEmptyButtons)
 							return
 						}
 						// 内缩圆角表头，消除方角外露。

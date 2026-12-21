@@ -133,7 +133,7 @@ func (a *app) findBar() {
 		ui.Row().Style(s.Padding(space3, space5), s.Gap(space3), s.Align(s.Center),
 			s.Background(cToolbar), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder)).Children(func() {
 			ui.Icon(iconSized(iconSearch, 14)).Style(s.FontSize(textEmphasis), muted)
-			in := ui.TextInput(a.findQuery).Placeholder("在终端里查找")
+			in := ui.TextInput(a.findQuery).Placeholder("查找")
 			in.Label("在终端里查找")
 			in.OnChange(a.runFind)
 			in.OnTextKey(func(k ui.TextKey) bool {

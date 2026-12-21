@@ -70,11 +70,12 @@ var (
 	CWhite        = s.Hex("#FFFFFF")
 )
 
-// 圆角三档全应用统一：控件/按钮/输入框/卡片 10，弹窗/大面板 14，小元素 6。
+// 圆角三档全应用统一：控件/按钮/输入框/卡片 6，弹窗/大面板 10，小元素 4。
+// 26 高的控件用 10 会成胶囊，工具软件收一档；胶囊只留命令框、开关和角标。
 const (
-	RadiusControl = 10
-	RadiusPanel   = 14
-	RadiusSmall   = 6
+	RadiusControl = 6
+	RadiusPanel   = 10
+	RadiusSmall   = 4
 )
 
 // ScrollGutter 滚动条让位宽：轨道 6。内容溢出有滚动条时才留，

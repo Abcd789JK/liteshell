@@ -158,7 +158,7 @@ func (a *app) filesPane() {
 		// 地址框等状态都在信号里，空状态期间不动，连上原样恢复。
 		ui.DynamicOn(a.fileReady.Get, func(ready bool) {
 			if !ready {
-				emptyState(iconFolderOpen, "远程文件待命", "连接主机后，这里显示远程文件。", nil)
+				emptyState(iconFolderOpen, "未连接", "", nil)
 				return
 			}
 			ui.Show(func() bool { return a.dropOver.Get() && a.fileReady.Get() }, func() {
@@ -435,7 +435,7 @@ func transferHead(cols transferCols) {
 func (a *app) transferRows(paneEl ui.Element) {
 	records := a.transferList.Get()
 	if len(records) == 0 {
-		emptyState(iconTransfer, "还没有传输记录", "上传或下载文件后会出现在这里。", nil)
+		emptyState(iconTransfer, "还没有传输记录", "", nil)
 		return
 	}
 	cols := transferColsForWidth(paneEl.Size().Get().Width)
@@ -662,7 +662,7 @@ func (a *app) commandGroups() {
 	sel := a.cmdSelGroup.Get()
 	query := strings.ToLower(strings.TrimSpace(a.cmdSearch.Get()))
 	if len(groups) == 0 {
-		emptyState(iconCommand, "还没有快捷命令", "加第一条，或先在左边建个分类。", func() {
+		emptyState(iconCommand, "还没有快捷命令", "", func() {
 			ui.Button("＋ 新建命令").Style(btn).OnClick(func() { a.openCmdForm("", nil) })
 		})
 		return
@@ -684,7 +684,7 @@ func (a *app) commandGroups() {
 				}
 			}
 			if len(g.Commands) == 0 {
-				ui.Text("这个分类还没有命令，点「＋ 新建命令」加一条。").Style(muted, s.FontSize(textCaption))
+				ui.Text("这个分类还没有命令。").Style(muted, s.FontSize(textCaption))
 			} else if shown == 0 && sel != "" {
 				ui.Text("没有匹配的命令。").Style(muted, s.FontSize(textCaption))
 			}
@@ -948,7 +948,7 @@ func (a *app) servicesPane() {
 		ui.Dynamic(func() {
 			svcs := a.mon().services
 			if len(svcs) == 0 {
-				emptyState(iconActivity, "暂无服务数据", "连接 systemd 机器后，这里显示运行中和失败的服务。", nil)
+				emptyState(iconActivity, "暂无服务数据", "", nil)
 				return
 			}
 			failed := 0

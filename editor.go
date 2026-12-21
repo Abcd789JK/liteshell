@@ -316,8 +316,7 @@ func (ed *editorWin) view() {
 	ui.Column().Style(fill, s.Background(cWindow)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4, space4, space2)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
-				s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
-				s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.06)})).Children(func() {
+				s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder)).Children(func() {
 				ed.tabBar()
 				ed.breadcrumb()
 				editor.View(ed.st).Style(s.Grow(1), s.Width(s.Fill)).Focus()

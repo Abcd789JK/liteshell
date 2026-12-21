@@ -230,7 +230,7 @@ func TestUIShots(t *testing.T) {
 		tt.Frame()
 		mgr := 0
 		for _, txt := range tt.Texts() {
-			if txt == "文件" || txt == "传输" || txt == "命令" || txt == "远程文件待命" {
+			if txt == "文件" || txt == "传输" || txt == "命令" {
 				t.Errorf("未连接整窗不应显示底栏文案 %q", txt)
 			}
 			if txt == "连接管理" {
@@ -281,7 +281,7 @@ func TestUIShots(t *testing.T) {
 		a.fwdRules = nil
 		a.fwdSel.Set(-1)
 		a.fwdVer.Set(a.fwdVer.Peek() + 1)
-		shot(t, "conn-form-tunnel-empty", a.connWindowView, 980, 900, "隧道", "还没有隧道。添加一个来转发端口。", "添加...", "编辑...", "移除")
+		shot(t, "conn-form-tunnel-empty", a.connWindowView, 980, 900, "隧道", "还没有隧道。", "添加...", "编辑...", "移除")
 		a.formPage.Set(0)
 		a.fAuth.Set(1)
 		shot(t, "conn-form-key", a.connWindowView, 980, 900, "常规", "名称", "文件夹", "主机", "端口", "备注", "认证", "用户名", "私钥", "密钥管理", "保存")
@@ -343,11 +343,11 @@ func TestUIShots(t *testing.T) {
 	}
 	// 文件区无会话：只出居中空状态，工具栏/目录树/表头都不显示。
 	a.fileReady.Set(false)
-	shot(t, "files-unconnected", a.filesPane, 900, 420, "远程文件待命", "连接主机后，这里显示远程文件。")
+	shot(t, "files-unconnected", a.filesPane, 900, 420, "未连接")
 	{
 		tt := ui.NewTester(a.filesPane, 900, 420)
 		tt.Frame()
-		for _, gone := range []string{"远程路径", "文件名", "未连接", "跟随终端目录"} {
+		for _, gone := range []string{"远程路径", "文件名", "跟随终端目录"} {
 			if tt.HasText(gone) {
 				t.Errorf("文件区无会话不应显示 %q", gone)
 			}
@@ -435,7 +435,7 @@ func TestUIShots(t *testing.T) {
 	a.monData.Set(&fresh)
 	// 监控未连接：居中空状态，不出满屏占位数据。
 	a.monData.Set(nil)
-	shot(t, "monitor-unconnected", a.monitorPane, 220, 820, "实时监控待命", "连接任意主机后，这里会显示 CPU、内存、网络与磁盘。")
+	shot(t, "monitor-unconnected", a.monitorPane, 220, 820, "未连接")
 	a.monData.Set(&fresh)
 	// 搜索展开态：行内中等宽搜索框，窄窗先缩搜索框仍一排。
 	a.fileSearch.Set(true)
@@ -552,7 +552,7 @@ func TestUIShots(t *testing.T) {
 	// 有页签断开也显示底栏，文件页出待命空状态；不显示断线横幅，
 	// 重连入口是命令栏「重新连接」按钮，左上连接管理照常。
 	shot(t, "main-disconnected", withTab.view, 1440, 900, "hk（已断开）", "重新连接",
-		"文件", "传输", "命令", "远程文件待命")
+		"文件", "传输", "命令", "未连接")
 	{
 		tt := ui.NewTester(withTab.view, 1440, 900)
 		tt.Frame()
@@ -632,7 +632,7 @@ func TestUIShots(t *testing.T) {
 	shotDark(t, "settings-dark", a.settingsWindowView, 760, 760, true, "外观", "主题", "深色")
 	shotDark(t, "main-dark", a.view, 1440, 900, true, "系统信息", "快速连接", "名称", "文件夹", "用户名")
 	shotDark(t, "connwin-dark", a.connWindowView, 980, 640, true, "新建连接", "名称")
-	shotDark(t, "keywin-dark", a.keyWindowView, 760, 480, true, "新建密钥", "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。")
+	shotDark(t, "keywin-dark", a.keyWindowView, 760, 480, true, "新建密钥", "还没有登记的密钥")
 	shot(t, "keywin-empty", a.keyWindowView, 760, 480, "新建密钥", "还没有登记的密钥")
 	// 密钥管理有数据：内缩圆角表头与行列对齐（截图人工核对）。
 	a.cfg.Keys = []store.KeyEntry{{ID: "k1", Name: "主密钥", Path: "/home/user/.ssh/id_ed25519"}}
@@ -687,7 +687,7 @@ func TestUIShots(t *testing.T) {
 	// 清空最近连接：直接清、无撤销，原地空状态且保持空。
 	a.recent.Set(nil)
 	a.recentOff.Set(true)
-	shot(t, "quick-cleared", a.view, 1280, 820, "快速连接", "快速连接为空", "＋ 新建连接", "最近连接已清空，连一次后会重新出现在这里。", "连接管理")
+	shot(t, "quick-cleared", a.view, 1280, 820, "快速连接", "最近连接已清空", "＋ 新建连接", "连接管理")
 	{
 		tt := ui.NewTester(a.view, 1280, 820)
 		tt.Frame()
@@ -792,7 +792,7 @@ func TestUIShots(t *testing.T) {
 	a.groupFormOpen.Set(false)
 	a.cmdGroupsSig.Set(nil)
 	a.keyFormOpen.Set(true)
-	shot(t, "key-dialog", a.keyWindowView, 760, 480, "新建密钥", "仅登记本地私钥路径，口令存入系统凭据库", "关闭", "名称", "私钥文件", "口令", "取消", "登记")
+	shot(t, "key-dialog", a.keyWindowView, 760, 480, "新建密钥", "关闭", "名称", "私钥文件", "口令", "取消", "登记")
 	a.keyFormOpen.Set(false)
 	// 系统信息弹窗：硬盘只剩物理盘一行（dm-* 已在解析层过滤）。
 	info, err := monitor.ParseSysInfo("===HOST===\nalpine-host\n" +

@@ -45,7 +45,7 @@ func (a *app) fileToolbar() {
 	ready := func() bool { return a.fileReady.Get() }
 	sel := func() bool { return a.fileReady.Get() && a.fileSel.Get() != "" }
 	ui.Row().Style(s.Padding(space5, space5, space4), s.Gap(space2), s.Align(s.Center)).Children(func() {
-		ui.TextInput(a.filePath).Placeholder("远程路径，回车跳转").
+		ui.TextInput(a.filePath).Placeholder("远程路径").
 			OnSubmit(a.gotoPath).Label("远程路径").Style(inputStyle, s.Basis(300), s.Grow(1), s.MinWidth(80), mono).Ref(&a.fileAddrEl)
 		// 收起态只有搜索图标；展开态是中等宽搜索框（放大镜+输入+关闭），
 		// 输入即过滤当前目录，收起清空过滤。
@@ -321,7 +321,7 @@ func (a *app) fileTableInner(cols []ui.TableColumn) {
 					OnClick(func() { a.fileFilter.Set("") })
 			})
 		} else {
-			emptyState(iconFolderOpen, "空目录", "这个目录里还没有文件。", nil)
+			emptyState(iconFolderOpen, "空目录", "", nil)
 		}
 	})
 }

@@ -160,10 +160,10 @@ func (a *app) cmdDialogs() {
 		}
 		a.dlgHeader(title, "", func() { a.cmdFormOpen.Set(false) })
 		dlgField("名称", func() {
-			ui.TextInput(a.fCmdName).Placeholder("比如 磁盘占用").Label("命令名称").Style(inputStyle, s.Grow(1), s.MinWidth(0))
+			ui.TextInput(a.fCmdName).Placeholder("磁盘占用").Label("命令名称").Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
 		dlgField("命令", func() {
-			ui.TextArea(a.fCmdBody).Placeholder("发送到终端的命令，可多行").
+			ui.TextArea(a.fCmdBody).Placeholder("df -h").
 				Lines(3, 8).Label("命令内容").Style(inputStyle, s.Grow(1), s.MinWidth(0), s.Height(88), s.Padding(8, 10), mono)
 		})
 		dlgField("分类", func() {
@@ -174,9 +174,7 @@ func (a *app) cmdDialogs() {
 				ui.TextInput(a.fCmdNewGroup).Placeholder("分类名").Label("新分类").Style(inputStyle, s.Grow(1))
 			})
 		})
-		dlgField("确认", func() {
-			ui.Switch(a.fCmdConfirm, "危险命令，发送前先确认")
-		})
+		ui.Switch(a.fCmdConfirm, "危险命令，发送前先确认")
 		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.cmdFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveCmdForm)
@@ -190,7 +188,7 @@ func (a *app) cmdDialogs() {
 		}
 		a.dlgHeader(title, "", func() { a.groupFormOpen.Set(false) })
 		dlgField("分类名", func() {
-			ui.TextInput(a.fGroupName).Placeholder("比如 Docker").
+			ui.TextInput(a.fGroupName).Placeholder("Docker").
 				OnSubmit(a.saveGroupForm).Label("分类名").Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
 		dlgFooter(func() {

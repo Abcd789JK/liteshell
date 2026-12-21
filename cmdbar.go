@@ -60,7 +60,7 @@ func (a *app) commandBar() {
 				OnClick(func() { a.cmdInputEl.Focus() }).Children(func() {
 				ui.Text(">_").Style(mono, s.FontSize(textBody),
 					s.TextColor(pal.cursor), s.NoShrink(true))
-				in := ui.TextInput(a.cmdInput).Placeholder("输入命令后回车发送至终端（如 ls -la 或 free -h）")
+				in := ui.TextInput(a.cmdInput).Placeholder("输入命令，回车发送")
 				in.Tooltip("回车发送，上下键翻历史，Tab 补全")
 				in.OnSubmit(a.sendInput)
 				in.OnChange(a.cmdTyped)
