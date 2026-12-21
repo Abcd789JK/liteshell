@@ -99,7 +99,18 @@ func resumeOffset(partSize int64, partMod, srcMod time.Time, srcSize int64, note
 type partMeta struct {
 	Source string `json:"source"`
 	Size   int64  `json:"size"`
-	Mod    int64  `json:"mod"` // 源 mtime，Unix 纳秒
+	Mod    int64  `json:"mod"`              // 源 mtime，Unix 纳秒
+	Prefix string `json:"prefix,omitempty"` // 源前 64KB 哈希，防同大小同 mtime 换内容（审核 14）
+}
+
+// prefixHash 读 r 前 64KB 算哈希。
+func prefixHash(r io.ReaderAt) string {
+	buf := make([]byte, 64<<10)
+	n, _ := r.ReadAt(buf, 0)
+	if n == 0 {
+		return ""
+	}
+	return ContentHash(buf[:n])
 }
 
 func metaFor(source string, info os.FileInfo) partMeta {
@@ -107,7 +118,7 @@ func metaFor(source string, info os.FileInfo) partMeta {
 }
 
 func (m partMeta) matches(source string, info os.FileInfo) bool {
-	return m == metaFor(source, info)
+	return m.Source == source && m.Size == info.Size() && m.Mod == info.ModTime().UnixNano()
 }
 
 func readLocalMeta(part string) (partMeta, bool) {
@@ -288,10 +299,23 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 		return err
 	}
 	part := remote + ".part"
+	srcPrefix := prefixHash(src)
 	var offset int64
 	if pi, err := c.c.Stat(part); err == nil && pi.Size() > 0 {
-		if m, ok := c.readRemoteMeta(part); ok && m.matches(local, info) {
+		if m, ok := c.readRemoteMeta(part); ok && m.matches(local, info) &&
+			(m.Prefix == "" || m.Prefix == srcPrefix) {
 			offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
+			if offset > 0 && m.Prefix != "" {
+				if pf, err := c.c.Open(part); err == nil {
+					if prefixHash(pf) != m.Prefix {
+						offset = 0
+						if note != nil {
+							note("已传部分与源不一致，已从头传输")
+						}
+					}
+					pf.Close()
+				}
+			}
 		} else if note != nil {
 			note("源文件已变化，已从头传输")
 		}
@@ -306,7 +330,9 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	}
 	// 先截断旧 .part 再写 meta：崩溃窗口里 meta 已换新、part 还是旧源
 	// 内容时，重试会把新源后半拼到旧源前半（审核 12）。
-	if err := c.writeRemoteMeta(part, metaFor(local, info)); err != nil {
+	meta := metaFor(local, info)
+	meta.Prefix = srcPrefix
+	if err := c.writeRemoteMeta(part, meta); err != nil {
 		dst.Close()
 		return fmt.Errorf("写续传记录失败，已中止传输：%w", err)
 	}
@@ -326,6 +352,10 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	}
 	if err != nil {
 		return err // .part 保留续传
+	}
+	// 结束复查源没变（审核 14）：变了保留 .part 报错不覆盖。
+	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) {
+		return fmt.Errorf("传输期间源文件发生变化，已保留已传部分，请重试")
 	}
 	// 套回本地权限位再改名，chmod 失败中止不覆盖（审核 18）。
 	if err := c.c.Chmod(part, permOrDefault(info.Mode())); err != nil {
@@ -358,10 +388,23 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 		return err
 	}
 	part := local + ".part"
+	srcPrefix := prefixHash(src)
 	var offset int64
 	if pi, err := os.Stat(part); err == nil && pi.Size() > 0 {
-		if m, ok := readLocalMeta(part); ok && m.matches(remote, info) {
+		if m, ok := readLocalMeta(part); ok && m.matches(remote, info) &&
+			(m.Prefix == "" || m.Prefix == srcPrefix) {
 			offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
+			if offset > 0 && m.Prefix != "" {
+				if pf, err := os.Open(part); err == nil {
+					if prefixHash(pf) != m.Prefix {
+						offset = 0
+						if note != nil {
+							note("已传部分与源不一致，已从头传输")
+						}
+					}
+					pf.Close()
+				}
+			}
 		} else if note != nil {
 			note("源文件已变化，已从头传输")
 		}
@@ -374,7 +417,9 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	if err != nil {
 		return err
 	}
-	if err := writeLocalMeta(part, metaFor(remote, info)); err != nil {
+	meta := metaFor(remote, info)
+	meta.Prefix = srcPrefix
+	if err := writeLocalMeta(part, meta); err != nil {
 		dst.Close()
 		return fmt.Errorf("写续传记录失败，已中止传输：%w", err)
 	}
@@ -394,6 +439,9 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	}
 	if err != nil {
 		return err
+	}
+	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) {
+		return fmt.Errorf("传输期间源文件发生变化，已保留已传部分，请重试")
 	}
 	// 套回远程权限位再改名（.part 先以 0600 建，敏感文件不放宽）。
 	if err := os.Chmod(part, permOrDefault(info.Mode())); err != nil {
