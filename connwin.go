@@ -572,7 +572,7 @@ func (a *app) connPicker() {
 		ui.Column().Style(fill).OnClick(a.deselectConn).Children(func() {
 			// 内容限宽 700 居中：宽窗时名称列不被拉空。
 			ui.Row().Style(fill, s.Justify(s.Center)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.Basis(0), s.MaxWidth(700), s.Height(s.Fill)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MaxWidth(700), s.Height(s.Fill), s.Padding(40, 0, 0, 0)).Children(func() {
 					ui.Row().Style(s.Height(40), s.Padding(0, space6), s.Gap(space4), s.Align(s.Center),
 						s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 						ui.Text("快速连接").Style(s.FontSize(textEmphasis),
