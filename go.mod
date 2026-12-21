@@ -1,6 +1,6 @@
 module github.com/Abcd789JK/liteshell
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/egoist/mygo v1.0.0-beta.14

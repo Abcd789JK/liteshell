@@ -1,5 +1,5 @@
 # name   : .github/workflows/ci.yml
-# desc   : push/PR 跑 gofmt 检查 + go vet（含跨平台）+ go test
+# desc   : push/PR 跑 gofmt + vet（含跨平台）+ staticcheck + govulncheck + test（含 race）
 # usage  : 自动触发；手动也可在 Actions 页运行
 
 name: CI
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   test:
-    name: vet + test
+    name: vet + staticcheck + vuln + test
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -56,6 +56,12 @@ jobs:
           GOOS=windows go vet ./internal/...
           GOOS=darwin go vet ./internal/...
 
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+      - name: govulncheck（漏洞扫描）
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
       - name: go test
         run: |
           set +e
@@ -66,3 +72,7 @@ jobs:
             echo "::error::$(grep -E '^(--- FAIL|FAIL|.*_test.go:)' /tmp/gotest.log | head -20 | tr '\n' ';')"
           fi
           exit $code
+
+      # 后台 goroutine/网络/UI 状态/并发文件操作多，竞态靠它抓。
+      - name: go test -race
+        run: go test -race ./...

@@ -26,11 +26,6 @@ func (a *app) iconBtn(icon *ui.SVG, tip string, enabled func() bool, onClick fun
 	a.iconBtnSized(icon, tip, 15, enabled, onClick, nil)
 }
 
-// iconBtnRef 同 iconBtn，多存一个元素引用（F6 轮换焦点用）。
-func (a *app) iconBtnRef(icon *ui.SVG, tip string, enabled func() bool, onClick func(), ref *ui.Element) {
-	a.iconBtnSized(icon, tip, 15, enabled, onClick, ref)
-}
-
 // iconBtnSized 同 iconBtnRef，图标尺寸可调（文件夹字形偏小，单独放大）。
 func (a *app) iconBtnSized(icon *ui.SVG, tip string, size float64, enabled func() bool, onClick func(), ref *ui.Element) {
 	row := ui.Row()
@@ -708,13 +703,6 @@ func (a *app) uploadFilesTo(dir string) {
 		}
 		a.uploadPaths(t, dir, paths)
 	}()
-}
-
-// uploadDir 选本地文件夹整个传到当前远程目录，进并行队列。
-func (a *app) uploadDir() {
-	if t := a.active(); t != nil {
-		a.uploadDirTo(t.fileDir)
-	}
 }
 
 // uploadDirTo 选本地文件夹传到指定远程目录（目录树右键用）。

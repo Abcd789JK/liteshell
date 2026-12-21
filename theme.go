@@ -186,10 +186,6 @@ var (
 	)
 
 	// 列表行：标准行高、柔和选中、悬停反馈。
-	rowItem = s.Of(s.Direction(s.Horizontal), s.Padding(space3, space4), s.Gap(space4), s.Align(s.Center),
-		s.Radius(radiusControl), s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)),
-		s.Pressed(s.Background(cPressed)),
-		s.BorderWidth(1), s.BorderColor(s.Transparent))
 	// 表格行 26 高，底部分隔线。
 	fileRow = s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, space4), s.Gap(space4),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),

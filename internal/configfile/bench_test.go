@@ -7,7 +7,6 @@ type benchCfg struct {
 	Host  string   `json:"host"`
 	Port  int      `json:"port"`
 	Items []string `json:"items"`
-	extra Extra
 }
 
 func BenchmarkDecodeEncode(b *testing.B) {

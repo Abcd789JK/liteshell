@@ -793,15 +793,6 @@ func (a *app) refreshConns() {
 	a.keyVer.Set(a.keyVer.Peek() + 1)
 }
 
-// saveCfg 落盘并刷新界面，失败弹窗返回 false。
-func (a *app) saveCfg() bool {
-	if err := a.saveCfgErr(); err != nil {
-		errorDialogRaw("保存配置失败", errHuman, err.Error())
-		return false
-	}
-	return true
-}
-
 // fileStamp 文件修改戳（mtime+大小），多实例冲突检测用。
 type fileStamp struct {
 	mod  time.Time
@@ -2251,16 +2242,6 @@ func (a *app) pickKey() {
 	if err == nil && len(paths) > 0 {
 		a.fKeyPath.Set(paths[0])
 	}
-}
-
-// connError 连接表单一带的错误：连接管理开着就在它窗口里弹，
-// 不弹到被它挡住的主窗口；没开（快速连接入口）走主窗口。
-func (a *app) connError(title, body string) {
-	if a.connWin != nil && !a.connWin.IsDestroyed() {
-		a.alertsConn.error(title, body)
-		return
-	}
-	errorDialog(title, body)
 }
 
 // connErrorRaw 同 connError，带原始错误块。
