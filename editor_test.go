@@ -64,3 +64,42 @@ func TestClampEndDot(t *testing.T) {
 		t.Fatalf("narrow rect unchanged: %v", cx)
 	}
 }
+
+func TestFormatJSONText(t *testing.T) {
+	// 正常格式化 + 键顺序保留（z 在 a 前面，排完不许变）。
+	got, err := formatJSONText(`{"z":1,"a":{"b":[2,3],"c":"x"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"z\": 1,\n  \"a\": {\n    \"b\": [\n      2,\n      3\n    ],\n    \"c\": \"x\"\n  }\n}"
+	if got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// 末尾换行保留；已格式化幂等。
+	got2, err := formatJSONText(want + "\n")
+	if err != nil || got2 != want+"\n" {
+		t.Fatalf("idempotent/newline: %q err=%v", got2, err)
+	}
+	// 数字写法原样（1e3 不变 1000）。
+	got3, err := formatJSONText(`{"n":1e3}`)
+	if err != nil || got3 != "{\n  \"n\": 1e3\n}" {
+		t.Fatalf("number literal: %q err=%v", got3, err)
+	}
+	// 非法 JSON 报错。
+	for _, bad := range []string{`{"a":}`, `{`, ``, `{} {}`, `{"a":1,}`} {
+		if _, err := formatJSONText(bad); err == nil {
+			t.Errorf("bad json %q: want error", bad)
+		}
+	}
+}
+
+func TestIsJSONFile(t *testing.T) {
+	for name, want := range map[string]bool{
+		"config.json": true, "CONFIG.JSON": true,
+		"config.yaml": false, "config.jsonc": false, "json": false,
+	} {
+		if got := isJSONFile(name); got != want {
+			t.Errorf("%s: got %v want %v", name, got, want)
+		}
+	}
+}

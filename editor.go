@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -59,9 +61,18 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 	closed := &atomic.Bool{}
 	ed := &editorWin{alerts: newAlertCenter(), app: a, tab: t, name: name, remote: remote, ending: ending,
 		buf: buf, st: st, lang: lang, status: status, closed: closed}
+	st.ContextMenu = ed.contextMenu
 	st.OnInput = func(ev editor.InputEvent) bool {
-		if ev.Kind == editor.InputKeyDown && ev.Key == ui.KeyS && ev.Mods&ui.Cmd != 0 {
+		if ev.Kind != editor.InputKeyDown {
+			return false
+		}
+		if ev.Key == ui.KeyS && ev.Mods&ui.Cmd != 0 {
 			ed.save(false)
+			return true
+		}
+		// Shift+Alt+F 格式化文档，和 VS Code 同款；只有 JSON 有格式化器。
+		if ev.Key == ui.KeyF && ev.Mods == ui.Shift|ui.Alt && isJSONFile(name) {
+			ed.formatJSON()
 			return true
 		}
 		return false
@@ -173,6 +184,68 @@ func (ed *editorWin) save(closeAfter bool) {
 		// 刷新 SFTP 列表里的大小/时间。
 		ed.app.loadDir(ed.tab, ed.tab.fileDir)
 	}()
+}
+
+// contextMenu 编辑器右键菜单的追加项：原有剪切/复制/粘贴等由编辑器组件
+// 自己出，这里只加「格式化文档」。和 VS Code 一样，没有格式化器的文件
+// （非 JSON）不显示这一项。
+func (ed *editorWin) contextMenu(m *ui.Menu) {
+	if !isJSONFile(ed.name) {
+		return
+	}
+	m.Item("格式化文档").Shortcut(ui.Shift|ui.Alt, ui.KeyF).OnClick(ed.formatJSON)
+}
+
+// isJSONFile 是否 JSON 文件（.jsonc 带注释，标准库排不了，不算）。
+func isJSONFile(name string) bool {
+	return strings.EqualFold(filepath.Ext(name), ".json")
+}
+
+// formatJSONText 把 JSON 按 2 空格缩进重排。json.Indent 只动空白，
+// 键顺序、数字与字符串写法原样保留；语法错误返回 err，原文不动。
+// 原文末尾有换行时结果也带换行。
+func formatJSONText(src string) (string, error) {
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, []byte(src), "", "  "); err != nil {
+		return "", err
+	}
+	out := buf.String()
+	if strings.HasSuffix(src, "\n") && !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	return out, nil
+}
+
+// formatJSON 格式化当前 JSON 文档：只排版不保存，改动走 Buffer 的
+// Modified/撤销机制（整篇替换是一步撤销）。光标按行列尽量留原处、
+// 滚动位置保留；排版后行数变了，光标行钳到末行内。
+func (ed *editorWin) formatJSON() {
+	if !isJSONFile(ed.name) {
+		return
+	}
+	src := ed.buf.String()
+	out, err := formatJSONText(src)
+	if err != nil {
+		ed.status.Set("JSON 格式错误，未格式化")
+		ed.alerts.errorRaw("JSON 格式错误", "文档没有改动，修好语法再格式化。", err.Error())
+		return
+	}
+	if out == src {
+		ed.status.Set("已是格式化状态")
+		return
+	}
+	pos := ed.st.CursorPos()
+	scroll := ed.st.ScrollY()
+	ed.buf.Set(out)
+	if pos.Line >= ed.buf.LineCount() {
+		pos.Line = ed.buf.LineCount() - 1
+	}
+	if n := len(ed.buf.Line(pos.Line)); pos.Col > n {
+		pos.Col = n
+	}
+	ed.st.Select(ed.buf.Offset(pos), ed.buf.Offset(pos))
+	ed.st.SetScrollY(scroll)
+	ed.status.Set("已格式化，未保存")
 }
 
 // languageFor 按扩展名识别高亮语言，.env/.service 这类按 ini 高亮。

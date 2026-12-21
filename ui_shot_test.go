@@ -858,6 +858,37 @@ func TestUIShots(t *testing.T) {
 		"config.yaml", "未保存", "保存")
 	shot(t, "editor-find", fakeEditor(false, true).view, 900, 640,
 		"config.yaml", "查找", "区分大小写", "关闭查找")
+	// JSON 编辑器右键菜单：原有项保留，末尾加「格式化文档」；点它排版
+	// 且标未保存。非 JSON 不出这一项。
+	{
+		buf := editor.NewBuffer("{\"z\":1,\"a\":{\"b\":[2,3]}}\n")
+		lang := languageFor("config.json")
+		buf.SetLanguage(lang)
+		st := &editor.State{Buffer: buf, LineNumbers: editor.LineNumbersOn, KeepScrollbars: true,
+			Font: editor.Font{Size: textBody}, LineHeight: 1.5, BracketColors: true,
+			Theme: vscodeEditorTheme(), RenderFindBar: vscodeFindBar}
+		ed := &editorWin{alerts: newAlertCenter(), app: a, name: "config.json",
+			remote: "/etc/app/config.json", ending: "LF", buf: buf, st: st, lang: lang,
+			status: ui.NewSignal("已打开"), closed: &atomic.Bool{}}
+		st.ContextMenu = ed.contextMenu
+		tt := ui.NewTester(ed.view, 900, 640)
+		tt.Frame()
+		tt.RightClickAt(ui.Point{X: 300, Y: 200})
+		tt.Frame()
+		menuHas(t, tt, "Copy", "Paste", "格式化文档")
+		saveTesterShot(t, "editor-json-menu", tt)
+		if err := tt.ChooseMenuItem("格式化文档"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !buf.Modified() {
+			t.Error("格式化后应标未保存")
+		}
+		if got := buf.String(); !strings.HasPrefix(got, "{\n  \"z\": 1,") {
+			t.Errorf("格式化结果不对: %q", got)
+		}
+		tt.Close()
+	}
 }
 
 // TestMonitorDiskFillsHeight 磁盘表撑满剩余高度：高窗 16 行全在视口内；
