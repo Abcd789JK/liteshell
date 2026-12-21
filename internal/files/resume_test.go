@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -329,5 +330,47 @@ func TestDownKeyNormalizes(t *testing.T) {
 		if downKey(`C:\Users\A\Desktop\LiteShell\mihomo`) != downKey("c:/users/a/desktop/liteshell/mihomo") {
 			t.Error("Windows 大小写与斜杠方向应归一")
 		}
+	}
+}
+
+// 同一本地目标并发下载：第二个必须等第一个完成才开始报进度，
+// 不能共写同一 .part（真机重复下载回归）。
+func TestConcurrentDownloadSameTargetSerializes(t *testing.T) {
+	c := memClient(t)
+	data := strings.Repeat("x", 4<<20)
+	if err := c.WriteFile("/big.bin", []byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), "big.bin")
+	releaseFirst := make(chan struct{})
+	var firstOnce sync.Once
+	firstProgress := func(done, total int64) {
+		firstOnce.Do(func() { <-releaseFirst })
+	}
+	secondProgressed := make(chan struct{}, 1)
+	secondProgress := func(done, total int64) {
+		select {
+		case secondProgressed <- struct{}{}:
+		default:
+		}
+	}
+	errs := make(chan error, 2)
+	go func() { errs <- c.DownloadCtx(context.Background(), "/big.bin", local, firstProgress, nil) }()
+	time.Sleep(100 * time.Millisecond) // 等第一个拿到锁并卡在进度回调
+	go func() { errs <- c.DownloadCtx(context.Background(), "/big.bin", local, secondProgress, nil) }()
+	select {
+	case <-secondProgressed:
+		t.Fatal("第二个同目标下载在第一个完成前就开始了")
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(releaseFirst)
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(local)
+	if err != nil || string(got) != data {
+		t.Errorf("最终文件不完整: len=%d err=%v", len(got), err)
 	}
 }
