@@ -928,7 +928,11 @@ jobs:
             gh release create "$TAG" --draft --title "LiteShell $TAG" \
               --notes-file notes/release-notes.md "${files[@]}"
           else
-            # draft 或已发布但残缺：覆盖补传全部资产，正文不动
+            # 已发布但残缺：先转回 draft 再补传，免得用户下到覆盖一半的资产
+            if [ "$STATE" = "incomplete" ]; then
+              rid0="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid0" -F draft=true > /dev/null
+            fi
             gh release upload "$TAG" "${files[@]}" --clobber
           fi
           # 发布前核对远端 8 个资产齐全且非空
@@ -949,7 +953,7 @@ jobs:
           fi
           if [ "$STATE" = "incomplete" ]; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" \
-              -f make_latest="$LATEST" > /dev/null
+              -F draft=false -f make_latest="$LATEST" > /dev/null
           else
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" \
               -F draft=false -f make_latest="$LATEST" > /dev/null

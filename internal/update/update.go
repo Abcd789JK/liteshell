@@ -269,7 +269,7 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
 		return "", fmt.Errorf("下载文件名不合法：%s", name)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

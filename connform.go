@@ -818,6 +818,19 @@ func (a *app) saveForm() {
 		a.formPage.Set(2)
 		return
 	}
+	// 代理地址变了但密码框留空 = 旧密码会发给新代理（审核 23），先警告。
+	if old := a.cfg.Find(a.editingID); old != nil && c.ProxyType != "" &&
+		a.fProxyPassword.Peek() == "" && c.ProxyUser != "" &&
+		(old.ProxyType != c.ProxyType || old.ProxyHost != c.ProxyHost ||
+			old.ProxyPort != c.ProxyPort || old.ProxyUser != c.ProxyUser) {
+		sig := c.ProxyType + c.ProxyHost + strconv.Itoa(c.ProxyPort) + c.ProxyUser
+		if a.proxyWarnAck != sig {
+			a.proxyWarnAck = sig
+			a.formErr.Set("代理地址改了，密码框留空会把原来保存的代理密码发给新代理。确认是同一个代理的密码，再点一次保存；要换密码就填新密码。")
+			a.formPage.Set(1)
+			return
+		}
+	}
 	c.Forwards = append(c.Forwards, a.fwdRules...)
 	if a.fAuth.Peek() == 1 {
 		c.Auth = store.AuthKey
