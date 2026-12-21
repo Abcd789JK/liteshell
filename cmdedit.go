@@ -130,29 +130,6 @@ func (a *app) saveGroupForm() {
 	}
 }
 
-// duplicateCommand 在同一分类复制一条，名称加「 副本」，重名再加序号。
-func (a *app) duplicateCommand(group string, c commands.Command) {
-	groups := a.cmdGroupsSig.Peek()
-	taken := map[string]bool{}
-	for _, g := range groups {
-		if g.Name == group {
-			for _, x := range g.Commands {
-				taken[x.Name] = true
-			}
-		}
-	}
-	name := c.Name + " 副本"
-	for i := 2; taken[name]; i++ {
-		name = c.Name + " 副本 " + strconv.Itoa(i)
-	}
-	out, err := commands.AddCommand(groups, group, commands.Command{Name: name, Command: c.Command})
-	if err != nil {
-		errorDialog("复制不了", err.Error()+"。")
-		return
-	}
-	a.persistCommands(out)
-}
-
 // moveCommand 把命令移到另一个分类，目标已有同名就报错不覆盖。
 func (a *app) moveCommand(group string, c commands.Command, target string) {
 	out, err := commands.UpdateCommand(a.cmdGroupsSig.Peek(), group, c.Name, target, c)

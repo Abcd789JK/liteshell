@@ -693,7 +693,7 @@ func (a *app) commandGroups() {
 							menuStyle(m)
 							m.Item("编辑").Icon(miEdit).OnClick(func() { a.openCmdForm(g.Name, &c) })
 							m.Item("复制命令").Icon(miCopy).
-								OnClick(func() { a.duplicateCommand(g.Name, c) })
+								OnClick(func() { mygo.Clipboard.WriteText(c.Command) })
 							others := []string{}
 							for _, og := range a.cmdGroupsSig.Peek() {
 								if og.Name != g.Name {
