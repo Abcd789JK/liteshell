@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/egoist/mygo v1.0.0-beta.14
-	github.com/pkg/sftp v1.13.10
+	github.com/pkg/sftp v1.13.13
 	github.com/zalando/go-keyring v0.2.9
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
