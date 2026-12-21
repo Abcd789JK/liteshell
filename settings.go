@@ -556,7 +556,7 @@ func (a *app) setPageFiles() {
 	setRow("显示隐藏文件", "", func() {
 		ui.Switch(a.setShowHidden, "显示以 . 开头的文件和目录")
 	})
-	setRow("下载默认目录", "留空每次选。", func() {
+	setRow("下载默认目录", "默认桌面 LiteShell 文件夹，留空每次选。", func() {
 		ui.TextInput(a.setDownloadDir).Placeholder("每次弹窗选").
 			OnSubmit(func() { flushTextSetting("downloadDir") }).
 			Label("下载默认目录").OnFocusLeave(func() { flushTextSetting("downloadDir") }).

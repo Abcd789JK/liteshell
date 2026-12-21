@@ -285,3 +285,35 @@ func TestEditorSizePersist(t *testing.T) {
 		t.Errorf("读回编辑器大小 = %dx%d err=%v", got.EditorWidth, got.EditorHeight, err)
 	}
 }
+
+// 下载默认目录是桌面下的 LiteShell 文件夹；旧设置没这项自动用默认，
+// 明确留空（每次弹窗选）保持留空。
+func TestDefaultDownloadDir(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("无 home 目录")
+	}
+	want := filepath.Join(home, "Desktop", "LiteShell")
+	if got := Default().DownloadDir; got != want {
+		t.Errorf("默认下载目录 = %q, want %q", got, want)
+	}
+	p := filepath.Join(t.TempDir(), "settings.json")
+	os.WriteFile(p, []byte(`{}`), 0o600)
+	s, err := Load(p)
+	if err != nil || s.DownloadDir != want {
+		t.Errorf("旧设置应补默认下载目录 = %q err=%v", s.DownloadDir, err)
+	}
+	os.WriteFile(p, []byte(`{"downloadDir":""}`), 0o600)
+	s, err = Load(p)
+	if err != nil || s.DownloadDir != "" {
+		t.Errorf("明确留空应保持每次弹窗选 = %q err=%v", s.DownloadDir, err)
+	}
+	// 留空落盘后读回仍是留空，不被默认顶掉。
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Load(p)
+	if err != nil || s.DownloadDir != "" {
+		t.Errorf("留空往返 = %q err=%v", s.DownloadDir, err)
+	}
+}

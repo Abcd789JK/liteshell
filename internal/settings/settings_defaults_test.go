@@ -33,7 +33,7 @@ func TestNewFieldDefaults(t *testing.T) {
 		d.CursorStyle != CursorBlock || d.ScrollbackLines != 5000 ||
 		d.CopyOnSelect || d.RightClickPaste || d.ConnectTimeoutSec != 15 ||
 		d.KeepaliveSec != 30 || d.AutoReconnect || d.MonitorProcRows != 5 ||
-		d.HistoryPoints != 60 || !d.ShowHiddenFiles || d.DownloadDir != "" ||
+		d.HistoryPoints != 60 || !d.ShowHiddenFiles || d.DownloadDir != DefaultDownloadDir() ||
 		d.TransferNotify {
 		t.Errorf("new defaults = %+v", d)
 	}
@@ -130,7 +130,7 @@ func TestLoadNewFieldsPartialAndSanitize(t *testing.T) {
 		t.Errorf("sanitize = %+v", s)
 	}
 	// 没写的字段取默认
-	if s.TerminalFontFamily != "" || s.DownloadDir != "" || s.AutoReconnect ||
+	if s.TerminalFontFamily != "" || s.DownloadDir != DefaultDownloadDir() || s.AutoReconnect ||
 		s.RightClickPaste || s.TransferNotify || s.Theme != ThemeSystem {
 		t.Errorf("缺失字段应取默认: %+v", s)
 	}

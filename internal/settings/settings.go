@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 
 	"github.com/Abcd789JK/liteshell/internal/configfile"
 )
@@ -66,7 +67,7 @@ type Settings struct {
 	MonitorIface           string      `json:"monitorIface"` // 监控网卡，默认 eth0
 	HistoryPoints          int         `json:"historyPoints"`
 	ShowHiddenFiles        bool        `json:"showHiddenFiles"`
-	DownloadDir            string      `json:"downloadDir"` // 空为系统下载目录
+	DownloadDir            string      `json:"downloadDir"` // 默认桌面 LiteShell 文件夹，空为每次弹窗选
 	TransferNotify         bool        `json:"transferNotify"`
 	TransferConcurrency    int         `json:"transferConcurrency"` // 传输并发数，1..8
 	BottomHidden           bool        `json:"bottomHidden"`        // 底部面板收起，只留页签条
@@ -287,11 +288,22 @@ func Default() Settings {
 		MonitorIface:        "eth0",
 		HistoryPoints:       60,
 		ShowHiddenFiles:     true,
+		DownloadDir:         DefaultDownloadDir(),
 		TransferConcurrency: 3,
 		Window: WindowState{
 			Width: 1680, Height: 1020, LeftW: 210, BottomH: 250, TreeW: 180,
 		},
 	}
+}
+
+// DefaultDownloadDir 下载默认目录：桌面下的 LiteShell 文件夹，
+// 首次下载时自动创建。拿不到 home 返回空（每次弹窗选）。
+func DefaultDownloadDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, "Desktop", "LiteShell")
 }
 
 // Load 读设置；文件不存在返回默认，坏 JSON 返回默认加错误（不覆盖原文件）。
