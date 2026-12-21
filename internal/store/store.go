@@ -89,7 +89,7 @@ type Config struct {
 }
 
 // sensitiveKeys 是未知字段里也不回写的凭据类字段名。
-var sensitiveKeys = []string{"password", "passphrase", "secret", "token", "proxyPassword"}
+var sensitiveKeys = []string{"password", "passwd", "passphrase", "secret", "token", "proxyPassword", "privateKey", "credential", "apiKey"}
 
 func (r *ForwardRule) UnmarshalJSON(data []byte) error {
 	type alias ForwardRule

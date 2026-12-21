@@ -94,9 +94,40 @@ func (e Extra) Strip(keys ...string) Extra {
 	for _, k := range keys {
 		drop[strings.ToLower(k)] = true
 	}
-	for k := range fields {
+	var stripValue func(raw json.RawMessage) json.RawMessage
+	stripValue = func(raw json.RawMessage) json.RawMessage {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err == nil {
+			for k, v := range obj {
+				if drop[strings.ToLower(k)] {
+					delete(obj, k)
+				} else {
+					obj[k] = stripValue(v)
+				}
+			}
+			out, err := json.Marshal(obj)
+			if err == nil {
+				return out
+			}
+			return raw
+		}
+		var arr []json.RawMessage
+		if err := json.Unmarshal(raw, &arr); err == nil {
+			for i, v := range arr {
+				arr[i] = stripValue(v)
+			}
+			out, err := json.Marshal(arr)
+			if err == nil {
+				return out
+			}
+		}
+		return raw
+	}
+	for k, v := range fields {
 		if drop[strings.ToLower(k)] {
 			delete(fields, k)
+		} else {
+			fields[k] = stripValue(v)
 		}
 	}
 	if len(fields) == 0 {

@@ -138,6 +138,11 @@ func (s *Session) acceptForward(ln net.Listener, r ForwardRule) {
 
 func (s *Session) trackConn(c net.Conn) func() {
 	s.fwdMu.Lock()
+	if s.fwdClosed {
+		s.fwdMu.Unlock()
+		c.Close() // 转发已关，别把连接塞回已清空的表里残留
+		return func() {}
+	}
 	if s.fwdConns == nil {
 		s.fwdConns = map[net.Conn]struct{}{}
 	}

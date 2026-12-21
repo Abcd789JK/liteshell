@@ -631,6 +631,7 @@ type dirItem struct {
 	remote string
 	size   int64
 	isDir  bool
+	perm   uint32
 }
 
 // DownloadDir 把远程目录整个下到本地目录下（保留结构），同名覆盖由调用方先确认。
@@ -647,7 +648,7 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 			return fmt.Errorf("%s: %w", walker.Path(), err)
 		}
 		info := walker.Stat()
-		items = append(items, dirItem{walker.Path(), info.Size(), info.IsDir()})
+		items = append(items, dirItem{walker.Path(), info.Size(), info.IsDir(), PermBits(info.Mode())})
 		if !info.IsDir() {
 			total += info.Size()
 		}
@@ -680,6 +681,12 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 			progress(path.Base(it.remote), done, total)
 		}
 	}
+	// 全部传完再逆序套目录权限（先收紧会挡子项写入）。
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].isDir && items[i].perm != 0 {
+			_ = os.Chmod(LocalTarget(localBase, remote, items[i].remote), os.FileMode(items[i].perm))
+		}
+	}
 	return nil
 }
 
@@ -693,6 +700,7 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 		local string
 		size  int64
 		isDir bool
+		perm  uint32
 	}
 	var items []item
 	var total int64
@@ -701,15 +709,17 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 			return err
 		}
 		var size int64
-		if !d.IsDir() {
-			info, err := d.Info()
-			if err != nil {
-				return err
+		var perm uint32
+		if info, err := d.Info(); err == nil {
+			perm = PermBits(info.Mode())
+			if !d.IsDir() {
+				size = info.Size()
+				total += size
 			}
-			size = info.Size()
-			total += size
+		} else if !d.IsDir() {
+			return err
 		}
-		items = append(items, item{p, size, d.IsDir()})
+		items = append(items, item{p, size, d.IsDir(), perm})
 		return nil
 	})
 	if err != nil {
@@ -743,6 +753,11 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 			progress(filepath.Base(it.local), done, total)
 		}
 	}
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].isDir && items[i].perm != 0 {
+			_ = c.c.Chmod(RemoteTarget(remoteBase, local, items[i].local), ModeFromPerm(items[i].perm))
+		}
+	}
 	c.invalidateTree(remoteBase)
 	return nil
 }
@@ -767,6 +782,15 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 // WriteFile 把内容写回远程文件（编辑器保存用）：先写临时名再改名覆盖，
 // 中途断线原文件完好；原权限位套回临时文件再改名。
 func (c *Client) WriteFile(remote string, data []byte) error {
+	// 符号链接写目标文件，不把链接本身替换成普通文件。
+	if li, err := c.c.Lstat(remote); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		if target, err := c.c.ReadLink(remote); err == nil {
+			if !path.IsAbs(target) {
+				target = path.Join(Parent(remote), target)
+			}
+			return c.WriteFile(target, data)
+		}
+	}
 	perm := uint32(0o644)
 	exists := false
 	if info, err := c.c.Stat(remote); err == nil {

@@ -566,7 +566,7 @@ func revealLocal(local string) {
 func (a *app) commandsPane() {
 	ui.Row().Style(fill).Children(func() {
 		// 左侧分类
-		ui.Column().Style(s.Width(156), s.Height(s.Fill), s.Padding(space4, space3), s.Gap(space1),
+		ui.Column().Style(s.Width(156), s.Height(s.Fill), s.Padding(space5, space3, space4), s.Gap(space1),
 			s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.cmdCatScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(space1), gutterRight(a.cmdCatScroll, 0)).Children(func() {
@@ -944,7 +944,7 @@ func (a *app) refreshTransfers() {
 // 数据跟监控慢频采（30 秒），非 systemd 机器显示空状态。
 func (a *app) servicesPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill),
-		s.Padding(space4, space5), s.Gap(space3)).Children(func() {
+		s.Padding(space5), s.Gap(space3)).Children(func() {
 		ui.Dynamic(func() {
 			svcs := a.mon().services
 			if len(svcs) == 0 {

@@ -104,7 +104,7 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	extra, err := configfile.Decode(data, (*alias)(s))
 	// density 是已去掉的旧设置（行高固定标准档），读到直接丢、不再写回；
 	// 其他未知字段照常保留。
-	s.extra = extra.Strip("density", "confirmClose")
+	s.extra = extra.Strip("density", "confirmClose", "password", "passwd", "passphrase", "secret", "token", "proxyPassword", "privateKey", "credential", "apiKey")
 	if err == nil {
 		// 旧版只有一个 confirmClose：新字段没写时两项同值迁移，
 		// 写了哪项哪项以新值为准。

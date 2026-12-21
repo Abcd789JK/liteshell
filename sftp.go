@@ -607,7 +607,7 @@ func listWithTimeout(t *tab, fc *files.Client, dir string, fresh bool) ([]files.
 	case r := <-ch:
 		return r.entries, r.err
 	case <-time.After(30 * time.Second):
-		t.closeFiles()
+		t.closeFilesIf(fc)
 		return nil, fmt.Errorf("列目录超时（30 秒），已重置文件连接，请重试")
 	}
 }
@@ -625,6 +625,16 @@ func (t *tab) closeFiles() {
 	defer t.filesMu.Unlock()
 	if t.files != nil {
 		t.files.Close()
+		t.files = nil
+	}
+}
+
+// closeFilesIf 只关指定的那个客户端（超时重置用，不误关重连后的新客户端）。
+func (t *tab) closeFilesIf(fc *files.Client) {
+	t.filesMu.Lock()
+	defer t.filesMu.Unlock()
+	if t.files == fc && fc != nil {
+		fc.Close()
 		t.files = nil
 	}
 }

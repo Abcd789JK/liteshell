@@ -171,3 +171,12 @@ func TestWriteAtomicConcurrent(t *testing.T) {
 		t.Errorf("不应留临时文件: %v", entries)
 	}
 }
+
+func TestStripRecursive(t *testing.T) {
+	e := Extra(`{"auth":{"password":"x","user":"u"},"list":[{"token":"y"}],"keep":1}`)
+	out := string(e.Strip("password", "token"))
+	if strings.Contains(out, "password") || strings.Contains(out, "token") ||
+		!strings.Contains(out, `"user":"u"`) || !strings.Contains(out, `"keep":1`) {
+		t.Fatalf("Strip 递归失败: %s", out)
+	}
+}

@@ -69,12 +69,6 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 				a.formKeyOptions.Set(append(opts, c.KeyID))
 			}
 		}
-		if c.ProxyType == "" {
-			// 切到不使用代理就清掉旧代理密码条目，失败只提醒不挡保存。
-			if err := credstore.DeleteProxyPassword(c.ID); err != nil {
-				a.connErrorRaw("旧代理密码没删掉", errHuman, err.Error())
-			}
-		}
 		if c.Auth == store.AuthKey {
 			a.fAuth.Set(1)
 		}
@@ -663,7 +657,9 @@ func (a *app) saveForm() {
 		txn = beginCredTxn(c.ID)
 		if err := credstore.Set(c.ID, password); err != nil {
 			// 凭据库不可用：清掉旧条目防新主机配旧密码，连接照存。
-			_ = credstore.Delete(c.ID)
+			if derr := credstore.Delete(c.ID); derr != nil {
+				a.connErrorRaw("旧密码可能还留着", "新密码没存上、旧密码也没删掉，下次连接可能把旧密码发给新主机。去系统凭据库手动删掉这条。", derr.Error())
+			}
 			credDegraded, credErr = true, err
 		} else {
 			credWritten = true
@@ -675,7 +671,9 @@ func (a *app) saveForm() {
 	if c.ProxyType != "" && proxyPassword != "" {
 		proxyTxn = beginProxyCredTxn(c.ID)
 		if err := credstore.SetProxyPassword(c.ID, proxyPassword); err != nil {
-			_ = credstore.DeleteProxyPassword(c.ID)
+			if derr := credstore.DeleteProxyPassword(c.ID); derr != nil {
+				a.connErrorRaw("旧代理密码可能还留着", "新代理密码没存上、旧的也没删掉，下次连接可能把旧代理密码发给新代理。去系统凭据库手动删掉这条。", derr.Error())
+			}
 			credDegraded, credErr = true, err
 		} else {
 			proxyWritten = true
@@ -700,6 +698,12 @@ func (a *app) saveForm() {
 		// 切到密钥登录就清掉旧密码条目，失败只提醒不挡保存。
 		if err := credstore.Delete(c.ID); err != nil {
 			a.connErrorRaw("旧密码没删掉", errHuman, err.Error())
+		}
+	}
+	if c.ProxyType == "" && snap.Find(c.ID) != nil {
+		// 保存后不使用代理才清旧代理密码（打开表单取消不删、新连接不删）。
+		if err := credstore.DeleteProxyPassword(c.ID); err != nil {
+			a.connErrorRaw("旧代理密码没删掉", errHuman, err.Error())
 		}
 	}
 	a.selected.Set(c.ID)

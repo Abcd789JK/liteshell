@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/transfers"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -252,10 +253,29 @@ func (a *app) pasteEntry(t *tab, dir string) {
 	}
 	go func() {
 		defer recoverPanic("粘贴")
+		// 经符号链接别名把目录粘进自身：先解析真实路径再比前缀。
+		if isDir && t.sess != nil {
+			out, err := t.sess.RunTimeout("readlink -f -- "+files.ShellQuote(src)+
+				"; readlink -f -- "+files.ShellQuote(dir), 30*time.Second)
+			if err == nil {
+				lines := strings.Split(strings.TrimSpace(out), "\n")
+				if len(lines) == 2 {
+					rs, rd := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
+					if rd == rs || strings.HasPrefix(rd, rs+"/") {
+						errorDialog("不能粘贴", "不能把文件夹粘贴到它自己里面。")
+						return
+					}
+				}
+			}
+		}
 		dstName := files.PasteName(name, func(n string) bool {
 			return t.files.Exists(files.Join(dir, n))
 		})
 		dst := files.Join(dir, dstName)
+		if t.files.Exists(dst) {
+			errorDialog("不能粘贴", dst+" 已存在，刷新后再粘贴。")
+			return
+		}
 		out, err := t.sess.RunTimeout(files.CopyCmd(src, dst), 30*time.Minute)
 		t.files.Invalidate(dir)
 		if err != nil {
@@ -336,19 +356,23 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 			return
 		}
 		tmp := remoteTmp()
+		fc, sess := t.filesClient(), t.sess
 		a.queueTransfer(transfers.Download, name, local, ft.path(), 0,
 			func(ctx context.Context, id int64) error {
-				out, err := t.sess.RunCtx(ctx, files.TarPackCmd(ft.dir, ft.e.Name, tmp))
+				if fc == nil || sess == nil {
+					return fmt.Errorf("连接已断开")
+				}
+				out, err := sess.RunCtx(ctx, files.TarPackCmd(ft.dir, ft.e.Name, tmp))
 				if err != nil {
 					if ctx.Err() != nil {
-						_ = t.files.RemoveAll(tmp)
+						_ = fc.RemoveAll(tmp)
 						return ctx.Err()
 					}
-					_ = t.files.RemoveAll(tmp)
+					_ = fc.RemoveAll(tmp)
 					return packError("打包下载", out, err)
 				}
-				defer t.files.RemoveAll(tmp)
-				return t.files.DownloadCtx(ctx, tmp, local, a.progress(t, "打包下载 "+name, id), a.transferNote(id))
+				defer fc.RemoveAll(tmp)
+				return fc.DownloadCtx(ctx, tmp, local, a.progress(t, "打包下载 "+name, id), a.transferNote(id))
 			},
 			func(err error) {
 				if err != nil && !isCancelErr(err) {
@@ -385,7 +409,7 @@ func (a *app) packUploadDir(t *tab, dir string) {
 					return err
 				}
 				defer os.Remove(archive)
-				return a.uploadAndExtract(ctx, t, archive, dir, id)
+				return a.uploadAndExtract(ctx, t, t.filesClient(), t.sess, archive, dir, id)
 			},
 			func(err error) {
 				if err != nil && !isCancelErr(err) {
@@ -427,7 +451,9 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 			size = info.Size()
 		}
 		a.queueTransfer(transfers.Upload, name, local, dir, size,
-			func(ctx context.Context, id int64) error { return a.uploadAndExtract(ctx, t, local, dir, id) },
+			func(ctx context.Context, id int64) error {
+				return a.uploadAndExtract(ctx, t, t.filesClient(), t.sess, local, dir, id)
+			},
 			func(err error) {
 				if err != nil && !isCancelErr(err) {
 					errorDialogRaw("打包上传失败 "+name, errHuman, err.Error())
@@ -439,24 +465,27 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 
 // uploadAndExtract 上传压缩包到服务器临时路径并解压，临时包必清理。
 // 解压阶段取消：记录按取消走，远程命令跑完后后台清理临时包。
-func (a *app) uploadAndExtract(ctx context.Context, t *tab, archive, dir string, id int64) error {
+func (a *app) uploadAndExtract(ctx context.Context, t *tab, fc *files.Client, sess *sshconn.Session, archive, dir string, id int64) error {
+	if fc == nil || sess == nil {
+		return fmt.Errorf("连接已断开")
+	}
 	tmp := remoteTmp()
-	if err := t.files.UploadCtx(ctx, archive, tmp, a.progress(t, "打包上传", id), a.transferNote(id)); err != nil {
-		_ = t.files.RemoveAll(tmp)
+	if err := fc.UploadCtx(ctx, archive, tmp, a.progress(t, "打包上传", id), a.transferNote(id)); err != nil {
+		_ = fc.RemoveAll(tmp)
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		_ = t.files.RemoveAll(tmp)
+		_ = fc.RemoveAll(tmp)
 		return err
 	}
-	out, err := t.sess.RunCtx(ctx, files.TarExtractCmd(dir, tmp))
+	out, err := sess.RunCtx(ctx, files.TarExtractCmd(dir, tmp))
 	if ctx.Err() != nil {
-		_ = t.files.RemoveAll(tmp)
-		t.files.Invalidate(dir)
+		_ = fc.RemoveAll(tmp)
+		fc.Invalidate(dir)
 		return ctx.Err()
 	}
-	defer t.files.RemoveAll(tmp)
-	t.files.Invalidate(dir)
+	defer fc.RemoveAll(tmp)
+	fc.Invalidate(dir)
 	if err != nil {
 		return packError("打包上传", out, err)
 	}
@@ -485,7 +514,11 @@ func tarLocalDir(local string) (string, error) {
 		if err != nil {
 			return err
 		}
-		hdr, err := tar.FileInfoHeader(info, "")
+		linkname := ""
+		if info.Mode()&os.ModeSymlink != 0 {
+			linkname, _ = os.Readlink(p)
+		}
+		hdr, err := tar.FileInfoHeader(info, linkname)
 		if err != nil {
 			return err
 		}

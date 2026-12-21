@@ -94,12 +94,14 @@ func (c *Client) collectRecursive(root string) (paths []string, links map[string
 		return nil
 	}
 	paths = append(paths, root)
-	if st, err := c.c.Lstat(root); err == nil {
-		modes[root] = PermBits(st.Mode())
-		if st.Mode()&os.ModeSymlink != 0 {
-			links[root] = true
-			return paths, links, modes, nil // 根是链接不跟进目标树（审核 48）
-		}
+	st, err := c.c.Lstat(root)
+	if err != nil {
+		return nil, nil, nil, err // 查不清根是不是链接就不递归，防跟进目标树
+	}
+	modes[root] = PermBits(st.Mode())
+	if st.Mode()&os.ModeSymlink != 0 {
+		links[root] = true
+		return paths, links, modes, nil // 根是链接不跟进目标树（审核 48）
 	}
 	if err := walk(root); err != nil {
 		return nil, nil, nil, err

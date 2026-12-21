@@ -272,6 +272,11 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	// 已存在的目录 MkdirAll 不改权限；自有 update 子目录收紧到 0700，
+	// 回退的 Downloads 等用户目录不动。
+	if filepath.Base(dir) == "update" {
+		_ = os.Chmod(dir, 0o700)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err

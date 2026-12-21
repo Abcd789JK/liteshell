@@ -322,6 +322,11 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 			note("源文件已变化，已从头传输")
 		}
 	}
+	// .part 是预置符号链接时先删链接本身，不跟随截断链接目标。
+	if li, err := c.c.Lstat(part); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		_ = c.c.Remove(part)
+		offset = 0
+	}
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
 		flag |= os.O_TRUNC
@@ -410,6 +415,10 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 		} else if note != nil {
 			note("源文件已变化，已从头传输")
 		}
+	}
+	if li, err := os.Lstat(part); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(part)
+		offset = 0
 	}
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {

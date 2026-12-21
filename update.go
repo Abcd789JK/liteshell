@@ -91,7 +91,7 @@ func (a *app) downloadUpdate(asset update.Asset) {
 	go func() {
 		defer recoverPanic("下载更新")
 		dir := filepath.Join(filepath.Dir(a.settingsPath), "update")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			home, herr := os.UserHomeDir()
 			if herr != nil {
 				mygo.RunOnMain(func() {

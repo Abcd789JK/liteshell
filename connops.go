@@ -71,10 +71,11 @@ func stampOf(path string) fileStamp {
 
 // changedOnDisk 文件在我们上次读/写之后被别的实例改过。
 func (a *app) changedOnDisk(path string, recorded fileStamp) bool {
-	if !recorded.ok {
-		return false
-	}
 	cur := stampOf(path)
+	if !recorded.ok {
+		// 启动时文件不存在、现在有了：别的实例先写了（自己写后 stamp 会更新）。
+		return cur.ok
+	}
 	return cur.ok && (cur.size != recorded.size || !cur.mod.Equal(recorded.mod))
 }
 
