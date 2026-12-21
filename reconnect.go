@@ -420,7 +420,7 @@ func (a *app) connToggleBtn(pal cmdPalette) {
 		} else if exited {
 			iconColor = pal.red
 		}
-		row := ui.Row().Style(btn, s.Height(32), s.Radius(16), s.FontSize(textCaption), s.Padding(0, space5),
+		row := ui.Row().Style(btn, s.Height(28), s.Radius(14), s.FontSize(textCaption), s.Padding(0, space5),
 			s.Background(pal.pill), s.BorderColor(pal.border), s.TextColor(pal.fg),
 			s.Hover(s.Background(pal.hover), s.BorderColor(pal.border)),
 			s.Pressed(s.Background(pal.hover)),

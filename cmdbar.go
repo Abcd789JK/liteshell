@@ -80,11 +80,13 @@ func (a *app) commandBar() {
 				}
 			})
 		})
-		// 输入胶囊、发送、历史、断开、设置同一行，控件同高 32。
-		ui.Row().Style(s.Padding(space1, space5, space3, space5), s.Gap(space4), s.Align(s.Center)).Children(func() {
-			ui.Row().Style(s.Height(32), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
+		// 输入胶囊、发送、历史、断开、设置同一行，控件同高 28，上下留白各 6 肉眼对称。
+		ui.Row().Style(s.Padding(space3, space5, space3, space5), s.Gap(space4), s.Align(s.Center)).Children(func() {
+			// 点胶囊任意处（含 >_ 和留白）都聚焦输入框。
+			ui.Row().Style(s.Height(28), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
 				s.Grow(1), s.MinWidth(0), s.Background(pal.pill),
-				s.BorderWidth(1), s.BorderColor(pal.border), s.Radius(16)).Children(func() {
+				s.BorderWidth(1), s.BorderColor(pal.border), s.Radius(14)).
+				OnClick(func() { a.cmdInputEl.Focus() }).Children(func() {
 				ui.Text(">_").Style(mono, s.FontSize(textBody),
 					s.TextColor(pal.cursor), s.NoShrink(true))
 				in := ui.TextInput(a.cmdInput).Placeholder("输入命令后回车发送至终端（如 ls -la 或 free -h）")
@@ -93,12 +95,14 @@ func (a *app) commandBar() {
 				in.OnChange(a.cmdTyped)
 				in.OnTextKey(a.cmdKey)
 				// 输入框去自带边框底色，融进胶囊，靠 >_ 前缀和光标定位。
+				// 光标与占位文字默认取应用主题色，深色胶囊上会看不见，必须跟配色走。
 				in.Style(inputStyle, s.Grow(1), s.MinWidth(0), mono, s.TextColor(pal.fg),
+					s.CaretColor(pal.fg), s.PlaceholderColor(pal.muted),
 					s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0, space2))
 				in.Label("命令输入")
 				in.Ref(&a.cmdInputEl)
 			})
-			ui.Button("").Style(btnPrimary, s.Height(32), s.Radius(16), s.Gap(space2), s.Padding(0, space5)).
+			ui.Button("").Style(btnPrimary, s.Height(28), s.Radius(14), s.Gap(space2), s.Padding(0, space5)).
 				Label("发送").Disabled(func() bool { return a.activeTab.Get() == "" }).
 				OnClick(a.sendInput).Children(func() {
 				ui.Icon(iconSized(iconEnter, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cWhite))
@@ -107,7 +111,7 @@ func (a *app) commandBar() {
 			a.historyButton(pal)
 			// 断开/重连紧跟历史之后，作用于当前标签；设置齿轮最后。
 			a.connToggleBtn(pal)
-			ui.Row().Style(toolBtn, s.Width(32), s.Height(32), s.Radius(16), s.TextColor(pal.muted),
+			ui.Row().Style(toolBtn, s.Width(28), s.Height(28), s.Radius(14), s.TextColor(pal.muted),
 				s.Hover(s.Background(pal.hover), s.TextColor(pal.fg)),
 				s.Pressed(s.Background(pal.hover), s.TextColor(pal.fg)),
 				s.Focused(s.Background(pal.hover), s.TextColor(pal.fg))).
@@ -122,7 +126,7 @@ func (a *app) commandBar() {
 // historyButton 命令框外右侧的历史按钮：点开在命令框上方弹出最近命令，
 // 点一条只填入不发送；点列表外或 Esc 关闭（Popover 自带）。
 func (a *app) historyButton(pal cmdPalette) {
-	btnEl := ui.Button("").Style(btn, s.Height(32), s.Radius(16), s.Gap(space2),
+	btnEl := ui.Button("").Style(btn, s.Height(28), s.Radius(14), s.Gap(space2),
 		s.Background(pal.pill), s.BorderColor(pal.border), s.TextColor(pal.fg),
 		s.Hover(s.Background(pal.hover), s.BorderColor(pal.border)),
 		s.Pressed(s.Background(pal.hover))).Label("历史").OnClick(func() {

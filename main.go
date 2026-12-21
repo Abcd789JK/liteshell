@@ -1095,7 +1095,8 @@ func (a *app) termPane() {
 							}
 						})
 					})
-					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4),
+					// 下内边距 0：命令胶囊上下留白各 6，终端再垫 8 上边就明显宽一截。
+					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4, space4, 0, space4),
 						s.Dynamic(func() s.Attr {
 							a.setVer.Get() // 配色变了卡片底色跟着变
 							return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
