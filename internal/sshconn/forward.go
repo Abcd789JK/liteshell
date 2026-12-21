@@ -130,7 +130,16 @@ func (s *Session) acceptForward(ln net.Listener, r ForwardRule) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
-			return
+			// 监听被关（断开/关转发）才退出；临时错误等一下重试，
+			// 不静默停掉转发而界面还显示活跃。
+			s.fwdMu.Lock()
+			closed := s.fwdClosed
+			s.fwdMu.Unlock()
+			if closed {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
 		}
 		go s.handleForward(c, r)
 	}

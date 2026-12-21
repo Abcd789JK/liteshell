@@ -776,7 +776,11 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, limit+1))
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		return nil, fmt.Errorf("文件超过 %s", FormatSize(limit))
+	}
+	return data, err
 }
 
 // WriteFile 把内容写回远程文件（编辑器保存用）：先写临时名再改名覆盖，

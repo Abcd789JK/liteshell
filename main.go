@@ -643,8 +643,13 @@ func main() {
 	mygo.App.SetLocale("zh-Hans")
 	// 崩溃和 panic 都写到配置目录的 crash.log，GUI 程序没有控制台可看。
 	if dir, err := store.Dir(); err == nil {
-		if f, err := os.OpenFile(filepath.Join(dir, "crash.log"),
+		crashPath := filepath.Join(dir, "crash.log")
+		if fi, err := os.Stat(crashPath); err == nil && fi.Size() > 1<<20 {
+			_ = os.Rename(crashPath, crashPath+".old") // 超 1MB 轮转，不无限长
+		}
+		if f, err := os.OpenFile(crashPath,
 			os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Chmod(0o600) // 已有文件权限一并收紧
 			log.SetOutput(f)
 			_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 		}

@@ -125,6 +125,12 @@ func VerifySHA256(path, shaText string) error {
 		return fmt.Errorf("校验文件是空的")
 	}
 	want := strings.ToLower(fields[0])
+	if len(fields) > 1 {
+		// 校验文件里写了文件名就必须对上，防拿错包的校验蒙混。
+		if name := strings.TrimPrefix(fields[1], "*"); name != filepath.Base(path) {
+			return fmt.Errorf("校验文件对应的是 %s，不是 %s", name, filepath.Base(path))
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -333,6 +339,7 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 	}
 	dst := filepath.Join(dir, name)
 	if err := os.Rename(part, dst); err != nil {
+		os.Remove(part)
 		return "", err
 	}
 	return dst, nil

@@ -333,6 +333,8 @@ func (c Connection) Validate() error {
 		return errors.New("名称不能为空")
 	case strings.TrimSpace(c.Host) == "":
 		return errors.New("主机不能为空")
+	case strings.ContainsAny(c.Host, " \t\r\n"):
+		return errors.New("主机不能带空格或换行")
 	case c.Port < 1 || c.Port > 65535:
 		return errors.New("端口要在 1-65535 之间")
 	case strings.TrimSpace(c.User) == "":
@@ -350,6 +352,9 @@ func (c Connection) Validate() error {
 	case ProxySocks5, ProxyHTTP:
 		if strings.TrimSpace(c.ProxyHost) == "" {
 			return errors.New("代理地址不能为空")
+		}
+		if strings.ContainsAny(c.ProxyHost, " \t\r\n") {
+			return errors.New("代理地址不能带空格或换行")
 		}
 		if c.ProxyPort < 1 || c.ProxyPort > 65535 {
 			return errors.New("代理端口要在 1-65535 之间")
