@@ -170,7 +170,6 @@ func (a *app) monitorBody() {
 				}
 			}).
 			Children(func() {
-				ui.Icon(iconSized(iconInfo, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cMuted))
 				ui.Text("系统信息")
 			})
 	})
