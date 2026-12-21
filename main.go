@@ -84,6 +84,7 @@ type app struct {
 	alertsSet  *alertCenter
 	editors    []*editorWin
 	cfgPath    string
+	cfgStamp   fileStamp // 配置文件落盘戳，多实例改过就拒绝覆盖（审核 15）
 	cfg        *store.Config
 	known      *knownhosts.Store
 	conns      *ui.Signal[[]store.Connection]
@@ -102,6 +103,7 @@ type app struct {
 	setMu             sync.Mutex
 	settings          settings.Settings
 	settingsPath      string
+	setStamp          fileStamp
 	settingsBroken    bool
 	setWin            *mygo.Window
 	setPage           *ui.Signal[int]
@@ -530,6 +532,8 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 	a.alertsKey.onShow = func() { focusWindow(a.keyWin) }
 	a.alertsSet.onShow = func() { focusWindow(a.setWin) }
 	a.refreshConns()
+	a.cfgStamp = stampOf(cfgPath)
+	a.setStamp = stampOf(setPath)
 	currentApp.Store(a)
 	return a
 }
@@ -798,11 +802,38 @@ func (a *app) saveCfg() bool {
 	return true
 }
 
+// fileStamp 文件修改戳（mtime+大小），多实例冲突检测用。
+type fileStamp struct {
+	mod  time.Time
+	size int64
+	ok   bool
+}
+
+func stampOf(path string) fileStamp {
+	if fi, err := os.Stat(path); err == nil {
+		return fileStamp{mod: fi.ModTime(), size: fi.Size(), ok: true}
+	}
+	return fileStamp{}
+}
+
+// changedOnDisk 文件在我们上次读/写之后被别的实例改过。
+func (a *app) changedOnDisk(path string, recorded fileStamp) bool {
+	if !recorded.ok {
+		return false
+	}
+	cur := stampOf(path)
+	return cur.ok && (cur.size != recorded.size || !cur.mod.Equal(recorded.mod))
+}
+
 // saveCfgErr 落盘并刷新界面，失败只返回错误，弹窗由调用方决定。
 func (a *app) saveCfgErr() error {
+	if a.changedOnDisk(a.cfgPath, a.cfgStamp) {
+		return fmt.Errorf("配置文件已被其他 LiteShell 实例修改，为防互相覆盖本次没保存。关掉多余的窗口后重启再改。")
+	}
 	if err := a.cfg.Save(a.cfgPath); err != nil {
 		return err
 	}
+	a.cfgStamp = stampOf(a.cfgPath)
 	a.refreshConns()
 	return nil
 }

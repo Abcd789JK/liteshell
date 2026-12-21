@@ -27,16 +27,21 @@ func (a *app) getSettings() settings.Settings {
 // updateSettings 改设置、落盘、即时生效。settings.json 是坏的就不覆盖，
 // 改动只在本机这次运行生效（设置窗口里有说明）。
 func (a *app) updateSettings(fn func(*settings.Settings)) {
+	// 持锁落盘：状态更新与写盘同序，并发改设置不旧快照后写（审核 15）。
 	a.setMu.Lock()
 	fn(&a.settings)
 	a.settings.Sanitize()
 	cur := a.settings
-	a.setMu.Unlock()
 	if !a.settingsBroken {
-		if err := cur.Save(a.settingsPath); err != nil {
+		if a.changedOnDisk(a.settingsPath, a.setStamp) {
+			a.alertsSet.error("设置已被其他实例修改", "为防互相覆盖本次没落盘。关掉多余的 LiteShell 窗口后重启再改。")
+		} else if err := cur.Save(a.settingsPath); err != nil {
 			a.alertsSet.errorRaw("保存设置失败", errHuman, err.Error())
+		} else {
+			a.setStamp = stampOf(a.settingsPath)
 		}
 	}
+	a.setMu.Unlock()
 	a.setVer.Set(a.setVer.Peek() + 1)
 	a.applySettings(cur)
 }

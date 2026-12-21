@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -61,5 +62,23 @@ func TestSaveFormValidationAndSave(t *testing.T) {
 	}
 	if a.selected.Peek() != saved.ID {
 		t.Errorf("应选中新连接, got %q", a.selected.Peek())
+	}
+}
+
+// 配置被其他实例改过后保存被拒，不互相覆盖（审核 15）。
+func TestSaveCfgRefusesExternalChange(t *testing.T) {
+	a := fakeApp(t)
+	if err := a.saveCfgErr(); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟另一实例改了配置文件（大小变化）。
+	f, err := os.OpenFile(a.cfgPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("\n")
+	f.Close()
+	if err := a.saveCfgErr(); err == nil {
+		t.Error("外部改过后应拒绝保存")
 	}
 }
