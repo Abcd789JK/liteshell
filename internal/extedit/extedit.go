@@ -55,10 +55,38 @@ func UnixCodeCandidates(home string) []string {
 	return out
 }
 
-// FindCode 找 VS Code 可执行文件：先 PATH 里的 code，再常见安装位置。
+// ResolveCodePath 把 code.cmd/code.bat 推导成同安装目录的 Code.exe。
+// 经 cmd.exe 传文件名时，远程文件名里的 & 等元字符可能被当命令分隔符，
+// 直接启动 Code.exe 就没有这一层。推导不到时原样返回，靠文件名净化兜底。
+func ResolveCodePath(codePath string, exists func(string) bool) string {
+	ext := strings.ToLower(codePath)
+	if !strings.HasSuffix(ext, ".cmd") && !strings.HasSuffix(ext, ".bat") {
+		return codePath
+	}
+	sep := "/"
+	if strings.Contains(codePath, `\`) {
+		sep = `\`
+	}
+	dir := codePath[:strings.LastIndex(codePath, sep)]
+	for _, cand := range []string{
+		dir + sep + "Code.exe",
+		dir[:strings.LastIndex(dir, sep)] + sep + "Code.exe", // bin\code.cmd -> 上级 Code.exe
+	} {
+		if exists(cand) {
+			return cand
+		}
+	}
+	return codePath
+}
+
+// FindCode 找 VS Code 可执行文件：先 PATH 里的 code（.cmd 推导成 Code.exe），
+// 再常见安装位置。
 func FindCode() string {
 	if p, err := exec.LookPath("code"); err == nil {
-		return p
+		return ResolveCodePath(p, func(c string) bool {
+			_, err := os.Stat(c)
+			return err == nil
+		})
 	}
 	home, _ := os.UserHomeDir()
 	cands := append(CodeCandidates(os.Getenv("LOCALAPPDATA"), os.Getenv("ProgramFiles")),

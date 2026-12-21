@@ -686,7 +686,7 @@ func (a *app) commandGroups() {
 // startTransfer 登记一条传输并刷新列表，返回记录 id（后台可调用）。
 // 编辑器保存这类小传输直接跑，不进队列。
 func (a *app) startTransfer(dir transfers.Direction, name, local, remote string, size int64) int64 {
-	a.transferUndo.Set(nil)
+	mygo.RunOnMain(func() { a.transferUndo.Set(nil) })
 	id := a.transfers.Start(dir, name, local, remote, size)
 	a.refreshTransfers()
 	return id
@@ -702,7 +702,7 @@ type transferJob struct {
 // 并行上限读设置，失败不堵队列；可取消，失败/取消后可重试续传。
 func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string, size int64,
 	run func(ctx context.Context, id int64) error, done func(err error)) {
-	a.transferUndo.Set(nil)
+	mygo.RunOnMain(func() { a.transferUndo.Set(nil) })
 	id := a.transfers.StartQueued(dir, name, local, remote, size)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.transferJobsMu.Lock()

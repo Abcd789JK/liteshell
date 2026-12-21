@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -128,9 +129,91 @@ func (c *Client) writeRemoteMeta(part string, m partMeta) {
 	_ = f.Close()
 }
 
+// 同一目标的 .part/.meta 只能一个传输在写：重复下载/上传同一目标、
+// 连点重试时第二个排队等，等待中取消直接退出，不碰 .part。
+var partLocks = struct {
+	mu sync.Mutex
+	m  map[string]*partLock
+}{m: map[string]*partLock{}}
+
+type partLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+func lockPartTarget(ctx context.Context, key string) (func(), error) {
+	partLocks.mu.Lock()
+	l, ok := partLocks.m[key]
+	if !ok {
+		l = &partLock{sem: make(chan struct{}, 1)}
+		partLocks.m[key] = l
+	}
+	l.refs++
+	partLocks.mu.Unlock()
+	release := func() {
+		<-l.sem
+		partLocks.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(partLocks.m, key)
+		}
+		partLocks.mu.Unlock()
+	}
+	select {
+	case l.sem <- struct{}{}:
+		return release, nil
+	case <-ctx.Done():
+		partLocks.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(partLocks.m, key)
+		}
+		partLocks.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+type renamer interface {
+	PosixRename(old, new string) error
+	Rename(old, new string) error
+	Remove(path string) error
+}
+
+// renameReplace 把临时文件改名覆盖目标。优先 POSIX rename；不支持时
+// 先把原文件移去备份再替换，失败恢复原文件并保留临时文件，
+// 绝不先删原文件、失败又删新内容。exists 为目标当前是否存在。
+func renameReplace(r renamer, tmp, remote string, exists bool) error {
+	if err := r.PosixRename(tmp, remote); err == nil {
+		return nil
+	}
+	if !exists {
+		if err := r.Rename(tmp, remote); err != nil {
+			return fmt.Errorf("改名失败，新内容保留在 %s：%w", tmp, err)
+		}
+		return nil
+	}
+	backup := tmp + ".bak"
+	if err := r.Rename(remote, backup); err != nil {
+		return fmt.Errorf("替换失败，原文件未动，新内容保留在 %s：%w", tmp, err)
+	}
+	if err := r.Rename(tmp, remote); err != nil {
+		if rerr := r.Rename(backup, remote); rerr != nil {
+			return fmt.Errorf("替换失败且原文件恢复失败，原文件在 %s，新内容在 %s：%w", backup, tmp, err)
+		}
+		return fmt.Errorf("替换失败，原文件已恢复，新内容保留在 %s：%w", tmp, err)
+	}
+	_ = r.Remove(backup)
+	return nil
+}
+
 // UploadCtx 上传到远程 .part 临时文件，支持取消与断点续传，完成改名覆盖目标。
 // 取消/失败保留 .part，重试时从已传偏移继续；本地文件改过则从头传。
 func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress Progress, note NoteFunc) error {
+	release, err := lockPartTarget(ctx, fmt.Sprintf("up:%p:%s", c.c, remote))
+	if err != nil {
+		return err
+	}
+	defer release()
 	src, err := os.Open(local)
 	if err != nil {
 		return err
@@ -175,12 +258,10 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	if err != nil {
 		return err // .part 保留续传
 	}
-	// 改名覆盖：优先 POSIX rename，不支持的服务器删目标再改名。
-	if err := c.c.PosixRename(part, remote); err != nil {
-		_ = c.c.Remove(remote)
-		if err := c.c.Rename(part, remote); err != nil {
-			return err
-		}
+	// 改名覆盖：POSIX rename 优先，不支持时备份替换、失败恢复。
+	_, statErr := c.c.Stat(remote)
+	if err := renameReplace(c.c, part, remote, statErr == nil); err != nil {
+		return err
 	}
 	_ = c.c.Remove(part + ".meta")
 	c.Invalidate(Parent(remote))
@@ -189,6 +270,11 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 
 // DownloadCtx 下载到本地 .part 临时文件，支持取消与断点续传，完成改名覆盖目标。
 func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress Progress, note NoteFunc) error {
+	release, err := lockPartTarget(ctx, "down:"+local)
+	if err != nil {
+		return err
+	}
+	defer release()
 	src, err := c.c.Open(remote)
 	if err != nil {
 		return err

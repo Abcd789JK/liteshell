@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -242,4 +243,77 @@ func TestWriteFileAtomicKeepsMode(t *testing.T) {
 			t.Errorf("留下临时文件 %s", en.Name())
 		}
 	}
+}
+
+var errFake = errors.New("fake error")
+
+type fakeRenamer struct {
+	posixErr  error
+	renameErr map[string]error // key: old+"->"+new
+	removed   []string
+	renamed   []string
+}
+
+func (f *fakeRenamer) PosixRename(old, new string) error { return f.posixErr }
+func (f *fakeRenamer) Rename(old, new string) error {
+	f.renamed = append(f.renamed, old+"->"+new)
+	if f.renameErr != nil {
+		return f.renameErr[old+"->"+new]
+	}
+	return nil
+}
+func (f *fakeRenamer) Remove(p string) error {
+	f.removed = append(f.removed, p)
+	return nil
+}
+
+// PosixRename 不支持且替换失败时，原文件要恢复、新内容临时文件不能删。
+func TestRenameReplaceFallbackKeepsBoth(t *testing.T) {
+	f := &fakeRenamer{
+		posixErr:  errFake,
+		renameErr: map[string]error{"/d/app.conf.tmp->/d/app.conf": errFake},
+	}
+	err := renameReplace(f, "/d/app.conf.tmp", "/d/app.conf", true)
+	if err == nil {
+		t.Fatal("替换失败应报错")
+	}
+	for _, p := range f.removed {
+		if p == "/d/app.conf.tmp" || p == "/d/app.conf" {
+			t.Errorf("失败时删了 %s，全部删除记录 %v", p, f.removed)
+		}
+	}
+	// 原文件应先移去备份、失败后移回。
+	joined := strings.Join(f.renamed, " ")
+	if !strings.Contains(joined, "/d/app.conf->/d/app.conf.tmp.bak") ||
+		!strings.Contains(joined, "/d/app.conf.tmp.bak->/d/app.conf") {
+		t.Errorf("备份/恢复 rename 不对: %v", f.renamed)
+	}
+	if !strings.Contains(err.Error(), "/d/app.conf.tmp") {
+		t.Errorf("错误应给出保留的临时文件路径: %v", err)
+	}
+}
+
+// 同一目标的传输锁：第二个要等第一个释放，等待中取消能退出。
+func TestLockPartTargetSerializes(t *testing.T) {
+	release1, err := lockPartTarget(context.Background(), "down:/tmp/x.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := lockPartTarget(ctx, "down:/tmp/x.bin"); err == nil {
+		t.Error("同目标第二个锁应等到超时")
+	}
+	// 不同目标不互等。
+	releaseOther, err := lockPartTarget(context.Background(), "down:/tmp/y.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseOther()
+	release1()
+	release2, err := lockPartTarget(context.Background(), "down:/tmp/x.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release2()
 }

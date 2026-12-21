@@ -189,7 +189,7 @@ func (a *app) afterRemove(t *tab, removed string) {
 	if t.fileDir == removed || strings.HasPrefix(t.fileDir, removed+"/") {
 		a.loadDir(t, files.Parent(removed))
 	} else {
-		a.loadDir(t, t.fileDir)
+		a.loadDirMode(t, "", navFresh)
 	}
 }
 
@@ -268,7 +268,7 @@ func (a *app) pasteEntry(t *tab, dir string) {
 			errorDialogRaw("粘贴失败 "+name, errHuman, strings.TrimSpace(out+"\n"+err.Error()))
 			return
 		}
-		a.loadDir(t, t.fileDir)
+		a.loadDirMode(t, "", navFresh)
 	}()
 }
 
@@ -418,7 +418,7 @@ func (a *app) packUploadDir(t *tab, dir string) {
 				if err != nil && !isCancelErr(err) {
 					errorDialogRaw("打包上传失败 "+name, errHuman, err.Error())
 				}
-				a.loadDir(t, t.fileDir)
+				a.loadDirMode(t, "", navFresh)
 			})
 	}()
 }
@@ -459,7 +459,7 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 				if err != nil && !isCancelErr(err) {
 					errorDialogRaw("打包上传失败 "+name, errHuman, err.Error())
 				}
-				a.loadDir(t, t.fileDir)
+				a.loadDirMode(t, "", navFresh)
 			})
 	}()
 }

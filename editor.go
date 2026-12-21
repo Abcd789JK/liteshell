@@ -182,7 +182,7 @@ func (ed *editorWin) save(closeAfter bool) {
 			}
 		})
 		// 刷新 SFTP 列表里的大小/时间。
-		ed.app.loadDir(ed.tab, ed.tab.fileDir)
+		ed.app.loadDirMode(ed.tab, "", navFresh)
 	}()
 }
 
@@ -400,11 +400,14 @@ func (ed *editorWin) confirmClose() {
 				{label: "保存并关闭", primary: true}}}) {
 		case 1:
 			ed.closed.Store(true)
-			if ed.win != nil {
-				ed.win.Destroy()
-			}
+			mygo.RunOnMain(func() {
+				if ed.win != nil {
+					ed.win.Destroy()
+				}
+			})
 		case 2:
-			ed.save(true)
+			// save 开头读 buf、写 status，必须在主线程。
+			mygo.RunOnMain(func() { ed.save(true) })
 		}
 	}()
 }

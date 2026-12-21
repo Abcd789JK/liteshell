@@ -394,14 +394,17 @@ func (a *app) gotoPath() {
 // onTermDir 终端 OSC 7 报告目录变化（reader goroutine），变化时才跟随。
 // bash 不发 OSC 7，由 monitorLoop 轮询 /proc 兜底（pollShellDir）。
 func (a *app) onTermDir(t *tab, dir string) {
-	if dir == "" || dir == t.termDir {
-		return
-	}
-	t.termDir = dir
-	t.shellDir = dir
-	if a.followCd.Peek() && dir != t.fileDir {
-		a.loadDirMode(t, dir, navFresh)
-	}
+	// reader goroutine 回调：只投递目录，状态改动回主线程。
+	mygo.RunOnMain(func() {
+		if dir == "" || dir == t.termDir {
+			return
+		}
+		t.termDir = dir
+		t.shellDir = dir
+		if a.followCd.Peek() && dir != t.fileDir {
+			a.loadDirModeMain(t, dir, navFresh)
+		}
+	})
 }
 
 // copyPath 复制远程路径到剪贴板。
@@ -496,9 +499,21 @@ func dirOpenError(dir string, err error) (string, string) {
 // loadDir 后台列目录（dir 为空表示当前目录/首次 home），结果回主线程。
 func (a *app) loadDir(t *tab, dir string) { a.loadDirMode(t, dir, navPush) }
 
+// loadDirMode 后台可调用：入口先回主线程读标签字段、处理缓存命中，
+// 列目录本身在后台跑，结果再回主线程。dir 为空表示当前目录（首次为 home）。
 func (a *app) loadDirMode(t *tab, dir string, mode navMode) {
 	if t.sess == nil || t.exited.Peek() {
 		return
+	}
+	mygo.RunOnMain(func() { a.loadDirModeMain(t, dir, mode) })
+}
+
+func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
+	if t.sess == nil || t.exited.Peek() {
+		return
+	}
+	if dir == "" {
+		dir = t.fileDir
 	}
 	seq := t.fileSeq.Add(1)
 	// 同目录重列（增删改/上传后）也真列，不吃缓存。
@@ -905,7 +920,7 @@ func (a *app) submitName() {
 				a.loadTreeChildren(t, dir)
 			}
 		})
-		a.loadDir(t, t.fileDir)
+		a.loadDirMode(t, "", navFresh)
 	}()
 }
 
@@ -1063,6 +1078,6 @@ func (a *app) doChmod() {
 		if err != nil {
 			errorDialogRaw("修改权限失败 "+target.Name, errHuman, err.Error())
 		}
-		a.loadDir(t, t.fileDir)
+		a.loadDirMode(t, "", navFresh)
 	}()
 }

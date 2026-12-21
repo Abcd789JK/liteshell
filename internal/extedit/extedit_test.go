@@ -54,3 +54,22 @@ func TestUnixCodeCandidates(t *testing.T) {
 		t.Errorf("缺候选路径: %v（全部 %v）", want, cands)
 	}
 }
+
+// code.cmd 要能推导到同目录上级的 Code.exe，避免经 cmd.exe 传文件名。
+func TestResolveCodePath(t *testing.T) {
+	exists := func(p string) bool {
+		return p == `C:\Users\u\AppData\Local\Programs\Microsoft VS Code\Code.exe`
+	}
+	got := ResolveCodePath(`C:\Users\u\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd`, exists)
+	if got != `C:\Users\u\AppData\Local\Programs\Microsoft VS Code\Code.exe` {
+		t.Errorf("ResolveCodePath = %q", got)
+	}
+	// 推导不到 Code.exe 时原样返回，靠文件名净化兜底。
+	if got := ResolveCodePath(`D:\tools\code.cmd`, func(string) bool { return false }); got != `D:\tools\code.cmd` {
+		t.Errorf("无 Code.exe 应原样返回: %q", got)
+	}
+	// 非 .cmd/.bat 不动。
+	if got := ResolveCodePath("/usr/bin/code", exists); got != "/usr/bin/code" {
+		t.Errorf("非批处理应原样返回: %q", got)
+	}
+}

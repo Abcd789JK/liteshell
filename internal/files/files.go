@@ -496,9 +496,19 @@ func (c *Client) Rename(old, new string) error {
 	return err
 }
 
-// RemoveAll 删文件或整个目录。
+// RemoveAll 删文件或整个目录。符号链接只删链接本身：
+// pkg/sftp 的 RemoveAll 先 Stat（跟随链接），删指向目录的链接会
+// 递归删掉目标目录内容，所以这里先 Lstat 区分。
 func (c *Client) RemoveAll(p string) error {
-	err := c.c.RemoveAll(p)
+	info, err := c.c.Lstat(p)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		err = c.c.Remove(p)
+	} else {
+		err = c.c.RemoveAll(p)
+	}
 	c.invalidateTree(p)
 	return err
 }
@@ -520,11 +530,12 @@ func (c *Client) Download(remote, local string, progress Progress) error {
 func FullPath(dir, name string) string { return Join(dir, name) }
 
 // SafeLocalName 把远程文件名净化成安全的本地单段名：
-// 反斜杠与 Windows 非法字符换成下划线，防穿越与建不了文件。
+// 反斜杠、Windows 非法字符与 cmd 元字符（& ^ %）换成下划线，
+// 防穿越、建不了文件，以及经 cmd.exe 打开时被当命令分隔符注入。
 func SafeLocalName(name string) string {
 	var b strings.Builder
 	for _, r := range name {
-		if r < 0x20 || strings.ContainsRune(`\/:*?"<>|`, r) {
+		if r < 0x20 || strings.ContainsRune(`\/:*?"<>|&^%`, r) {
 			b.WriteByte('_')
 		} else {
 			b.WriteRune(r)
@@ -723,8 +734,10 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 // 中途断线原文件完好；原权限位套回临时文件再改名。
 func (c *Client) WriteFile(remote string, data []byte) error {
 	perm := uint32(0o644)
+	exists := false
 	if info, err := c.c.Stat(remote); err == nil {
 		perm = PermBits(info.Mode())
+		exists = true
 	}
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
@@ -743,12 +756,9 @@ func (c *Client) WriteFile(remote string, data []byte) error {
 		return err
 	}
 	_ = c.c.Chmod(tmp, ModeFromPerm(perm))
-	if err := c.c.PosixRename(tmp, remote); err != nil {
-		_ = c.c.Remove(remote)
-		if err := c.c.Rename(tmp, remote); err != nil {
-			_ = c.c.Remove(tmp)
-			return err
-		}
+	// 替换失败保留临时文件并恢复原文件，不删新内容（见 renameReplace）。
+	if err := renameReplace(c.c, tmp, remote, exists); err != nil {
+		return err
 	}
 	c.Invalidate(Parent(remote))
 	return nil

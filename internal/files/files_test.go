@@ -360,6 +360,8 @@ func TestSafeLocalName(t *testing.T) {
 		"..":              "_",
 		"":                "_",
 		"正常 文件.txt":       "正常 文件.txt",
+		"a&calc&b.txt":    "a_calc_b.txt",
+		"a^b%c.txt":       "a_b_c.txt",
 	}
 	for in, want := range cases {
 		if got := SafeLocalName(in); got != want {
@@ -368,5 +370,51 @@ func TestSafeLocalName(t *testing.T) {
 	}
 	if got := LocalJoin("/dl", `..\..\evil.txt`); filepath.Dir(got) != "/dl" {
 		t.Errorf("LocalJoin 穿越: %q", got)
+	}
+}
+
+// 删指向目录的符号链接只能删链接本身，不能递归删目标目录内容。
+func TestRemoveAllSymlinkKeepsTarget(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	clientConn, serverConn := net.Pipe()
+	server, err := sftp.NewServer(serverConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.Serve()
+	t.Cleanup(func() { server.Close() })
+	raw, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Wrap(raw)
+	t.Cleanup(func() { c.Close() })
+	if err := c.RemoveAll(link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Errorf("链接应已删除, Lstat err = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(target, "keep.txt"))
+	if err != nil || string(data) != "keep" {
+		t.Errorf("目标目录内容被误删: %q, %v", data, err)
+	}
+	// 真实目录仍可递归删除。
+	if err := c.RemoveAll(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Errorf("真实目录应已删除, Stat err = %v", err)
 	}
 }
