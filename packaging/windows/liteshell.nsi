@@ -54,19 +54,20 @@ VIAddVersionKey "FileDescription" "${APPNAME} 安装程序"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 ; 程序运行中覆盖 exe 会半更新：检测到先提示关闭，可重试
-!macro CheckNotRunning
-  checkRunning_${__LINE__}:
+; 标签带调用方传入的唯一 ID：宏内 ${__LINE__} 各行展开不同，新版 NSIS 解析不了
+!macro CheckNotRunning ID
+  checkRunning_${ID}:
     nsExec::Exec 'cmd /C tasklist /FI "IMAGENAME eq LiteShell.exe" /NH | find /I "LiteShell.exe" >NUL'
     Pop $0
-    IntCmp $0 0 +2 notRunning_${__LINE__} notRunning_${__LINE__}
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "LiteShell 正在运行，请先关闭它再继续。" IDRETRY checkRunning_${__LINE__}
+    IntCmp $0 0 +2 notRunning_${ID} notRunning_${ID}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "LiteShell 正在运行，请先关闭它再继续。" IDRETRY checkRunning_${ID}
     Abort
-  notRunning_${__LINE__}:
+  notRunning_${ID}:
 !macroend
 
 Section "LiteShell（必选）" SecMain
   SectionIn RO
-  !insertmacro CheckNotRunning
+  !insertmacro CheckNotRunning install
     SetOutPath "$INSTDIR"
   ; 覆盖升级只换程序文件，配置在安装目录同目录，不受影响
   File "${SRCDIR}\LiteShell.exe"
@@ -89,7 +90,7 @@ Section "桌面快捷方式" SecDesktop
 SectionEnd
 
 Section "Uninstall"
-  !insertmacro CheckNotRunning
+  !insertmacro CheckNotRunning uninstall
     Delete "$INSTDIR\LiteShell.exe"
   Delete "$INSTDIR\ghostty-vt.dll"
   Delete "$INSTDIR\Uninstall.exe"
