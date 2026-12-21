@@ -215,6 +215,7 @@ type app struct {
 	fProxyUser        *ui.Signal[string]
 	fProxyPassword    *ui.Signal[string]
 	fwdRules          []store.ForwardRule // 表单里的隧道规则，保存时随连接落盘
+	fwdWarnAck        string              // 非回环转发警告已确认的规则签名
 	fwdVer            *ui.Signal[int]     // 规则变了重画表格/导航条数
 	fwdSel            *ui.Signal[int]     // 表格选中行，-1 无
 	fwdEditOpen       *ui.Signal[bool]    // 添加/编辑隧道弹窗
@@ -2309,6 +2310,20 @@ func (a *app) saveForm() {
 			a.formPage.Set(2)
 			return
 		}
+	}
+	// 非回环监听警告（审核 10）：局域网可达，动态 SOCKS 无认证更危险。
+	// 第一次点保存只警告，再点一次才真保存。
+	var warnSig string
+	for _, r := range a.fwdRules {
+		if !r.Disabled && !sshconn.IsLoopbackListen(r.ListenAddr) {
+			warnSig += r.Type + r.ListenAddr + ";"
+		}
+	}
+	if warnSig != "" && a.fwdWarnAck != warnSig {
+		a.fwdWarnAck = warnSig
+		a.formErr.Set("有转发监听在非本机地址上，局域网里其他设备能连进来（动态 SOCKS 无认证，能经服务器访问其内网）。确认要这样保存，再点一次保存。")
+		a.formPage.Set(2)
+		return
 	}
 	c.Forwards = append(c.Forwards, a.fwdRules...)
 	if a.fAuth.Peek() == 1 {

@@ -52,6 +52,7 @@ type Session struct {
 	jumpClient *ssh.Client
 	fwdMu      sync.Mutex
 	fwdClosers []io.Closer
+	fwdConns   map[net.Conn]struct{} // 已建立的转发连接，关闭时全断
 	fwdStatus  []ForwardStatus
 	fwdClosed  bool
 	sess       *ssh.Session
@@ -107,6 +108,10 @@ func (s *Session) CloseForwards() {
 	s.fwdClosed = true
 	closers := s.fwdClosers
 	s.fwdClosers = nil
+	for c := range s.fwdConns {
+		closers = append(closers, c)
+	}
+	s.fwdConns = nil
 	for i := range s.fwdStatus {
 		s.fwdStatus[i].Active = false
 	}

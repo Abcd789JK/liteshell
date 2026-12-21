@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"time"
 )
 
 // 转发类型，与 store 的常量同值。
@@ -53,6 +54,16 @@ func (r ForwardRule) Short() string {
 		return fmt.Sprintf("动态 SOCKS %d", r.ListenPort)
 	}
 	return r.Type
+}
+
+// IsLoopbackListen 监听地址是否只绑本机（空/127.0.0.1/::1/localhost）。
+// 非回环意味着局域网可达，保存时要警告（审核 10）。
+func IsLoopbackListen(addr string) bool {
+	if addr == "" || addr == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(addr)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ForwardStatus 是一条转发的启动结果。
@@ -125,15 +136,54 @@ func (s *Session) acceptForward(ln net.Listener, r ForwardRule) {
 	}
 }
 
+func (s *Session) trackConn(c net.Conn) func() {
+	s.fwdMu.Lock()
+	if s.fwdConns == nil {
+		s.fwdConns = map[net.Conn]struct{}{}
+	}
+	s.fwdConns[c] = struct{}{}
+	s.fwdMu.Unlock()
+	return func() {
+		s.fwdMu.Lock()
+		delete(s.fwdConns, c)
+		s.fwdMu.Unlock()
+	}
+}
+
+// dialSSH 带超时经 SSH 拨目标，超时放弃等待（连接晚到自动关）。
+func (s *Session) dialSSH(addr string) (net.Conn, error) {
+	type result struct {
+		c   net.Conn
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		c, err := s.client.Dial("tcp", addr)
+		ch <- result{c, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.c, r.err
+	case <-time.After(10 * time.Second):
+		go func() {
+			if r := <-ch; r.c != nil {
+				r.c.Close()
+			}
+		}()
+		return nil, fmt.Errorf("转发拨号超时")
+	}
+}
+
 func (s *Session) handleForward(c net.Conn, r ForwardRule) {
 	defer c.Close()
+	defer s.trackConn(c)()
 	var target net.Conn
 	var err error
 	switch r.Type {
 	case ForwardLocal:
-		target, err = s.client.Dial("tcp", net.JoinHostPort(r.TargetAddr, strconv.Itoa(r.TargetPort)))
+		target, err = s.dialSSH(net.JoinHostPort(r.TargetAddr, strconv.Itoa(r.TargetPort)))
 	case ForwardRemote:
-		target, err = net.Dial("tcp", net.JoinHostPort(r.TargetAddr, strconv.Itoa(r.TargetPort)))
+		target, err = net.DialTimeout("tcp", net.JoinHostPort(r.TargetAddr, strconv.Itoa(r.TargetPort)), 10*time.Second)
 	case ForwardDynamic:
 		target, err = s.socksConnect(c)
 	}
@@ -141,6 +191,7 @@ func (s *Session) handleForward(c net.Conn, r ForwardRule) {
 		return
 	}
 	defer target.Close()
+	defer s.trackConn(target)()
 	proxyConns(c, target)
 }
 
@@ -163,6 +214,9 @@ func proxyConns(a, b net.Conn) {
 
 // socksConnect 处理 SOCKS5 无认证 CONNECT，成功回成功应答并返回目标连接。
 func (s *Session) socksConnect(c net.Conn) (net.Conn, error) {
+	// 握手 10 秒 deadline，半截握手不长期占连接（审核 10）。
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	defer c.SetDeadline(time.Time{})
 	head := make([]byte, 2)
 	if _, err := io.ReadFull(c, head); err != nil {
 		return nil, err
@@ -218,7 +272,7 @@ func (s *Session) socksConnect(c net.Conn) (net.Conn, error) {
 		return nil, err
 	}
 	port := binary.BigEndian.Uint16(portBuf)
-	target, err := s.client.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	target, err := s.dialSSH(net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
 		return nil, err
