@@ -253,18 +253,18 @@ func (a *app) fileTable() {
 			}
 		}
 	}
-	// 表头高跟主题 Spacing 走（8 倍，默认 32）：右松密度局部主题
-	// 设 3.25，表头 26 与行高一致；复制当前窗口主题只改 Spacing。
+	// 表头高跟主题 Spacing 走（8 倍，默认 32）：局部主题设 2.75，
+	// 表头 22 与行高一致；复制当前窗口主题只改 Spacing。
 	ui.Themed(func() *ui.Theme {
 		c := *ui.Current().Theme()
-		c.Spacing = 3.25
+		c.Spacing = 2.75
 		return &c
 	}).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Transparent)).Children(func() {
 		a.fileTableInner(cols)
 	})
 }
 
-// fileTableInner 文件表本体（局部主题里表头 26、行高 26，字 12px）。
+// fileTableInner 文件表本体（局部主题里表头 22、行高 22，字 12px）。
 func (a *app) fileTableInner(cols []ui.TableColumn) {
 	tb := ui.Table(a.fileEntries, func(e files.Entry) string { return e.Name }, cols,
 		func(e files.Entry, col int) {

@@ -120,7 +120,7 @@ const (
 	controlH     = 26
 	rowH         = 26
 	treeRowH     = 20  // 左紧：目录树行高（12px 字）
-	fileRowH     = 26  // 右松：文件表行高（12px 字）
+	fileRowH     = 22  // 文件表行高（12px 字，照 FinalShell 紧一档）
 	dlgS         = 360 // 单字段弹窗
 	dlgM         = 400 // 确认/权限弹窗
 	dlgL         = 460 // 表单/指纹/系统信息弹窗
@@ -257,9 +257,9 @@ var (
 	// 轨道 28，页签条整条 37（轨道 28 + 外层上下内边距 4 + 分隔线 1）。
 	bottomTabTrack = s.Of(s.Direction(s.Horizontal), s.Padding(space1), s.Gap(space1),
 		s.Radius(radiusControl+2), s.Background(cTrack), s.NoShrink(true))
-	// Height 24 固定：页签高不随字体行高变，没中文字体的机器上也保持点击区。
+	// Height 23 固定：页签高不随字体行高变，没中文字体的机器上也保持点击区。
 	bottomTabItem = s.Of(s.Direction(s.Horizontal), s.Padding(1, 12, 1, 10), s.Gap(space3), s.Align(s.Center), s.NoShrink(true),
-		s.Height(24),
+		s.Height(23),
 		s.Cursor(s.CursorPointer), s.TextColor(cMuted), s.FontSize(textBody), s.Radius(radiusControl),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.TextColor(cText)),

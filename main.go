@@ -559,7 +559,7 @@ func (a *app) view() {
 		Reset(left)
 	// 组合约束：文件表保底 480（+面板内边距 24），监控+目录树不能挤掉它。
 	a.leftSplit.LimitsFunc(func(room float32) ui.SplitLimits {
-		return ui.SplitLimits{FirstMin: 200, FirstMax: 520, SecondMin: a.treeW.Peek() + 504}
+		return ui.SplitLimits{FirstMin: 170, FirstMax: 420, SecondMin: a.treeW.Peek() + 504}
 	})
 	a.leftSplit.Style(fill, s.Background(cWindow))
 	a.nameDialog()
@@ -613,12 +613,12 @@ func (a *app) clampLayoutFor(w int) {
 	if left+tree <= maxSum {
 		return
 	}
-	// 先缩目录树到 110，再缩监控到 200。
+	// 先缩目录树到 110，再缩监控到 170。
 	if tree > 110 {
 		tree = max(110, maxSum-left)
 	}
 	if left+tree > maxSum {
-		left = max(200, maxSum-tree)
+		left = max(170, maxSum-tree)
 	}
 	a.leftW.Set(left)
 	a.treeW.Set(tree)
@@ -903,7 +903,7 @@ func (a *app) rightPane() {
 				if a.bottomHidden.Peek() {
 					return ui.SplitLimits{FirstMin: 220, SecondMin: bottomBarH, SecondMax: bottomBarH}
 				}
-				return ui.SplitLimits{FirstMin: 220, SecondMin: 120, SecondMax: 900}
+				return ui.SplitLimits{FirstMin: 220, SecondMin: 100, SecondMax: 900}
 			}).
 			Reset(bottom)
 		a.bottomSplit.Style(fill)
@@ -1711,7 +1711,7 @@ func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
 		panel.Style(dlgPanel, s.Width(700), s.MaxWidth(s.Percent(94)),
-			s.Height(730), s.MaxHeight(s.Percent(96)))
+			s.Height(640), s.MaxHeight(s.Percent(96)))
 		ui.Text(func() string {
 			if a.editingID == "" {
 				return "新建连接"

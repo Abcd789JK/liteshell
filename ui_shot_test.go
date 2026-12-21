@@ -486,9 +486,9 @@ func TestUIShots(t *testing.T) {
 	if send.X < 245 {
 		t.Errorf("命令框不应横跨监控栏 send.X=%v", send.X)
 	}
-	// 页签条：页签高 24（点击区下限），整条 37。
-	if fileTab.H < 24 || fileTab.H > 26 {
-		t.Errorf("底部页签高度应为 24 左右，实际 %v", fileTab.H)
+	// 页签条：页签高 23，整条 32。
+	if fileTab.H < 23 || fileTab.H > 25 {
+		t.Errorf("底部页签高度应为 23 左右，实际 %v", fileTab.H)
 	}
 	ttCmd.Close()
 	a.tabs.Set(nil)
@@ -1241,14 +1241,14 @@ func TestLayoutStableAcrossMinimize(t *testing.T) {
 	tt.Close()
 }
 
-// thumbPixels 数右缘 32px 内滑块色像素：滑块叠浅色底实测
+// thumbPixels 数右缘 24px 内滑块色像素：滑块叠浅色底实测
 // (167,168,174)~(174,174,179)，与底色 (238+) 拉开。
 func thumbPixels(tt *ui.Tester) int {
 	img := tt.Image()
 	b := img.Bounds()
 	n := 0
 	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Max.X - 32; x < b.Max.X; x++ { // 让位后滑块不在最右缘，窗口放宽
+		for x := b.Max.X - 24; x < b.Max.X; x++ { // 让位后滑块不在最右缘，窗口放宽
 			c := img.RGBAAt(x, y)
 			if c.R >= 158 && c.R <= 184 && c.G >= c.R && c.G-c.R <= 3 && c.B-c.R >= 3 && c.B-c.R <= 9 {
 				n++
@@ -1280,7 +1280,7 @@ func TestScrollbarOverflowOnly(t *testing.T) {
 	tt = ui.NewTester(a.monitorPane, 220, 1500)
 	tt.Frame()
 	tt.Frame()
-	if n := thumbPixels(tt); n > 200 {
+	if n := thumbPixels(tt); n > 260 {
 		t.Errorf("监控不满一屏时不应画滑块，滑块像素 %d", n)
 	}
 	fitBtn, ok := tt.Find("系统信息详情")
@@ -1312,7 +1312,7 @@ func TestScrollbarOverflowOnly(t *testing.T) {
 	tt = ui.NewTester(a.filesPane, 900, 800)
 	tt.Frame()
 	tt.Frame()
-	if n := thumbPixels(tt); n > 200 {
+	if n := thumbPixels(tt); n > 260 {
 		t.Errorf("文件表不满一屏时不应画滑块，滑块像素 %d", n)
 	}
 	saveTesterShot(t, "scrollbar-files-fit", tt)

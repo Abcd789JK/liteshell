@@ -15,11 +15,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// monRowH 监控小表行高：24（11px 小表字，行距留呼吸感）。
-const monRowH = 24
+// monRowH 监控小表行高：20，照 FinalShell 表格行高。
+const monRowH = 20
 
-// diskRowH 磁盘行高：文字 21 + 间隔 1 + 用量细条 3 + 底边框 1。
-const diskRowH = 26
+// diskRowH 磁盘行高：文字 17 + 间隔 1 + 用量细条 3 + 底边框 1。
+const diskRowH = 22
 
 // monView 是一次监控快照，界面只读它。
 type monView struct {
@@ -88,7 +88,7 @@ func (a *app) mon() *monView {
 func (a *app) monitorPane() {
 	a.setVer.Get()              // 密度变了重画行高
 	a.monDraws = a.monDraws[:0] // 重建面板时清旧绘图引用，不只增不减
-	ui.Column().Style(pane, s.Padding(space3), s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
+	ui.Column().Style(pane, s.Padding(5, 2, 4, 4), s.Width(s.Fill), s.Height(s.Fill), s.Gap(0)).Children(func() {
 		// 不设「监控」标题，IP 行直接顶上；状态说明有才出柔和圆角提示条。
 		ui.Dynamic(func() {
 			if st := a.mon().status; st != "" {
@@ -115,7 +115,7 @@ func (a *app) monitorPane() {
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.monScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				// Height Fill 让内容至少撑满视口，磁盘区 Grow 吃掉剩余高度；
 				// 矮窗口内容超高时列自然变高、外层滚动，磁盘区保最小高。
-				ui.Column().Style(s.Gap(space2), s.Padding(space2, space3, space2, 0), gutterRight(a.monScroll, space3),
+				ui.Column().Style(s.Gap(5), gutterRight(a.monScroll, 0),
 					s.Height(s.Fill)).Children(func() {
 					a.monitorBody()
 				})
@@ -321,8 +321,8 @@ func (a *app) monitorBody() {
 	a.monDivider()
 	// 磁盘表：全部挂载都列，撑满监控列剩余高度；装不下才表内滚动。
 	// 最小高留表头+6 行，矮窗口靠外层滚动看全，不挤没上面内容。
-	ui.Column().Style(s.Grow(1), s.MinHeight(22+6*diskRowH), s.Gap(space2)).Children(func() {
-		a.tableHead([]tableCol{{label: "挂载路径"}, {label: "已用/总量", width: 114, alignEnd: true}}, a.diskScroll)
+	ui.Column().Style(s.Grow(1), s.MinHeight(20+6*diskRowH), s.Gap(space2)).Children(func() {
+		a.tableHead([]tableCol{{label: "挂载路径"}, {label: "已用/总量", width: 96, alignEnd: true}}, a.diskScroll)
 		ui.Dynamic(func() {
 			disks := a.mon().disks
 			if len(disks) == 0 {
@@ -344,14 +344,14 @@ func (a *app) monitorBody() {
 							color, warn = cOrange, " !"
 						}
 						// 每行底部一条 3px 用量细条（全行一致，不只根目录）。
-						ui.Column().Style(s.Height(diskRowH), s.Padding(0, space2), s.Gap(1),
+						ui.Column().Style(s.Height(diskRowH), s.Gap(1),
 							s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
-							ui.Row().Style(s.Height(21), s.Gap(space2), s.Align(s.Center)).Children(func() {
+							ui.Row().Style(s.Height(17), s.Gap(space2), s.Align(s.Center)).Children(func() {
 								ui.Text(d.Mount).Style(mono, s.FontSize(textCaption), s.TextColor(cText),
 									s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated().Description(d.Mount)
 								ui.Text(monitor.DiskSize(float64(d.UsedKB)*1024)+"/"+
 									monitor.DiskSize(float64(d.TotalKB)*1024)+warn).
-									Style(mono, s.FontSize(textCaption), s.TextColor(color), s.Width(114), s.MaxLines(1),
+									Style(mono, s.FontSize(textCaption), s.TextColor(color), s.Width(96), s.MaxLines(1),
 										s.TextAlign(s.End))
 							})
 							// 磁盘行随数据重建自会重画，不登记 monDraws。
@@ -417,7 +417,7 @@ func (a *app) monDivider() {
 
 // tableHead 监控小表表头；st 是表体内层滚动区，表头同步让位保末列对齐。
 func (a *app) tableHead(cols []tableCol, st *ui.ScrollState) {
-	ui.Row().Style(s.Height(22), s.Padding(0, 4, 0, 4), gutterRight(st, 4), s.Gap(space2), s.Align(s.Center),
+	ui.Row().Style(s.Height(20), gutterRight(st, 0), s.Gap(space2), s.Align(s.Center),
 		s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
 		for _, c := range cols {
 			label := c.label
@@ -454,7 +454,7 @@ func (a *app) tableHead(cols []tableCol, st *ui.ScrollState) {
 }
 
 func (a *app) monRow(alt bool) s.Attr {
-	row := s.Of(s.Direction(s.Horizontal), s.Height(monRowH), s.Padding(0, space2), s.Gap(space2),
+	row := s.Of(s.Direction(s.Horizontal), s.Height(monRowH), s.Gap(space2),
 		s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider))
 	if alt {
 		return s.Of(row, s.Background(cZebra))
@@ -480,7 +480,7 @@ func (a *app) usageBar(label string, base s.Color, get func(*monView) (pct float
 					text += " !" // 告警不只靠变色，带标记
 				}
 				return text
-			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(52),
+			}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(44),
 				s.MaxLines(1), s.NoShrink(true), s.TextAlign(s.End))
 			ui.Text(func() string {
 				_, known, right := get(a.mon())

@@ -165,15 +165,16 @@ func (a *app) connWindowView() {
 			// 一条连接都没有时藏表头，和密钥管理一致；只是过滤无结果时留着。
 			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
-				ui.Row().Style(s.Height(28), s.Margin(space2, space2, 0, space2),
+				ui.Row().Style(s.Height(22), s.Margin(space2, space2, 0, space2),
 					s.Padding(0, 8, 0, 8), gutterRight(a.connScroll, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
 					s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
-					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(200), s.MaxWidth(520), s.Padding(0, 0, 0, 32))
+					ui.Text("名称").Style(head, s.Grow(1), s.Basis(0), s.MinWidth(200), s.MaxWidth(520), s.Padding(0, 0, 0, 32))
 					ui.Text("主机").Style(head, s.Width(190))
 					ui.Text("端口").Style(head, s.Width(56), s.NoShrink(true))
 					ui.Text("用户名").Style(head, s.Width(110))
-					ui.Text("备注").Style(head, s.Grow(1), s.MinWidth(120), s.MaxWidth(420))
+					// Basis(32) 抵名称列左内缩 32，弹性份额与行等分、列对齐。
+					ui.Text("备注").Style(head, s.Grow(1), s.Basis(32), s.MinWidth(120), s.MaxWidth(420))
 				})
 			})
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.connScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
@@ -363,7 +364,7 @@ func (a *app) folderRow(row store.Row) {
 			})
 		}).
 		Children(func() {
-			ui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center),
+			ui.Row().Style(s.Width(24), s.Height(22), s.Align(s.Center), s.Justify(s.Center),
 				s.Cursor(s.CursorPointer)).Focusable().TabStop(false).Role(ui.RoleButton).Label("展开收起 " + g).Expanded(expanded).
 				OnClick(toggle).
 				Children(func() {
@@ -410,36 +411,39 @@ func (a *app) connRow(c store.Connection, alt bool) {
 		OnClick(func() { a.clickConn(c) }).
 		ContextMenu(func(m *ui.Menu) { a.connMenu(m, c) }).
 		Children(func() {
-			// 文件夹里的连接缩进一层，和文件夹行拉开层级；未分组不缩进。
-			if c.Group != "" {
-				ui.Box().Style(s.Width(28), s.MinWidth(0), s.NoShrink(true))
-			}
-			ui.Row().Style(s.Width(24), s.Align(s.Center), s.Justify(s.End),
-				s.Gap(space3)).Children(func() {
-				// 已连接的绿点，只在连着时出现
-				ui.Box().Label(func() string {
-					if connected {
-						return "已连接"
-					}
-					return ""
-				}).Tooltip(func() string {
-					if connected {
-						return "已连接"
-					}
-					return ""
-				}).Style(s.Width(7), s.Height(7), s.Radius(4),
-					s.Dynamic(func() s.Attr {
-						for _, t := range a.tabs.Get() {
-							if t.connID == c.ID && !t.exited.Get() {
-								return s.Background(cGreen)
-							}
+			// 名称列容器与表头同约束，缩进和图标都在列内，后面列不错位。
+			ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(200), s.MaxWidth(520), s.Gap(space4), s.Align(s.Center)).Children(func() {
+				// 文件夹里的连接缩进一层，和文件夹行拉开层级；未分组不缩进。
+				if c.Group != "" {
+					ui.Box().Style(s.Width(28), s.MinWidth(0), s.NoShrink(true))
+				}
+				ui.Row().Style(s.Width(24), s.Align(s.Center), s.Justify(s.End),
+					s.Gap(space3)).Children(func() {
+					// 已连接的绿点，只在连着时出现
+					ui.Box().Label(func() string {
+						if connected {
+							return "已连接"
 						}
-						return s.Background(s.Transparent)
-					}))
-				ui.Icon(iconSized(iconServer, 15)).Style(s.FontSize(textTitle), s.TextColor(mutedColor))
+						return ""
+					}).Tooltip(func() string {
+						if connected {
+							return "已连接"
+						}
+						return ""
+					}).Style(s.Width(7), s.Height(7), s.Radius(4),
+						s.Dynamic(func() s.Attr {
+							for _, t := range a.tabs.Get() {
+								if t.connID == c.ID && !t.exited.Get() {
+									return s.Background(cGreen)
+								}
+							}
+							return s.Background(s.Transparent)
+						}))
+					ui.Icon(iconSized(iconServer, 15)).Style(s.FontSize(textTitle), s.TextColor(mutedColor))
+				})
+				ui.Text(name).Style(s.FontSize(textBody),
+					s.TextColor(textColor), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).TooltipTruncated().Description(name)
 			})
-			ui.Text(name).Style(s.FontSize(textBody),
-				s.TextColor(textColor), s.Grow(1), s.MinWidth(0), s.MaxWidth(520), s.MaxLines(1)).TooltipTruncated().Description(name)
 			ui.Text(c.Host).Style(mono, s.FontSize(textCaption), s.TextColor(mutedColor),
 				s.Width(190), s.MaxLines(1)).TooltipTruncated().Description(c.Host)
 			ui.Text(strconv.Itoa(c.Port)).Style(mono, s.FontSize(textCaption),
@@ -447,7 +451,7 @@ func (a *app) connRow(c store.Connection, alt bool) {
 			ui.Text(c.User).Style(s.FontSize(textBody), s.TextColor(mutedColor),
 				s.Width(110), s.MaxLines(1)).TooltipTruncated().Description(c.User)
 			ui.Text(c.Note).Style(s.FontSize(textBody), s.TextColor(mutedColor),
-				s.Grow(1), s.MinWidth(0), s.MaxLines(1))
+				s.Grow(1), s.Basis(0), s.MinWidth(120), s.MaxWidth(420), s.MaxLines(1))
 		})
 }
 
@@ -608,12 +612,13 @@ func (a *app) connPicker() {
 					return
 				}
 				// 内缩圆角表头，消除方角外露。
-				ui.Row().Style(s.Height(26), s.Margin(space2, space2, 0, space2),
-					s.Padding(0, space5, 0, space5), gutterRight(a.quickScroll, space5), s.Gap(space4),
+				// margin 4 + padding 12 = 行 padding 16，列与行逐像素对齐。
+				ui.Row().Style(s.Height(22), s.Margin(space2, space2, 0, space2),
+					s.Padding(0, 12, 0, 12), gutterRight(a.quickScroll, 12), s.Gap(space4),
 					s.Align(s.Center), s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
-					ui.Row().Style(s.Width(34), s.NoShrink(true))
-					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(200), s.MaxWidth(420))
+					ui.Row().Style(s.Width(30), s.NoShrink(true))
+					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(140))
 					ui.Text("文件夹").Style(head, s.Width(200), s.NoShrink(true))
 					ui.Text("用户名").Style(head, s.Width(110), s.NoShrink(true))
 					ui.Row().Style(s.Width(64), s.NoShrink(true))
@@ -672,7 +677,7 @@ func (a *app) quickList(list []store.Connection) {
 			addr = fmt.Sprintf("%s:%d", c.Host, c.Port)
 		}
 		ui.Row().Style(s.Dynamic(func() s.Attr {
-			base := s.Of(s.Direction(s.Horizontal), s.Height(56), s.Padding(0, space6),
+			base := s.Of(s.Direction(s.Horizontal), s.Height(48), s.Padding(0, space6),
 				s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
@@ -698,7 +703,7 @@ func (a *app) quickList(list []store.Connection) {
 				})
 			}).
 			Children(func() {
-				ui.Row().Style(s.Width(34), s.Height(34), s.Align(s.Center), s.Justify(s.Center),
+				ui.Row().Style(s.Width(30), s.Height(30), s.Align(s.Center), s.Justify(s.Center),
 					s.Radius(radiusControl), s.NoShrink(true),
 					s.BorderWidth(1), s.BorderColor(cBorder),
 					s.Dynamic(func() s.Attr {
@@ -715,7 +720,7 @@ func (a *app) quickList(list []store.Connection) {
 							return s.TextColor(cMuted)
 						}))
 				})
-				ui.Column().Style(s.Grow(1), s.MinWidth(200), s.MaxWidth(420), s.Gap(1)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(140), s.Gap(1)).Children(func() {
 					ui.Text(c.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1)).TooltipTruncated().Description(c.Name)
 					ui.Text(addr).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
 				})

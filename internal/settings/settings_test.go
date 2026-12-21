@@ -13,8 +13,8 @@ func TestDefaults(t *testing.T) {
 		!d.FollowCd || !d.ConfirmCloseWindow || d.ConfirmCloseSession || d.SchemeFollowAppearance || !d.AutoSelectTab || !d.DangerConfirm {
 		t.Errorf("defaults = %+v", d)
 	}
-	if d.Window.Width != 1680 || d.Window.Height != 1020 || d.Window.LeftW != 280 ||
-		d.Window.BottomH != 316 || d.Window.TreeW != 238 || d.Window.Maximized {
+	if d.Window.Width != 1680 || d.Window.Height != 1020 || d.Window.LeftW != 210 ||
+		d.Window.BottomH != 250 || d.Window.TreeW != 180 || d.Window.Maximized {
 		t.Errorf("window defaults = %+v", d.Window)
 	}
 }
@@ -33,7 +33,7 @@ func TestLoadMissingAndPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s.Theme != ThemeDark || s.FollowCd || s.TerminalFontSize != 12 ||
-		s.Window.Width != 1000 || s.Window.X != 10 || !s.Window.HasPos || s.Window.LeftW != 280 {
+		s.Window.Width != 1000 || s.Window.X != 10 || !s.Window.HasPos || s.Window.LeftW != 210 {
 		t.Errorf("partial = %+v", s)
 	}
 }
@@ -63,7 +63,7 @@ func TestSanitize(t *testing.T) {
 	if s.Theme != ThemeSystem || s.TerminalFontSize != 24 || s.MonitorIntervalSec != 3 {
 		t.Errorf("sanitize = %+v", s)
 	}
-	if s.Window.Width != 900 || s.Window.Height != 10000 || s.Window.LeftW != 200 ||
+	if s.Window.Width != 900 || s.Window.Height != 10000 || s.Window.LeftW != 170 ||
 		s.Window.BottomH != 900 || s.Window.TreeW != 110 {
 		t.Errorf("window sanitize = %+v", s.Window)
 	}

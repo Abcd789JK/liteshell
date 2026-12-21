@@ -23,8 +23,9 @@ const (
 	bottomCommands
 )
 
-// bottomBarH 底栏收起后只剩页签条的高度。
-const bottomBarH = 37
+// bottomBarH 底栏收起后只剩页签条的高度：上下边距 2 + 轨道内距 2
+// + 页签 23 + 底边框 1。
+const bottomBarH = 32
 
 // toggleBottom 收起/展开底部面板：收起只留页签条，终端吃满；
 // 状态存 settings，重启保持。传输在后台队列里跑，隐藏不中断。
@@ -46,10 +47,10 @@ func (a *app) toggleBottom() {
 }
 
 // bottomPane 页签条在上、内容区在下。命令框在终端列底部。
-// 收起时只剩页签条 37，终端吃满、无空白带。
+// 收起时只剩页签条 32，终端吃满、无空白带。
 func (a *app) bottomPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(cPanel)).Children(func() {
-		ui.Row().Style(s.Padding(4, 10), s.Align(s.Center), s.NoShrink(true),
+		ui.Row().Style(s.Padding(2, 10), s.Align(s.Center), s.NoShrink(true),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder)).Children(func() {
 			ui.Row().Style(bottomTabTrack).Children(func() {
 				a.bottomTabBtn(bottomFiles, iconFolder, "文件", true)
@@ -394,16 +395,16 @@ func transferHead(cols transferCols) {
 		if w > 0 {
 			st = s.Of(st, s.Width(w))
 		} else if label == "文件名" {
-			st = s.Of(st, s.Grow(1), s.MinWidth(140))
+			st = s.Of(st, s.Grow(1), s.Basis(0), s.MinWidth(140))
 		} else {
-			st = s.Of(st, s.Grow(1), s.MinWidth(0))
+			st = s.Of(st, s.Grow(1), s.Basis(0), s.MinWidth(0))
 		}
 		if end {
 			st = s.Of(st, s.TextAlign(s.End))
 		}
 		ui.Text(label).Style(st)
 	}
-	ui.Row().Style(s.Height(28), s.Padding(0, space4), s.Gap(space4), s.Align(s.Center),
+	ui.Row().Style(s.Height(22), s.Padding(0, space4), s.Gap(space4), s.Align(s.Center),
 		s.Background(cTableHead), s.Radius(radiusSmall)).Children(func() {
 		head("文件名", 0, false)
 		head("方向", transferDirW, false)
@@ -476,8 +477,8 @@ func (a *app) transferRows(paneEl ui.Element) {
 		} else if rec.Percent() < 0 {
 			frac = -1 // 总量未知，活动条
 		}
-		ui.Row().Style(fileRow, s.Height(32)).Children(func() {
-			ui.Text(rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(140), s.MaxLines(1), s.Ellipsis("…")).
+		ui.Row().Style(fileRow, s.Height(26)).Children(func() {
+			ui.Text(rec.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.Basis(0), s.MinWidth(140), s.MaxLines(1), s.Ellipsis("…")).
 				TooltipTruncated().Description(rec.Name)
 			ui.Row().Style(s.Width(transferDirW), s.NoShrink(true), s.Gap(space2), s.Align(s.Center)).Children(func() {
 				ui.Icon(iconSized(dirIcon, 14)).Style(s.FontSize(textEmphasis), s.TextColor(dirColor), s.NoShrink(true))
@@ -485,7 +486,7 @@ func (a *app) transferRows(paneEl ui.Element) {
 			})
 			if cols.remote {
 				// 远程路径悬停看本地路径，本地信息不丢。
-				ui.Text(rec.Remote).Style(muted, mono, s.FontSize(textCaption), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).
+				ui.Text(rec.Remote).Style(muted, mono, s.FontSize(textCaption), s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).
 					Tooltip("本地路径：" + rec.Local).Description(rec.Remote)
 			}
 			ui.Row().Style(s.Width(transferProgressW), s.NoShrink(true)).Children(func() {
@@ -530,14 +531,14 @@ func (a *app) transferRows(paneEl ui.Element) {
 func (a *app) commandsPane() {
 	ui.Row().Style(fill).Children(func() {
 		// 左侧分类
-		ui.Column().Style(s.Width(168), s.Height(s.Fill), s.Padding(space4, space3), s.Gap(space1),
+		ui.Column().Style(s.Width(156), s.Height(s.Fill), s.Padding(space4, space3), s.Gap(space1),
 			s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.cmdCatScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 				ui.Column().Style(s.Gap(space1), gutterRight(a.cmdCatScroll, 0)).Children(func() {
 					ui.Dynamic(a.cmdGroupList)
 				})
 			})
-			ui.Row().Style(s.Padding(space3, space4), s.Cursor(s.CursorPointer), s.Radius(radiusControl),
+			ui.Row().Style(s.Padding(space3, space4, space3, 14), s.Cursor(s.CursorPointer), s.Radius(radiusControl),
 				s.BorderWidth(1), s.BorderColor(s.Transparent),
 				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).
 				Focusable().Role(ui.RoleButton).Label("新建分类").
@@ -587,7 +588,7 @@ func (a *app) cmdGroupList() {
 }
 
 func (a *app) cmdGroupRow(name string, count int, on bool, onClick func(), menu func(*ui.Menu)) {
-	style := s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, 10, 0, 6), s.Gap(space3),
+	style := s.Of(s.Direction(s.Horizontal), s.Height(22), s.Padding(0, 10, 0, 6), s.Gap(space3),
 		s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 		s.BorderWidth(1), s.BorderColor(s.Transparent),
 		s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))

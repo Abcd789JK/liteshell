@@ -282,7 +282,7 @@ func Default() Settings {
 		ShowHiddenFiles:     true,
 		TransferConcurrency: 3,
 		Window: WindowState{
-			Width: 1680, Height: 1020, LeftW: 280, BottomH: 316, TreeW: 238,
+			Width: 1680, Height: 1020, LeftW: 210, BottomH: 250, TreeW: 180,
 		},
 	}
 }
@@ -388,8 +388,8 @@ func (s *Settings) Sanitize() {
 	w := &s.Window
 	w.Width = int(clamp(float64(w.Width), 900, 10000))
 	w.Height = int(clamp(float64(w.Height), 560, 10000))
-	w.LeftW = float32(clamp(float64(w.LeftW), 200, 600))
-	w.BottomH = float32(clamp(float64(w.BottomH), 120, 900))
+	w.LeftW = float32(clamp(float64(w.LeftW), 170, 600))
+	w.BottomH = float32(clamp(float64(w.BottomH), 100, 900))
 	w.TreeW = float32(clamp(float64(w.TreeW), 110, 420))
 }
 
@@ -413,14 +413,14 @@ func clamp(v, lo, hi float64) float64 {
 	return v
 }
 
-// DefaultLayout 按窗口大小算三栏默认尺寸：监控列占宽 17%（限 200–280），
-// 底部面板占高 31%（限 200–360），目录树占右侧宽 17%（限 170–240）。
-// 窗口再大三栏也不跟着涨，多出来的全给终端和文件名列；
-// 窗口缩小三栏先降到下限，终端最后让步。
+// DefaultLayout 三栏默认尺寸照 FinalShell 固定像素：监控列 210、
+// 底部面板 250、目录树 180，不随窗口比例涨，多出来的全给终端。
+// 小窗口按比例钳小保终端区：左列不超窗宽 28%、底部不超窗高 40%、
+// 目录树不超右侧宽 30%，且各有下限。
 func DefaultLayout(winW, winH int) (leftW, bottomH, treeW float32) {
-	leftW = float32(math.Round(clamp(float64(winW)*0.17, 200, 280)))
-	bottomH = float32(math.Round(clamp(float64(winH)*0.31, 200, 360)))
-	treeW = float32(math.Round(clamp((float64(winW)-float64(leftW))*0.17, 170, 240)))
+	leftW = float32(math.Round(min(210, clamp(float64(winW)*0.28, 180, 210))))
+	bottomH = float32(math.Round(min(250, clamp(float64(winH)*0.40, 180, 250))))
+	treeW = float32(math.Round(min(180, clamp((float64(winW)-float64(leftW))*0.30, 140, 180))))
 	return leftW, bottomH, treeW
 }
 

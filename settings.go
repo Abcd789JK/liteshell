@@ -129,7 +129,7 @@ func (a *app) termOptions() terminal.Options {
 }
 
 // rowH 表格行高固定标准档 28，不做密度选项。
-func (a *app) rowH() float32 { return 28 }
+func (a *app) rowH() float32 { return 22 }
 
 var setPages = []string{"外观", "终端", "连接", "监控", "文件", "命令", "关于"}
 
@@ -330,7 +330,7 @@ func (a *app) settingsWindowView() {
 			for i, name := range setPages {
 				i, name := i, name
 				ui.Row().Style(s.Dynamic(func() s.Attr {
-					base := s.Of(s.Direction(s.Horizontal), s.Height(28), s.Padding(0, 12, 0, 10), s.Gap(space4),
+					base := s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, 12, 0, 10), s.Gap(space4),
 						s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 						s.FontSize(textBody), s.TextColor(cText), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
 						s.BorderWidth(1), s.BorderColor(s.Transparent))
