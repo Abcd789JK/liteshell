@@ -27,6 +27,9 @@ func TestBottomVisibleWithTab(t *testing.T) {
 	}
 	a.connecting.Set([]string{"server-1"})
 	tt.Frame()
+	if has("文件") || has("传输") || has("命令") {
+		t.Fatal("拨号中底栏应等标签建好一起出现，不先展开")
+	}
 	term, err := terminal.New(a.termOptions())
 	if err != nil {
 		t.Fatal(err)

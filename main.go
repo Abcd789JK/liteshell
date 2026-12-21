@@ -875,12 +875,9 @@ func (a *app) selectedConn() *store.Connection {
 	return nil
 }
 
-// bottomVisible 有页签（连接中/已连接/断开/重连中）就显示整个底栏；
-// 无页签的快速连接态整藏，快速连接占满。拨号中页签还没建也先显示，免布局跳。
+// bottomVisible 有页签才显示整个底栏；拨号中页签还没建就不显示，
+// 免得底栏先展开、终端后到，两段跳。成功建标签那一帧一起出现。
 func (a *app) bottomVisible() bool {
-	if len(a.connecting.Get()) > 0 {
-		return true
-	}
 	return len(a.tabs.Get()) > 0
 }
 

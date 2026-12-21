@@ -218,8 +218,9 @@ var (
 		s.Focused(s.Opacity(1)))
 
 	// 顶部工具栏：整行实色材质底 + 底部分隔线，按钮标签都在这一条里。
-	// 整条高 35（按钮 26 + 上下内边距 4 + 分隔线 1）。
-	bar = s.Of(s.Padding(4, 10), s.Gap(space3), s.Align(s.Center), s.Background(cToolbar),
+	// 整条定高 35（按钮 26 + 上下内边距 4 + 分隔线 1）：未连接时子元素
+	// 全藏也留够连接后的高度，连接时下面内容不跳。
+	bar = s.Of(s.Height(35), s.Padding(4, 10), s.Gap(space3), s.Align(s.Center), s.Background(cToolbar),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder))
 
 	// 底部页签：无外层胶囊，选中灰片、其余无底。页签高 27，

@@ -250,9 +250,9 @@ func TestUIShots(t *testing.T) {
 	a.leftW.Set(244)
 	a.treeW.Set(200)
 	a.clampLayoutFor(900)
-	a.connecting.Set([]string{"server-1"}) // 连接中底栏显示，免布局跳两次
+	a.tabs.Set([]*tab{{id: "tn", title: "server-1", host: "192.0.2.10", exited: ui.NewSignal(false)}})
 	shot(t, "main-narrow", a.view, 900, 600, "系统信息", "文件名", "大小", "类型", "修改时间", "权限", "用户组", "config.yaml")
-	a.connecting.Set(nil)
+	a.tabs.Set(nil)
 	if a.leftW.Peek()+a.treeW.Peek() > 900-504 {
 		t.Errorf("900 窗口监控+目录树应钳到 %v 内，实测 %v+%v", 900-504, a.leftW.Peek(), a.treeW.Peek())
 	}
@@ -415,8 +415,8 @@ func TestUIShots(t *testing.T) {
 	a.tabs.Set(nil)
 	a.activeTab.Set("")
 	a.treeSel = ""
-	// 底栏收起/展开两态：收起只留页签条，展开恢复高度。
-	a.connecting.Set([]string{"server-1"})
+	// 底栏收起/展开两态：收起只留页签条，展开恢复高度。挂假标签让底栏出。
+	a.tabs.Set([]*tab{{id: "tb", title: "server-1", host: "192.0.2.10", exited: ui.NewSignal(false)}})
 	a.bottomHidden.Set(true)
 	a.sftpH.Set(bottomBarH)
 	shot(t, "main-bottom-hidden", a.view, 1440, 900, "文件", "传输", "命令", "展开底栏")
@@ -424,7 +424,7 @@ func TestUIShots(t *testing.T) {
 	_, bottomH, _ := a.defaultLayout()
 	a.sftpH.Set(bottomH)
 	shot(t, "main-bottom-shown", a.view, 1440, 900, "文件", "传输", "命令", "收起底栏")
-	a.connecting.Set(nil)
+	a.tabs.Set(nil)
 	// 监控数据过期标注：保留上次数据 + 圆角提示条，不闪断开态。
 	stale := *a.monData.Peek()
 	stale.status, stale.stale = "数据更新失败，显示上次数据", true
@@ -669,9 +669,9 @@ func TestUIShots(t *testing.T) {
 	a.upd.open.Set(false)
 	a.upd.status.Set("idle")
 	a.setPage.Set(0)
-	// 连接中：工具栏转圈 + 名字，拨号期间不像没反应。
+	// 连接中：工具栏转圈 + 名字，拨号期间不像没反应；底栏等标签建好一起出现。
 	a.connecting.Set([]string{"hk"})
-	shot(t, "main-connecting", a.view, 1280, 820, "正在连接 hk…", "快速连接", "文件", "传输", "命令")
+	shot(t, "main-connecting", a.view, 1280, 820, "正在连接 hk…", "快速连接")
 	a.connecting.Set(nil)
 	// 清空最近连接：直接清、无撤销，原地空状态且保持空。
 	a.recent.Set(nil)
@@ -991,7 +991,7 @@ func TestFileTableCompact(t *testing.T) {
 // TestBottomTabBarAboveContent 页签条在内容区上方；收起只剩页签条贴底无空白。
 func TestBottomTabBarAboveContent(t *testing.T) {
 	a := fakeApp(t)
-	a.connecting.Set([]string{"server-1"}) // 连接中底栏显示
+	a.tabs.Set([]*tab{{id: "t1", title: "server-1", host: "192.0.2.10", exited: ui.NewSignal(false)}})
 	a.bottomHidden.Set(false)
 	_, h, _ := a.defaultLayout()
 	a.sftpH.Set(h)
@@ -1136,7 +1136,7 @@ func TestFileTableFillsHeight(t *testing.T) {
 	ft.tree.SetChildren("/", dirs)
 	ft.tree.EnsureAncestors("/dir-1")
 
-	a.connecting.Set([]string{"server-1"}) // 连接中底栏显示，整窗量文件行填满
+	a.tabs.Set([]*tab{ft}) // 挂标签让底栏显示，整窗量文件行填满
 	check := func(tt *ui.Tester, label string, winH float32, withTree bool) {
 		t.Helper()
 		head, ok := tt.Find("文件名")
