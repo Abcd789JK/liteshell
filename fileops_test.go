@@ -3,11 +3,9 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 // makeArchive 按条目造 tar.gz，返回路径。
@@ -73,30 +71,5 @@ func TestCheckArchiveEntries(t *testing.T) {
 		if err := checkArchiveEntries(makeArchive(t, entries)); err == nil {
 			t.Errorf("%s 应被拒绝", name)
 		}
-	}
-}
-
-func TestRunWithCtxCancel(t *testing.T) {
-	release := make(chan struct{})
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
-	_, err, done := runWithCtx(ctx, func() (string, error) {
-		<-release
-		return "ok", nil
-	})
-	if err != context.Canceled {
-		t.Fatalf("取消应返回 context.Canceled，得到 %v", err)
-	}
-	close(release)
-	if r := <-done; r.out != "ok" || r.err != nil {
-		t.Errorf("后台结果 = %+v", r)
-	}
-	// 不取消时正常返回。
-	out, err, _ := runWithCtx(context.Background(), func() (string, error) { return "done", nil })
-	if out != "done" || err != nil {
-		t.Errorf("正常完成 = %q, %v", out, err)
 	}
 }

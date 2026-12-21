@@ -307,27 +307,6 @@ func packError(verb, out string, err error) error {
 	return fmt.Errorf("%s", msg)
 }
 
-type runResult struct {
-	out string
-	err error
-}
-
-// runWithCtx 跑远程命令，ctx 取消即返回取消错误（不等命令跑完）；
-// 返回的 channel 在命令真正结束时收到结果，供后台清理临时文件。
-func runWithCtx(ctx context.Context, run func() (string, error)) (string, error, <-chan runResult) {
-	done := make(chan runResult, 1)
-	go func() {
-		out, err := run()
-		done <- runResult{out, err}
-	}()
-	select {
-	case r := <-done:
-		return r.out, r.err, done
-	case <-ctx.Done():
-		return "", ctx.Err(), done
-	}
-}
-
 // packDownload 服务器打包成 tar.gz 后下载，传完清理临时包。
 func (a *app) packDownload(t *tab, ft fileTarget) {
 	if t.files == nil || t.sess == nil {
@@ -356,13 +335,10 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 		tmp := remoteTmp()
 		a.queueTransfer(transfers.Download, name, local, ft.path(), 0,
 			func(ctx context.Context, id int64) error {
-				out, err, done := runWithCtx(ctx, func() (string, error) {
-					return t.sess.RunTimeout(
-						files.TarPackCmd(ft.dir, ft.e.Name, tmp), 30*time.Minute)
-				})
+				out, err := t.sess.RunCtx(ctx, files.TarPackCmd(ft.dir, ft.e.Name, tmp))
 				if err != nil {
 					if ctx.Err() != nil {
-						go func() { <-done; _ = t.files.RemoveAll(tmp) }()
+						_ = t.files.RemoveAll(tmp)
 						return ctx.Err()
 					}
 					_ = t.files.RemoveAll(tmp)
@@ -470,15 +446,10 @@ func (a *app) uploadAndExtract(ctx context.Context, t *tab, archive, dir string,
 		_ = t.files.RemoveAll(tmp)
 		return err
 	}
-	out, err, done := runWithCtx(ctx, func() (string, error) {
-		return t.sess.RunTimeout(files.TarExtractCmd(dir, tmp), 30*time.Minute)
-	})
+	out, err := t.sess.RunCtx(ctx, files.TarExtractCmd(dir, tmp))
 	if ctx.Err() != nil {
-		go func() {
-			<-done
-			_ = t.files.RemoveAll(tmp)
-			t.files.Invalidate(dir)
-		}()
+		_ = t.files.RemoveAll(tmp)
+		t.files.Invalidate(dir)
 		return ctx.Err()
 	}
 	defer t.files.RemoveAll(tmp)

@@ -100,3 +100,13 @@ func TestPasteName(t *testing.T) {
 		t.Errorf("目录 = %s", got)
 	}
 }
+
+// 解压先 staging 再合并，失败不留半解压（审核 17）。
+func TestTarExtractCmdStaging(t *testing.T) {
+	cmd := TarExtractCmd("/srv/app", "/tmp/a.tar.gz")
+	for _, want := range []string{".liteshell-staging", "cp -a", "rm -rf", "exit $rc"} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("TarExtractCmd 缺 %q: %s", want, cmd)
+		}
+	}
+}

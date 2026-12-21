@@ -2,6 +2,7 @@
 package sshconn
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -191,6 +192,32 @@ func (s *Session) RunTimeout(cmd string, timeout time.Duration) (string, error) 
 	case <-time.After(timeout):
 		sess.Close()
 		return "", fmt.Errorf("命令超时")
+	}
+}
+
+// RunCtx 跑远程命令，ctx 取消时关 SSH 会话通道，服务器随之终止命令
+// （打包/解压取消不再让远程 tar 继续跑，审核 8）。
+func (s *Session) RunCtx(ctx context.Context, cmd string) (string, error) {
+	sess, err := s.client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer sess.Close()
+	type result struct {
+		out []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		out, err := sess.CombinedOutput(cmd)
+		ch <- result{out, err}
+	}()
+	select {
+	case r := <-ch:
+		return string(r.out), r.err
+	case <-ctx.Done():
+		sess.Close()
+		return "", ctx.Err()
 	}
 }
 
