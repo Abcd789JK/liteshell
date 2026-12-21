@@ -912,6 +912,8 @@ jobs:
       - name: 创建或补齐 Release 并发布
         env:
           GH_TOKEN: ${{ github.token }}
+          # publish job 不检出代码，gh 靠 GH_REPO 认仓库，不然报 not a git repository
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           STATE: ${{ needs.prepare.outputs.state }}
