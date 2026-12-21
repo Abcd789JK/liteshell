@@ -744,6 +744,18 @@ func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string,
 	a.refreshTransfers()
 	go func() {
 		defer recoverPanic("传输")
+		// panic 也要收尾记录，否则永久「进行中」（审核 20）。
+		// 注册顺序在 recoverPanic 之后，panic 时先收尾再抛给它记日志。
+		defer func() {
+			if r := recover(); r != nil {
+				err := fmt.Errorf("传输内部错误：%v", r)
+				a.finishTransfer(id, err)
+				if done != nil {
+					done(err)
+				}
+				panic(r)
+			}
+		}()
 		// 同一本地目标的下载在队列层先串行：第二个保持排队状态等
 		// 第一个完成，不占并行槽、不共写同一 .part。
 		if dir == transfers.Download && local != "" {

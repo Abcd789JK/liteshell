@@ -40,14 +40,14 @@ func TestPickAssets(t *testing.T) {
 		{Name: "liteshell-0.3.0-macos-universal.dmg"},
 		{Name: "liteshell-0.3.0-linux-amd64.tar.gz"},
 	}
-	win := PickAssets("windows", assets)
+	win := PickAssets("windows", "v0.3.0", assets)
 	if len(win) != 2 || win[0].Name != "liteshell-0.3.0-windows-amd64.zip" {
 		t.Fatalf("windows pick = %+v", win)
 	}
-	if got := PickAssets("darwin", assets); len(got) != 1 {
+	if got := PickAssets("darwin", "v0.3.0", assets); len(got) != 1 {
 		t.Fatalf("darwin pick = %+v", got)
 	}
-	if got := PickAssets("linux", assets); len(got) != 1 {
+	if got := PickAssets("linux", "v0.3.0", assets); len(got) != 1 {
 		t.Fatalf("linux pick = %+v", got)
 	}
 	if _, ok := SHAAsset(assets, "liteshell-0.3.0-windows-amd64.zip"); !ok {
@@ -100,7 +100,7 @@ func TestFetchLatestFallbackOnRateLimit(t *testing.T) {
 		if apiAccept != "application/vnd.github+json" {
 			t.Fatalf("Accept=%q", apiAccept)
 		}
-		win := PickAssets("windows", rel.Assets)
+		win := PickAssets("windows", rel.Tag, rel.Assets)
 		if len(win) != 2 || win[0].Name != "liteshell-0.4.0-windows-amd64.zip" {
 			t.Fatalf("fallback assets=%+v", rel.Assets)
 		}
@@ -190,5 +190,21 @@ func TestDownloadSizeLimit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "pkg.zip.part")); !os.IsNotExist(err) {
 		t.Fatalf("oversized .part left behind: %v", err)
+	}
+}
+
+// 混入旧版本同后缀包时只挑目标版本；穿越名拒绝下载（审核 11）。
+func TestPickAssetsBindsVersion(t *testing.T) {
+	assets := []Asset{
+		{Name: "liteshell-0.3.3-windows-amd64.zip"},
+		{Name: "liteshell-0.3.4-windows-amd64.zip"},
+		{Name: "evil-windows-amd64.zip"},
+	}
+	got := PickAssets("windows", "v0.3.4", assets)
+	if len(got) != 1 || got[0].Name != "liteshell-0.3.4-windows-amd64.zip" {
+		t.Fatalf("pick = %+v", got)
+	}
+	if _, err := Download(context.Background(), "http://127.0.0.1:1/x", t.TempDir(), "../x.zip", nil); err == nil {
+		t.Error("穿越名应拒绝")
 	}
 }

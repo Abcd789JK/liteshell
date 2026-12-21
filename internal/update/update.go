@@ -79,8 +79,11 @@ func Newer(current, latest string) bool {
 	return false
 }
 
-// PickAssets 按平台挑可下载包（不含 .sha256），Windows 给便携+安装包两个。
-func PickAssets(goos string, assets []Asset) []Asset {
+// PickAssets 按平台与目标版本精确挑包：名字必须是
+// liteshell-<版本>-<平台后缀>，同 Release 混入旧包/同后缀杂文件不挑，
+// 每种包只出一个（审核 11）。
+func PickAssets(goos, tag string, assets []Asset) []Asset {
+	ver := strings.TrimPrefix(tag, "v")
 	var suffixes []string
 	switch goos {
 	case "windows":
@@ -94,9 +97,11 @@ func PickAssets(goos string, assets []Asset) []Asset {
 	}
 	var out []Asset
 	for _, suf := range suffixes {
+		want := "liteshell-" + ver + suf
 		for _, a := range assets {
-			if strings.HasSuffix(a.Name, suf) {
+			if a.Name == want {
 				out = append(out, a)
+				break
 			}
 		}
 	}
@@ -261,6 +266,9 @@ var maxDownloadBytes int64 = 512 << 20
 
 // Download 下载到 dir/name，先写 .part，成功改名；progress 回调已下/总字节。
 func Download(ctx context.Context, url, dir, name string, progress func(done, total int64)) (string, error) {
+	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("下载文件名不合法：%s", name)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

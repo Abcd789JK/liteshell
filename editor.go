@@ -144,6 +144,7 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 	})
 	// 标题带未保存标记，定时核对 Modified 变化。
 	go func() {
+		defer recoverPanic("编辑")
 		was := false
 		for range time.Tick(400 * time.Millisecond) {
 			if closed.Load() {

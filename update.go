@@ -170,7 +170,7 @@ func (a *app) updateDialog() {
 					if d := u.detail.Get(); d != "" {
 						ui.Text(d).Style(s.FontSize(textCaption), s.TextColor(cMuted))
 					}
-					assets := update.PickAssets(runtime.GOOS, rel.Assets)
+					assets := update.PickAssets(runtime.GOOS, rel.Tag, rel.Assets)
 					if len(assets) == 0 {
 						ui.Text("这个版本没有当前平台的包。").
 							Style(s.FontSize(textBody), s.TextColor(cText))

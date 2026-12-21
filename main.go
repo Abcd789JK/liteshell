@@ -1473,10 +1473,14 @@ func connectError(err error, detail string) (string, string) {
 }
 
 // recoverPanic 兜住后台 goroutine 的 panic，写日志并弹窗，不静默闪退。
+func recoverPanicValue(where string, r any) {
+	log.Printf("%s panic: %v\n%s", where, r, debug.Stack())
+	errorDialogRaw(where+"出错", "详情在配置目录的 crash.log 里。", fmt.Sprint(r))
+}
+
 func recoverPanic(where string) {
 	if r := recover(); r != nil {
-		log.Printf("%s panic: %v\n%s", where, r, debug.Stack())
-		errorDialogRaw(where+"出错", "详情在配置目录的 crash.log 里。", fmt.Sprint(r))
+		recoverPanicValue(where, r)
 	}
 }
 

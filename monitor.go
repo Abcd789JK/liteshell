@@ -921,6 +921,13 @@ func (st *monState) failView(host string) *monView {
 // monitorLoop 按设置间隔采当前标签的监控，并查终端 shell 的当前目录跟随 SFTP。
 // 界面更新一律回主线程；延迟用监控 exec 的往返耗时。
 func (a *app) monitorLoop() {
+	// 常驻循环 panic 不拖垮应用：记日志后重启循环（审核 20）。
+	defer func() {
+		if r := recover(); r != nil {
+			recoverPanicValue("监控", r)
+			go a.monitorLoop()
+		}
+	}()
 	states := map[string]*monState{}
 	show := func(t *tab, v *monView) {
 		mygo.RunOnMain(func() {
