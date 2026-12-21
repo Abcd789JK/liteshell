@@ -599,7 +599,7 @@ func (a *app) setPageAbout() {
 		ui.Text("LiteShell "+mygo.App.Version()).
 			Style(s.FontSize(textBody), s.TextColor(cText))
 	})
-	setRow("在线升级", "查 GitHub 最新版，下载校验后手动替换，不自动重启。", func() {
+	setRow("在线升级", "检查有没有新版，下载校验后手动替换，不自动重启。", func() {
 		ui.Button("检查更新").Style(btn).OnClick(a.checkUpdate)
 	})
 	setRow("配置目录", filepath.Dir(a.settingsPath), func() {

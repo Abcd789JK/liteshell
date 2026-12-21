@@ -22,7 +22,7 @@ const LatestURL = "https://api.github.com/repos/Abcd789JK/liteshell/releases/lat
 const LatestWebURL = "https://github.com/Abcd789JK/liteshell/releases/latest"
 
 // ErrRateLimited GitHub API 未认证限额（403/429），与网络不通区分。
-var ErrRateLimited = errors.New("GitHub 接口限额")
+var ErrRateLimited = errors.New("接口限额")
 
 var userAgent = "LiteShell"
 
@@ -192,10 +192,10 @@ func fetchLatestAPI(ctx context.Context, url string) (*Release, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
-		return nil, fmt.Errorf("%w（GitHub 返回 %s）", ErrRateLimited, resp.Status)
+		return nil, fmt.Errorf("%w（服务器返回 %s）", ErrRateLimited, resp.Status)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub 返回 %s", resp.Status)
+		return nil, fmt.Errorf("服务器返回 %s", resp.Status)
 	}
 	var rel Release
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
@@ -231,7 +231,7 @@ func fetchLatestWeb(ctx context.Context, webURL string) (*Release, error) {
 		"liteshell-" + ver + "-macos-universal.dmg",
 		"liteshell-" + ver + "-linux-amd64.tar.gz",
 	}
-	rel := &Release{Tag: tag, Name: tag, Body: "更新说明见 GitHub Release 页面。"}
+	rel := &Release{Tag: tag, Name: tag, Body: ""}
 	for _, name := range names {
 		dl := base + "/releases/download/" + tag + "/" + name
 		rel.Assets = append(rel.Assets,
@@ -338,7 +338,7 @@ func FetchText(ctx context.Context, url string) (string, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitHub 返回 %s", resp.Status)
+		return "", fmt.Errorf("服务器返回 %s", resp.Status)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	return string(b), err

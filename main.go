@@ -1878,8 +1878,9 @@ func (a *app) formDialog() {
 				})
 				section("跳板机", func() {
 					// 跳板机占左半列，与代理类型同宽同左缘，右半留空。
+					// 节标题已是「跳板机」，下拉不再带同名小标签。
 					pair(func() {
-						fieldCol("跳板机", s.Grow(1), func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 							a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
 								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 						})

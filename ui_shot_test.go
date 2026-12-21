@@ -654,8 +654,10 @@ func TestUIShots(t *testing.T) {
 		{Name: "liteshell-0.3.0-windows-amd64.zip"}, {Name: "liteshell-0.3.0-windows-amd64-setup.exe"},
 		{Name: "liteshell-0.3.0-macos-universal.dmg"}, {Name: "liteshell-0.3.0-linux-amd64.tar.gz"},
 	}}
-	a.upd.status.Set("available")
+	a.upd.status.Set("checking")
 	a.upd.open.Set(true)
+	shot(t, "update-checking", a.settingsWindowView, 760, 760, "检查更新", "正在检查更新…")
+	a.upd.status.Set("available")
 	shot(t, "update-available", a.settingsWindowView, 760, 760, "发现新版 v0.3.0", "示例更新说明")
 	a.upd.status.Set("downloading")
 	a.upd.detail.Set("liteshell-0.3.0-windows-amd64.zip")

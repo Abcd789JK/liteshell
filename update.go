@@ -51,7 +51,7 @@ func (a *app) checkUpdate() {
 		if err != nil {
 			u.status.Set("error")
 			if errors.Is(err, update.ErrRateLimited) {
-				u.detail.Set("检查失败，GitHub 接口限额，稍后再试。\n" + err.Error())
+				u.detail.Set("检查失败，请求太频繁，稍后再试。\n" + err.Error())
 			} else {
 				u.detail.Set("检查失败，网络可能不通，稍后再试。\n" + err.Error())
 			}
@@ -130,8 +130,8 @@ func (a *app) updateDialog() {
 				case "checking":
 					ui.Text("检查更新").Style(dlgTitle)
 					ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
-						spinner("正在检查")
-						ui.Text("正在问 GitHub 有没有新版…").Style(s.FontSize(textBody), s.TextColor(cText))
+						spinner("正在检查更新")
+						ui.Text("正在检查更新…").Style(s.FontSize(textBody), s.TextColor(cText))
 					})
 				case "latest":
 					ui.Text("已是最新版").Style(dlgTitle)
@@ -155,7 +155,7 @@ func (a *app) updateDialog() {
 					}
 					assets := update.PickAssets(runtime.GOOS, rel.Assets)
 					if len(assets) == 0 {
-						ui.Text("这个版本没有当前平台的包，去 GitHub 发布页看看。").
+						ui.Text("这个版本没有当前平台的包。").
 							Style(s.FontSize(textBody), s.TextColor(cText))
 					}
 					for _, asset := range assets {
