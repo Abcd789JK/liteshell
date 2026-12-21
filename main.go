@@ -1695,7 +1695,8 @@ func formGroupLabel(v string) string {
 // formKeyLabel 表单密钥下拉的显示名。
 func (a *app) formKeyLabel(v string) string {
 	if v == "" {
-		return "手动填路径"
+		// 下拉只有 74 宽，长了截断；下面有路径行，「手动」够认。
+		return "手动"
 	}
 	if e := a.cfg.FindKey(v); e != nil {
 		return e.Name
