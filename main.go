@@ -2169,7 +2169,8 @@ func (a *app) fwdEditDialog() {
 				a.fwdEditEls["类型"] = ui.SelectNamed(a.eFwdType, fwdTypeOptions, fwdTypeLabel).
 					Label("转发类型").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 			})
-			ui.Box().Style(s.Grow(1), s.MinWidth(0))
+			// 占位与端口列同宽 180，类型下拉右边缘和监听地址对齐。
+			ui.Box().Style(s.Width(180), s.NoShrink(true))
 		})
 		pair(func() {
 			fieldCol("监听地址", s.Grow(1), func() {
