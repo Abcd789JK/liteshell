@@ -7,26 +7,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
-func TestBreadcrumbSegs(t *testing.T) {
-	cases := map[string][]string{
-		"/etc/app/config.yaml": {"/", "etc", "app", "config.yaml"},
-		"/config.yaml":         {"/", "config.yaml"},
-		"relative.txt":         {"relative.txt"},
-		"":                     {""},
-	}
-	for in, want := range cases {
-		got := breadcrumbSegs(in)
-		if len(got) != len(want) {
-			t.Fatalf("%q: got %v want %v", in, got, want)
-		}
-		for i := range want {
-			if got[i] != want[i] {
-				t.Fatalf("%q: got %v want %v", in, got, want)
-			}
-		}
-	}
-}
-
 func TestLanguageLabel(t *testing.T) {
 	if got := languageLabel(nil, "x.unknownext"); got != "纯文本" {
 		t.Fatalf("nil lang: %q", got)

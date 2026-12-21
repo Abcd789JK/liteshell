@@ -1,4 +1,4 @@
-// 远程文件编辑器：独立窗口，VS Code 样式（标签条/面包屑/状态栏），保存写回远程。
+// 远程文件编辑器：独立窗口，VS Code 样式（标签条/状态栏），保存写回远程。
 // 大文件和二进制不打开；换行风格保留原样，保存失败不丢内容。
 package main
 
@@ -260,7 +260,7 @@ func languageFor(name string) *editor.Language {
 	return nil
 }
 
-// view 编辑器窗口：圆角卡片（标签条+面包屑+编辑区）+ 材质灰状态栏。
+// view 编辑器窗口：圆角卡片（标签条+编辑区）+ 材质灰状态栏。
 func (ed *editorWin) view() {
 	ui.Column().Style(fill, s.Background(cWindow)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4, space4, space2)).Children(func() {
@@ -268,7 +268,6 @@ func (ed *editorWin) view() {
 				s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
 				s.Shadow(s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(15, 23, 42, 0.06)})).Children(func() {
 				ed.tabBar()
-				ed.breadcrumb()
 				editor.View(ed.st).Style(s.Grow(1), s.Width(s.Fill)).Focus()
 			})
 		})
@@ -303,37 +302,6 @@ func (ed *editorWin) tabBar() {
 		ui.Spacer()
 		ui.PrimaryButton("保存").Style(btnPrimary, s.Height(28)).OnClick(func() { ed.save(false) })
 	})
-}
-
-// breadcrumb 面包屑：远程路径分段，末段是文件名。
-func (ed *editorWin) breadcrumb() {
-	segs := breadcrumbSegs(ed.remote)
-	ui.Row().Style(s.Height(26), s.Padding(0, space5), s.Gap(space2), s.Align(s.Center),
-		s.Background(cPanel), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
-		for i, seg := range segs {
-			if i > 0 {
-				ui.Icon(iconSized(iconChevR, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.NoShrink(true))
-			}
-			col := cMuted
-			if i == len(segs)-1 {
-				col = cText
-			}
-			ui.Text(seg).Style(s.FontSize(textCaption), s.TextColor(col), s.MaxLines(1),
-				s.NoShrink(i == len(segs)-1))
-		}
-	})
-}
-
-// breadcrumbSegs 把远程路径拆成面包屑段：/etc/app/config.yaml → [/, etc, app, config.yaml]。
-func breadcrumbSegs(remote string) []string {
-	parts := strings.FieldsFunc(remote, func(r rune) bool { return r == '/' })
-	if strings.HasPrefix(remote, "/") {
-		return append([]string{"/"}, parts...)
-	}
-	if len(parts) == 0 {
-		return []string{remote}
-	}
-	return parts
 }
 
 // statusBar 底部状态栏：材质灰底次要灰字，未保存状态字转橙；

@@ -830,7 +830,7 @@ func TestUIShots(t *testing.T) {
 		"dial tcp 192.0.2.10:22: connect: connection refused")
 	a.alertsMain.open.Set(false)
 	a.alertsMain.current = nil
-	// 编辑器 VS Code 样式：标签条/面包屑/状态栏，浅深、未保存、查找三态。
+	// 编辑器 VS Code 样式：标签条/状态栏，浅深、未保存、查找三态。
 	fakeEditor := func(modified, find bool) *editorWin {
 		content := "# 示例配置\nserver:\n  host: 192.0.2.10\n  port: 8443\n  # 注释一行\nlog:\n  level: info\n  file: /var/log/app.log\n"
 		buf := editor.NewBuffer(content)
