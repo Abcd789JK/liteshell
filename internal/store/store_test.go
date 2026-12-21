@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -228,5 +229,37 @@ func TestConfigCloneIsDeep(t *testing.T) {
 	if snap.Connections[0].Name != "HK" || snap.Connections[0].Forwards[0].ListenPort != 8080 ||
 		snap.Groups[0] != "VPS" || snap.Keys[0].Name != "主密钥" || len(snap.Connections) != 1 {
 		t.Fatalf("快照被原配置改动影响: %+v", snap)
+	}
+}
+
+func TestLoadRejectsDuplicateAndColonIDs(t *testing.T) {
+	for _, data := range []string{
+		`{"connections":[{"id":"a"},{"id":"a"}]}`,
+		`{"connections":[{"id":"key:x"}]}`,
+		`{"connections":[{"id":"a"}],"keys":[{"id":"a"}]}`,
+		`{"connections":[{"id":""}]}`,
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(p); err == nil {
+			t.Fatalf("应拒绝: %s", data)
+		}
+	}
+}
+
+func TestForwardRuleUnknownFieldRoundTrip(t *testing.T) {
+	var c Connection
+	data := []byte(`{"id":"a","forwards":[{"type":"local","listenPort":1,"future":true}]}`)
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"future":true`) {
+		t.Fatalf("转发规则未知字段丢失: %s", out)
 	}
 }

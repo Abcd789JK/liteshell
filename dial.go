@@ -156,7 +156,12 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 	}
 	proxyPassword := ""
 	if c.ProxyType != "" && c.ProxyUser != "" {
-		proxyPassword, _ = credstore.GetProxyPassword(c.ID)
+		pw, err := credstore.GetProxyPassword(c.ID)
+		if err != nil && !errors.Is(err, credstore.ErrNotFound) {
+			return sshconn.Config{}, &dialError{title: "读代理密码失败",
+				body: "系统凭据库读不了，去连接表单重填代理密码。", raw: err.Error()}
+		}
+		proxyPassword = pw
 	}
 	return c.DialConfig(password, keyPath, passphrase, proxyPassword)
 }

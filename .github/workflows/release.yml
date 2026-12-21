@@ -829,7 +829,7 @@ jobs:
           # 带进各平台产物（dll 与 exe 同目录、.so 在 tar.gz 里、dylib 在 .app 里）。
           case "$PLATFORM" in
             windows)
-              go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14 build -platform windows/amd64 .
+              go tool mygo build -platform windows/amd64 .
               test -f dist/windows-amd64/LiteShell.exe
               test -f dist/windows-amd64/ghostty-vt.dll
               zip="liteshell-$VERSION-windows-amd64.zip"
@@ -844,14 +844,14 @@ jobs:
               ;;
             linux)
               # linux.formats 为空列表，只出 tar.gz，不出 deb/rpm/PKGBUILD
-              go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14 build -platform linux/amd64 .
+              go tool mygo build -platform linux/amd64 .
               tar="liteshell-$VERSION-linux-amd64.tar.gz"
               test -f "dist/linux-amd64/$tar"
               cp "dist/linux-amd64/$tar" release-assets/
               ;;
             macos)
               # dmg 与 ad hoc 签名需要 macOS，所以这一档跑 macos runner；未公证
-              go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14 build -platform darwin/universal .
+              go tool mygo build -platform darwin/universal .
               dmg="liteshell-$VERSION-macos-universal.dmg"
               src="$(ls dist/darwin-universal/*.dmg)"
               test -n "$src"

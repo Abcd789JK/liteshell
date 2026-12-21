@@ -317,7 +317,10 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 		defer recoverPanic("打包下载")
 		local := ""
 		if dd := a.getSettings().DownloadDir; dd != "" {
-			_ = os.MkdirAll(dd, 0o755)
+			if err := os.MkdirAll(dd, 0o755); err != nil {
+				errorDialogRaw("下载目录建不了", errHuman, err.Error())
+				return
+			}
 			local = filepath.Join(dd, name)
 		} else {
 			var err error

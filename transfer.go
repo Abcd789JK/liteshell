@@ -210,7 +210,10 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 		} else {
 			local := ""
 			if dd := a.getSettings().DownloadDir; dd != "" {
-				_ = os.MkdirAll(dd, 0o755)
+				if err := os.MkdirAll(dd, 0o755); err != nil {
+					errorDialogRaw("下载目录建不了", errHuman, err.Error())
+					return
+				}
 				local = files.LocalJoin(dd, e.Name)
 			} else {
 				var err error

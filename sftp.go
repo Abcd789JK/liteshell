@@ -644,6 +644,8 @@ func (a *app) ensureFiles(t *tab) error {
 	home, err := c.Home()
 	if err != nil {
 		home = "/"
+		t.fileErr = "读不到远程家目录，先打开根目录"
+		t.fileErrDetail = err.Error()
 	}
 	t.files, t.fileHome = c, home
 	if t.fileDir == "" {
@@ -738,10 +740,15 @@ func (a *app) deleteFileDialog() {
 		panel.Style(dlgPanel, s.Width(dlgM))
 		ui.Text(func() string { return "删除 " + a.delTarget.Name + "？" }).Style(dlgTitle)
 		ui.Text(func() string {
-			if a.delTarget.IsDir {
-				return "目录 " + a.delTarget.Name + " 会连同里面所有内容一起删掉，删了找不回来。"
+			dir := a.delDir
+			if t := a.active(); dir == "" && t != nil {
+				dir = t.fileDir
 			}
-			return "文件 " + a.delTarget.Name + " 删了找不回来。"
+			full := files.Join(dir, a.delTarget.Name)
+			if a.delTarget.IsDir {
+				return "目录 " + full + " 会连同里面所有内容一起删掉，删了找不回来。"
+			}
+			return "文件 " + full + " 删了找不回来。"
 		})
 		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.delFileOpen.Set(false) })
@@ -756,6 +763,10 @@ func (a *app) deleteFileDialog() {
 					dir = t.fileDir
 				}
 				removed := files.Join(dir, target.Name)
+				if files.IsProtectedPath(removed) {
+					errorDialog("不能删除", removed+" 是系统关键目录，拒绝删除。")
+					return
+				}
 				go func() {
 					defer recoverPanic("删除")
 					if err := t.files.RemoveAll(removed); err != nil {

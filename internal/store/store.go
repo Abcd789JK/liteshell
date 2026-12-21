@@ -45,6 +45,7 @@ type ForwardRule struct {
 	TargetAddr string `json:"targetAddr,omitempty"` // 动态转发不用
 	TargetPort int    `json:"targetPort,omitempty"`
 	Disabled   bool   `json:"disabled,omitempty"` // 禁用不启动，旧配置无此字段=启用
+	extra      configfile.Extra
 }
 
 // Connection 是一条保存的连接，密码在系统凭据库里按 ID 存。
@@ -89,6 +90,18 @@ type Config struct {
 
 // sensitiveKeys 是未知字段里也不回写的凭据类字段名。
 var sensitiveKeys = []string{"password", "passphrase", "secret", "token", "proxyPassword"}
+
+func (r *ForwardRule) UnmarshalJSON(data []byte) error {
+	type alias ForwardRule
+	extra, err := configfile.Decode(data, (*alias)(r))
+	r.extra = extra.Strip(sensitiveKeys...)
+	return err
+}
+
+func (r ForwardRule) MarshalJSON() ([]byte, error) {
+	type alias ForwardRule
+	return configfile.Encode((*alias)(&r), r.extra)
+}
 
 func (c *Connection) UnmarshalJSON(data []byte) error {
 	type alias Connection
@@ -262,7 +275,37 @@ func Load(path string) (*Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, configfile.WithBrokenBackup(path, data, fmt.Errorf("配置文件坏了: %w", err))
 	}
+	if err := cfg.validateIDs(); err != nil {
+		return nil, configfile.WithBrokenBackup(path, data, err)
+	}
 	return &cfg, nil
+}
+
+// validateIDs 连接/密钥 ID 非空唯一且不含冒号：凭据库账号按
+// 裸 ID / key:<id> / <id>:proxy 区分，手改撞名会串凭据（审核 26）。
+func (c *Config) validateIDs() error {
+	seen := map[string]bool{}
+	check := func(kind, id string) error {
+		if id == "" || strings.Contains(id, ":") {
+			return fmt.Errorf("配置文件里%s ID 不合法（空或含冒号）: %q", kind, id)
+		}
+		if seen[id] {
+			return fmt.Errorf("配置文件里 ID 重复: %q", id)
+		}
+		seen[id] = true
+		return nil
+	}
+	for _, conn := range c.Connections {
+		if err := check("连接", conn.ID); err != nil {
+			return err
+		}
+	}
+	for _, k := range c.Keys {
+		if err := check("密钥", k.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Save 原子写配置，权限 0600，未知字段一并带上。
