@@ -211,7 +211,7 @@ func (ed *editorWin) tabBar() {
 		ui.Row().Style(s.Height(32), s.Padding(0, space3, 0, space5), s.Gap(space3), s.Align(s.Center),
 			s.Background(cPanel), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cAccent),
 			s.NoShrink(true)).Children(func() {
-			ui.Icon(iconSized(iconFile, 14)).Style(s.FontSize(textBody), s.TextColor(cFileConfig), s.NoShrink(true))
+			ui.Icon(iconSized(iconFile, 14)).Style(s.FontSize(textBody), s.TextColor(cMuted), s.NoShrink(true))
 			ui.Text(ed.name).Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1))
 			// 未保存圆点与关闭钮同位：改了显圆点（点它也走关闭确认），没改显 ×。
 			ui.Row().Style(s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center),

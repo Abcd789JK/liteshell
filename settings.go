@@ -331,7 +331,7 @@ func (a *app) settingsWindowView() {
 				i, name := i, name
 				ui.Row().Style(s.Dynamic(func() s.Attr {
 					base := s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, 12, 0, 10), s.Gap(space4),
-						s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
+						s.Align(s.Center), s.Radius(radiusSmall), s.Cursor(s.CursorPointer),
 						s.FontSize(textBody), s.TextColor(cText), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
 						s.BorderWidth(1), s.BorderColor(s.Transparent))
 					if a.setPage.Get() == i {
@@ -407,10 +407,10 @@ func setRow(label, hint string, build func()) {
 
 func (a *app) setPageAppearance() {
 	ui.Text("外观").Style(dlgTitle)
-	setRow("主题", "跟随系统时随系统浅色/深色自动切换。", func() {
+	setRow("主题", "", func() {
 		segmented(a.setTheme, "主题", "跟随系统", "浅色", "深色")
 	})
-	setRow("默认布局", "按当前窗口大小把监控列、底部面板、目录树恢复为默认比例，不改变窗口大小。", func() {
+	setRow("默认布局", "", func() {
 		ui.Button("恢复默认布局").Style(btn).OnClick(a.restoreDefaultLayout)
 	})
 }
@@ -470,7 +470,7 @@ func (a *app) setPageTerminal() {
 			Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Width(28), s.TextAlign(s.Center))
 		ui.Button("＋").Style(btn).Label("增大字号").OnClick(func() { a.stepFont(1) })
 	})
-	setRow("字体", "留空用系统等宽字体；填字体名如 Consolas、Cascadia Mono。", func() {
+	setRow("字体", "留空用系统等宽字体。", func() {
 		ui.TextInput(a.setFontFamily).Placeholder("系统等宽字体").
 			OnSubmit(func() { flushTextSetting("fontFamily") }).
 			Label("终端字体").OnFocusLeave(func() { flushTextSetting("fontFamily") }).
@@ -479,7 +479,7 @@ func (a *app) setPageTerminal() {
 	setRow("光标样式", "对新开的标签生效。", func() {
 		segmented(a.setCursor, "光标样式", "方块", "竖线", "下划线")
 	})
-	setRow("滚动回溯", "保留的历史行数，对新开的标签生效。", func() {
+	setRow("滚动回溯", "对新开的标签生效。", func() {
 		a.stepper("滚动回溯", a.setScrollback, 500, 50000, 500, "行")
 	})
 	setRow("选中自动复制", "", func() {
@@ -493,7 +493,7 @@ func (a *app) setPageTerminal() {
 			return termscheme.Lookup(id).Name
 		}).Label("配色方案").Style(inputStyle, s.Width(220), s.MinWidth(0))
 	})
-	setRow("配色跟随外观", "浅色外观自动换浅色配色（Solarized 浅深互换），关掉一直用上面所选。", func() {
+	setRow("配色跟随外观", "关掉一直用上面所选配色。", func() {
 		ui.Switch(a.setSchemeFollow, "随外观浅/深切换")
 	})
 	setRow("焦点切换", "F6 在终端、命令框、底栏、工具栏之间轮换焦点，Shift+F6 反向。", nil)
@@ -518,45 +518,45 @@ func (a *app) setPageTerminal() {
 
 func (a *app) setPageConnection() {
 	ui.Text("连接").Style(dlgTitle)
-	setRow("连接超时", "连不上时等多久放弃。", func() {
+	setRow("连接超时", "", func() {
 		a.stepper("连接超时", a.setTimeout, 3, 120, 1, "秒")
 	})
-	setRow("保活间隔", "每隔多久给服务器发一次保活，0 为关。", func() {
+	setRow("保活间隔", "0 为关。", func() {
 		a.stepper("保活间隔", a.setKeepalive, 0, 600, 5, "秒")
 	})
-	setRow("断线自动重连", "连接断开后等 3 秒自动重连，最多试 5 次；手动关标签不重连。", func() {
+	setRow("断线自动重连", "断开后等 3 秒重连，最多 5 次。", func() {
 		ui.Switch(a.setAutoRecon, "自动重连")
 	})
-	setRow("连接后关闭连接管理", "发起连接就关，首次连接的主机密钥确认不会被它挡住。", func() {
+	setRow("连接后关闭连接管理", "", func() {
 		ui.Switch(a.connCloseAfter, "连接后关闭窗口")
 	})
-	setRow("自动选中新标签", "关掉时新标签在后台连，不打断当前标签。", func() {
+	setRow("自动选中新标签", "", func() {
 		ui.Switch(a.setAutoSelect, "自动切到新标签")
 	})
 }
 
 func (a *app) setPageMonitor() {
 	ui.Text("监控").Style(dlgTitle)
-	setRow("刷新间隔", "监控数据多久采一轮；磁盘固定 30 秒一轮。", func() {
+	setRow("刷新间隔", "磁盘固定 30 秒一轮。", func() {
 		segmented(a.setInterval, "刷新间隔", "关闭", "1 秒", "2 秒", "3 秒", "5 秒")
 	})
-	setRow("进程表行数", "按内存或 CPU 排前几名，点表头切换。", func() {
+	setRow("进程表行数", "点表头切换排序。", func() {
 		a.stepper("进程表行数", a.setProcRows, 3, 15, 1, "行")
 	})
-	setRow("历史图点数", "网络与延迟图保留的采样点。", func() {
+	setRow("历史图点数", "", func() {
 		a.stepper("历史图点数", a.setHistPoints, 30, 240, 10, "点")
 	})
 }
 
 func (a *app) setPageFiles() {
 	ui.Text("文件").Style(dlgTitle)
-	setRow("跟随终端 cd", "新标签的默认状态；每个标签工具栏上也能单独开关。", func() {
+	setRow("跟随终端 cd", "每个标签工具栏上也能单独开关。", func() {
 		ui.Switch(a.setFollow, "默认跟随终端目录")
 	})
 	setRow("显示隐藏文件", "", func() {
 		ui.Switch(a.setShowHidden, "显示以 . 开头的文件和目录")
 	})
-	setRow("下载默认目录", "填了就直接下到这里，不再每次弹窗选；留空每次选。", func() {
+	setRow("下载默认目录", "留空每次选。", func() {
 		ui.TextInput(a.setDownloadDir).Placeholder("每次弹窗选").
 			OnSubmit(func() { flushTextSetting("downloadDir") }).
 			Label("下载默认目录").OnFocusLeave(func() { flushTextSetting("downloadDir") }).
@@ -572,10 +572,10 @@ func (a *app) setPageFiles() {
 			}()
 		})
 	})
-	setRow("传输完成提示", "下一次传输完成时生效。", func() {
+	setRow("传输完成提示", "", func() {
 		ui.Switch(a.setTransferNote, "完成后发系统通知")
 	})
-	setRow("并行传输数", "同时传几个文件/文件夹，其余排队；改完对排队中的也生效。", func() {
+	setRow("并行传输数", "其余排队。", func() {
 		a.stepper("并行传输数", a.setConcurrency, 1, 8, 1, "个")
 	})
 }
@@ -585,10 +585,10 @@ func (a *app) setPageCommands() {
 	setRow("危险命令确认", "只拦名字带 ⚠️ 的快捷命令，命令框手输不拦。", func() {
 		ui.Switch(a.setDanger, "发送前先确认")
 	})
-	setRow("关闭窗口确认", "有标签开着时防误关断开全部连接。", func() {
+	setRow("关闭窗口确认", "", func() {
 		ui.Switch(a.setConfirmWindow, "关闭窗口前先确认")
 	})
-	setRow("关闭标签确认", "点标签 × 时问一句，和关窗口确认各自独立。", func() {
+	setRow("关闭标签确认", "", func() {
 		ui.Switch(a.setConfirmSession, "关闭标签前先确认")
 	})
 }
@@ -599,7 +599,7 @@ func (a *app) setPageAbout() {
 		ui.Text("LiteShell "+mygo.App.Version()).
 			Style(s.FontSize(textBody), s.TextColor(cText))
 	})
-	setRow("在线升级", "检查有没有新版，下载校验后手动替换，不自动重启。", func() {
+	setRow("在线升级", "下载校验后手动替换，不自动重启。", func() {
 		ui.Button("检查更新").Style(btn).OnClick(a.checkUpdate)
 	})
 	setRow("配置目录", filepath.Dir(a.settingsPath), func() {

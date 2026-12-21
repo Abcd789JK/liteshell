@@ -271,7 +271,7 @@ func TestUIShots(t *testing.T) {
 		a.formPage.Set(1)
 		shot(t, "conn-form-proxy", a.connWindowView, 980, 900, "代理", "类型", "SOCKS5", "地址", "端口", "用户名", "密码", "跳板机", "保存")
 		a.formPage.Set(2)
-		shot(t, "conn-form-tunnel", a.connWindowView, 980, 900, "隧道", "经过这个主机的连接转发的端口", "类型", "监听", "转发到", "启用", "本地", "动态", "127.0.0.1:8080", "127.0.0.1:80", "SOCKS 代理", "添加...", "编辑...", "移除", "修改在下次连接时生效。")
+		shot(t, "conn-form-tunnel", a.connWindowView, 980, 900, "隧道", "连接时启动，断开时停止。", "类型", "监听", "转发到", "启用", "本地", "动态", "127.0.0.1:8080", "127.0.0.1:80", "SOCKS 代理", "添加...", "编辑...", "移除", "修改在下次连接时生效。")
 		a.openFwdEdit(0)
 		shot(t, "conn-form-tunnel-edit", a.connWindowView, 980, 900, "编辑隧道", "类型", "监听地址", "监听端口", "目标主机", "目标端口", "连接时启动这条隧道", "保存")
 		a.fwdEditOpen.Set(false)
@@ -455,7 +455,7 @@ func TestUIShots(t *testing.T) {
 	a.cmdInput.Set("docker p")
 	a.cmdSuggest.Set([]string{"docker ps", "docker ps -a", "docker pull"})
 	// 输入时不弹补全列表：候选算了也不显示，历史走「历史」按钮。
-	shot(t, "cmdtyping", a.termPane, 900, 500, "发送", "历史")
+	shot(t, "cmdtyping", a.termPane, 900, 500, "历史")
 	a.cmdSuggest.Set(nil)
 	a.cmdInput.Set("")
 	// 历史列表弹出：命令框上方，最近在前、重复只出一次。
@@ -477,7 +477,7 @@ func TestUIShots(t *testing.T) {
 	// 命令框位置：贴终端列底部、在底部面板页签上方，左缘不进监控栏。
 	ttCmd := ui.NewTester(a.view, 1440, 900)
 	ttCmd.Frame()
-	send, ok1 := ttCmd.Find("发送")
+	send, ok1 := ttCmd.Find("历史")
 	fileTab, ok2 := ttCmd.Find("文件")
 	if !ok1 || !ok2 {
 		t.Fatalf("命令框/文件页签缺失 send=%v file=%v", ok1, ok2)
@@ -508,8 +508,8 @@ func TestUIShots(t *testing.T) {
 	}
 	withTab.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: term, exited: ui.NewSignal(false)}})
 	withTab.activeTab.Set("t1")
-	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "发送", "历史", "文件", "传输", "命令")
-	shotDark(t, "main-tab-dark", withTab.view, 1440, 900, true, "hk", "发送", "历史")
+	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "历史", "文件", "传输", "命令")
+	shotDark(t, "main-tab-dark", withTab.view, 1440, 900, true, "hk", "历史")
 	// 浅色终端配色：命令区胶囊跟着配色变浅，不出现黑一块。
 	{
 		lightApp := fakeApp(t)
@@ -520,7 +520,7 @@ func TestUIShots(t *testing.T) {
 		}
 		lightApp.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: lt, exited: ui.NewSignal(false)}})
 		lightApp.activeTab.Set("t1")
-		shot(t, "main-tab-light-scheme", lightApp.view, 1440, 900, "hk", "发送", "历史")
+		shot(t, "main-tab-light-scheme", lightApp.view, 1440, 900, "hk", "历史")
 	}
 	// 终端滚动条不遮末列：喂满屏贴右缘长行，指针悬停终端显滚动条存图看。
 	{
@@ -1371,13 +1371,13 @@ func TestBarColorGrades(t *testing.T) {
 	if barColor(cBarCPU, 41) != cBarCPU || barColor(cBarCPU, 89) != cBarCPU {
 		t.Error("CPU 90 以下应保持蓝")
 	}
-	if barColor(cBarMem, 75) != cBarMem || barColor(cBarSwap, 75) != cBarSwap {
+	if barColor(cBarCPU, 75) != cBarCPU || barColor(cBarSwap, 75) != cBarSwap {
 		t.Error("内存/交换 90 以下应保持固定色")
 	}
-	if barColor(cBarCPU, 90) != cBarAlert || barColor(cBarMem, 95) != cBarAlert {
+	if barColor(cBarCPU, 90) != cBarAlert || barColor(cBarCPU, 95) != cBarAlert {
 		t.Error("90 以上应红")
 	}
-	if diskBarColor(41) != cBarMem || diskBarColor(85) != cBarSwap || diskBarColor(95) != cBarAlert {
+	if diskBarColor(41) != cBarCPU || diskBarColor(85) != cBarSwap || diskBarColor(95) != cBarAlert {
 		t.Error("磁盘条应按等级绿/橙/红")
 	}
 }

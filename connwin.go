@@ -166,8 +166,8 @@ func (a *app) connWindowView() {
 			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
 				ui.Row().Style(s.Height(22), s.Margin(space2, space2, 0, space2),
-					s.Padding(0, 8, 0, 8), gutterRight(a.connScroll, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
-					s.Radius(radiusControl)).Children(func() {
+					s.Padding(0, 8, 0, 8), gutterRight(a.connScroll, 8), s.Gap(space4), s.Align(s.Center),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Text("名称").Style(head, s.Grow(1), s.Basis(0), s.MinWidth(200), s.MaxWidth(520), s.Padding(0, 0, 0, 32))
 					ui.Text("主机").Style(head, s.Width(190))
@@ -303,7 +303,7 @@ func (a *app) connRows() {
 				ui.Button("清除搜索").Style(btn).OnClick(func() { a.connSearch.Set("") })
 			})
 		} else {
-			emptyState(iconServer, "还没有连接", "添加一台服务器开始使用。", func() {
+			emptyState(iconServer, "还没有连接", "", func() {
 				ui.PrimaryButton("＋ 新建连接").Style(btnPrimary).
 					OnClick(func() { a.openForm(nil, a.connSelGroup.Peek()) })
 			})
@@ -337,7 +337,7 @@ func (a *app) folderRow(row store.Row) {
 		base := s.Of(s.Direction(s.Horizontal), s.Height(a.rowH()), s.Padding(0, space5),
 			s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
 			s.BorderWidth(1), s.BorderColor(s.Transparent),
-			s.Background(cZebra), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
+			s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
 		if a.connSelGroup.Get() == g {
 			return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 		}
@@ -400,9 +400,7 @@ func (a *app) connRow(c store.Connection, alt bool) {
 			s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
 			s.BorderWidth(1), s.BorderColor(s.Transparent),
 			s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
-		if alt {
-			base = s.Of(base, s.Background(cZebra))
-		}
+		_ = alt
 		if a.selected.Get() == c.ID {
 			return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 		}
@@ -599,7 +597,7 @@ func (a *app) connPicker() {
 					}
 				}
 				if !has {
-					emptyState(iconServer, "还没有连接", "添加一台服务器开始使用，密码存系统凭据库，不写文件。", a.quickEmptyButtons)
+					emptyState(iconServer, "还没有连接", "", a.quickEmptyButtons)
 					return
 				}
 				// 列表为空（如清空最近记录）时一并隐藏表头，直接居中展示空状态。
@@ -616,7 +614,7 @@ func (a *app) connPicker() {
 				// margin 4 + padding 12 = 行 padding 16，列与行逐像素对齐。
 				ui.Row().Style(s.Height(22), s.Margin(space2, space2, 0, space2),
 					s.Padding(0, 12, 0, 12), gutterRight(a.quickScroll, 12), s.Gap(space4),
-					s.Align(s.Center), s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
+					s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Row().Style(s.Width(30), s.NoShrink(true))
 					ui.Text("名称").Style(head, s.Grow(1), s.MinWidth(140))

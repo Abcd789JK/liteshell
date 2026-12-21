@@ -54,32 +54,20 @@ var (
 	cRedBtn        = s.LightDark(s.Hex("#C22F2F"), s.Hex("#C93A3A"))
 	cRedBtnHot     = s.LightDark(s.Hex("#A81F1F"), s.Hex("#A82A2A"))
 	cRedBtnPressed = s.LightDark(s.Hex("#8F1A1A"), s.Hex("#8F2222"))
-	// 表头和文件表统一：次要灰字 + 浅灰底，不再满宽蓝条。
-	cTableHead = s.LightDark(s.Hex("#E6E8EC"), s.Hex("#2C2C2E"))
-	cFolder    = s.LightDark(s.Hex("#A96F18"), s.Hex("#D9A94E"))
-	// 占用条粉彩填充：每项固定一色（CPU 蓝、内存绿、交换橙），≥90 红警告。
+	cFolder        = s.LightDark(s.Hex("#A96F18"), s.Hex("#D9A94E"))
+	// 占用条统一淡蓝，≥90 红警告；磁盘 70 起橙。
 	cBarCPU   = s.LightDark(s.Hex("#93C5FD"), s.Hex("#2B4C7E"))
-	cBarMem   = s.LightDark(s.Hex("#86EFAC"), s.Hex("#2F6B45"))
 	cBarSwap  = s.LightDark(s.Hex("#FDBA74"), s.Hex("#8A5A2B"))
 	cBarAlert = s.LightDark(s.Hex("#FCA5A5"), s.Hex("#8A3D3D"))
-	// 历史图曲线色：上行蓝、下行绿、延迟灰；图例圆点与面积填充同色，
-	// 填充取曲线色 14% 透明。数值文字另用深一档 token 保 4.5:1。
+	// 历史图曲线色：上行蓝、下行灰蓝、延迟灰，无面积填充。
+	// 数值文字另用深一档 token 保 4.5:1。
 	cChartTx      = s.LightDark(s.Hex("#2563EB"), s.Hex("#60A5FA"))
-	cChartRx      = s.LightDark(s.Hex("#059669"), s.Hex("#34D399"))
+	cChartRx      = s.LightDark(s.Hex("#94A3B8"), s.Hex("#64748B"))
 	cChartLat     = s.LightDark(s.Hex("#64748B"), s.Hex("#94A3B8"))
 	cChartTxText  = s.LightDark(s.Hex("#2563C4"), s.Hex("#6FA8E8"))
-	cChartRxText  = s.LightDark(s.Hex("#3E6B4F"), s.Hex("#7FB08D"))
+	cChartRxText  = s.LightDark(s.Hex("#52677D"), s.Hex("#9DB2C8"))
 	cChartLatText = s.LightDark(s.Hex("#4E6E8C"), s.Hex("#8FA9C4"))
-	// 文件图标分类色：配置蓝、脚本绿、代码紫、压缩棕、图片粉、文档灰蓝、日志灰、密钥橙、可执行青。
-	cFileConfig  = s.LightDark(s.Hex("#2563EB"), s.Hex("#7FA8F0"))
-	cFileScript  = s.LightDark(s.Hex("#278A4E"), s.Hex("#5CC48A"))
-	cFileCode    = s.LightDark(s.Hex("#7C5CD6"), s.Hex("#A98FE8"))
-	cFileArchive = s.LightDark(s.Hex("#9A6B3F"), s.Hex("#C49A6B"))
-	cFileImage   = s.LightDark(s.Hex("#D6578B"), s.Hex("#E88AB0"))
-	cFileDoc     = s.LightDark(s.Hex("#5B7A99"), s.Hex("#8FACC4"))
-	cFileKey     = s.LightDark(s.Hex("#C2610A"), s.Hex("#F0A13C"))
-	cFileExec    = s.LightDark(s.Hex("#0E8A8A"), s.Hex("#4FB8B8"))
-	cWhite       = s.Hex("#FFFFFF")
+	cWhite        = s.Hex("#FFFFFF")
 )
 
 // 圆角三档全应用统一：控件/按钮/输入框/卡片 10，弹窗/大面板 14，小元素 6。
@@ -149,30 +137,12 @@ func barColor(base s.Color, pct float64) s.Color {
 	return base
 }
 
-// fileIconColor 文件图标按类别着色，未知类别用次要灰。
+// fileIconColor 文件图标单色灰，文件夹保留一色。
 func fileIconColor(cat string) s.Color {
-	switch cat {
-	case "folder":
+	if cat == "folder" {
 		return cFolder
-	case "config":
-		return cFileConfig
-	case "script":
-		return cFileScript
-	case "code":
-		return cFileCode
-	case "archive":
-		return cFileArchive
-	case "image":
-		return cFileImage
-	case "doc":
-		return cFileDoc
-	case "key":
-		return cFileKey
-	case "exec":
-		return cFileExec
-	default:
-		return cMuted
 	}
+	return cMuted
 }
 
 // 字号梯度照 FinalShell：次要 11、正文 12、强调 13、标题 14；粗细全常规，数字路径等宽。
@@ -422,18 +392,11 @@ func progressBar(frac float64, label string) {
 	ui.ProgressBar(frac).Label(label).Style(s.Width(s.Fill))
 }
 
-// emptyState 空状态统一结构：柔和圆角图标槽 + 标题 + 说明 + 可选入口。
+// emptyState 空状态：标题 + 可选说明 + 可选入口，不带图标槽。
 func emptyState(icon *ui.SVG, title, desc string, action func()) {
+	_ = icon
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
 		s.Gap(space3), s.Padding(space6)).Children(func() {
-		if icon != nil {
-			ui.Row().Style(s.Width(48), s.Height(48), s.Align(s.Center), s.Justify(s.Center),
-				s.Margin(0, 0, space2, 0), s.Background(cPanel),
-				s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
-				s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(15, 23, 42, 0.05)})).Children(func() {
-				ui.Icon(iconSized(icon, 22)).Style(s.FontSize(22), s.TextColor(cMuted))
-			})
-		}
 		ui.Text(title).Style(s.FontSize(textEmphasis), s.TextColor(cText))
 		if desc != "" {
 			ui.Text(desc).Style(s.FontSize(textCaption), s.TextColor(cMuted), s.TextAlign(s.Center), s.MaxWidth(360))

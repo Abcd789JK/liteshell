@@ -1847,7 +1847,7 @@ func (a *app) formDialog() {
 						})
 						ui.Box().Style(s.Grow(1), s.MinWidth(0))
 					})
-					ui.Text("经 SOCKS5 或 HTTP 代理连接这台服务器；和跳板机同时用时，代理在最外层。").Style(smallText)
+					ui.Text("和跳板机同时用时，代理在最外层。").Style(smallText)
 					ui.Show(func() bool { return a.fProxyType.Get() != "" }, func() {
 						ui.Column().Style(s.Gap(space4)).Children(func() {
 							pair(func() {
@@ -1886,7 +1886,6 @@ func (a *app) formDialog() {
 						})
 						ui.Box().Style(s.Grow(1), s.MinWidth(0))
 					})
-					ui.Text("先连跳板机，再经它连这台；不用跳板就直连。").Style(smallText)
 				})
 			})
 		}
@@ -1894,12 +1893,12 @@ func (a *app) formDialog() {
 		pageTunnel := func() {
 			ui.Column().Style(s.Gap(space4)).Children(func() {
 				ui.Text("隧道").Style(s.FontSize(textEmphasis), s.TextColor(cText))
-				ui.Text("经过这个主机的连接转发的端口。已启用的隧道在会话连接时启动，断开时停止。").Style(smallText)
+				ui.Text("连接时启动，断开时停止。").Style(smallText)
 				// 表格：边框圆角，空白点击取消选中，行点击选中、双击编辑。
 				ui.Column().Style(s.Background(cPanel), s.BorderWidth(1), s.BorderColor(cBorder),
 					s.Radius(radiusControl), s.MinHeight(220)).OnClick(func() { a.fwdSel.Set(-1) }).Children(func() {
 					ui.Row().Style(s.Height(28), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
-						s.Background(cTableHead), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
+						s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 						s.Radius(radiusControl, radiusControl, 0, 0)).Children(func() {
 						head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
 						ui.Text("类型").Style(head, s.Width(64))
@@ -1981,7 +1980,7 @@ func (a *app) formDialog() {
 					i, pg := i, pg
 					ui.Row().Style(s.Dynamic(func() s.Attr {
 						base := s.Of(s.Direction(s.Horizontal), s.Height(26), s.Padding(0, 12, 0, 10), s.Gap(space4),
-							s.Align(s.Center), s.Radius(radiusControl), s.Cursor(s.CursorPointer),
+							s.Align(s.Center), s.Radius(radiusSmall), s.Cursor(s.CursorPointer),
 							s.FontSize(textBody), s.TextColor(cText), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
 							s.BorderWidth(1), s.BorderColor(s.Transparent))
 						if a.formPage.Get() == i {

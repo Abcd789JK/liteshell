@@ -50,7 +50,7 @@ func (a *app) commandBar() {
 	// 融合版：区底与终端同色，输入胶囊深一档浮在里面，整区高 40
 	//（上留 6、胶囊 28、下留 6，上下肉眼对称）。
 	ui.Column().Style(s.Width(s.Fill), s.Gap(space2), s.Background(pal.bg)).Children(func() {
-		// 输入胶囊、发送、历史、断开、设置同一行，控件同高 28，上下留白各 6 肉眼对称。
+		// 输入胶囊、历史、断开、设置同一行（无发送按钮，回车发送），控件同高 28，上下留白各 6 肉眼对称。
 		ui.Row().Style(s.Padding(space3, space5, space3, space5), s.Gap(space4), s.Align(s.Center)).Children(func() {
 			// 点胶囊任意处（含 >_ 和留白）都聚焦输入框。
 			ui.Row().Style(s.Height(28), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
@@ -71,12 +71,6 @@ func (a *app) commandBar() {
 					s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0, space2))
 				in.Label("命令输入")
 				in.Ref(&a.cmdInputEl)
-			})
-			ui.Button("").Style(btnPrimary, s.Height(28), s.Radius(14), s.Gap(space2), s.Padding(0, space5)).
-				Label("发送").Disabled(func() bool { return a.activeTab.Get() == "" }).
-				OnClick(a.sendInput).Children(func() {
-				ui.Icon(iconSized(iconEnter, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cWhite))
-				ui.Text("发送").Style(s.FontSize(textBody), s.TextColor(cWhite), s.MaxLines(1))
 			})
 			a.historyButton(pal)
 			// 断开/重连紧跟历史之后，作用于当前标签；设置齿轮最后。

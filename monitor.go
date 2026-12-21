@@ -185,10 +185,10 @@ func (a *app) monitorBody() {
 	a.usageBar("CPU", cBarCPU, func(v *monView) (float64, bool, string) {
 		return v.cpuPct, v.cpuKnown, ""
 	})
-	a.usageBar("内存", cBarMem, func(v *monView) (float64, bool, string) {
+	a.usageBar("内存", cBarCPU, func(v *monView) (float64, bool, string) {
 		return v.memPct, v.hasData, v.memText
 	})
-	a.usageBar("交换", cBarSwap, func(v *monView) (float64, bool, string) {
+	a.usageBar("交换", cBarCPU, func(v *monView) (float64, bool, string) {
 		return v.swapPct, v.hasData, v.swapText
 	})
 	// 端口转发状态：有规则才占位，失败红字一行一条。
@@ -418,7 +418,7 @@ func (a *app) monDivider() {
 // tableHead 监控小表表头；st 是表体内层滚动区，表头同步让位保末列对齐。
 func (a *app) tableHead(cols []tableCol, st *ui.ScrollState) {
 	ui.Row().Style(s.Height(20), gutterRight(st, 0), s.Gap(space2), s.Align(s.Center),
-		s.Background(cTableHead), s.Radius(radiusControl)).Children(func() {
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 		for _, c := range cols {
 			label := c.label
 			if c.active {
@@ -456,9 +456,7 @@ func (a *app) tableHead(cols []tableCol, st *ui.ScrollState) {
 func (a *app) monRow(alt bool) s.Attr {
 	row := s.Of(s.Direction(s.Horizontal), s.Height(monRowH), s.Gap(space2),
 		s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider))
-	if alt {
-		return s.Of(row, s.Background(cZebra))
-	}
+	_ = alt
 	return row
 }
 
@@ -526,8 +524,8 @@ func latencyColor(v *monView) s.Color {
 	}
 }
 
-// diskBarColor 磁盘用量细条色：多挂载没法每项一色，保持按等级
-// <70 绿、70–90 橙、≥90 红。
+// diskBarColor 磁盘用量细条色：平时与其它占用条同色，
+// 70–90 橙、≥90 红警告。
 func diskBarColor(pct float64) s.Color {
 	switch {
 	case pct >= 90:
@@ -535,7 +533,7 @@ func diskBarColor(pct float64) s.Color {
 	case pct >= 70:
 		return cBarSwap
 	default:
-		return cBarMem
+		return cBarCPU
 	}
 }
 
@@ -716,25 +714,9 @@ func chartPoints(r ui.Rect, vals []float64, scale float64) [][2]float32 {
 	return pts
 }
 
-// drawArea 细线 + 淡填充面积：填充同色 14% 透明，线宽 1.5。
+// drawArea 只画细线，不做面积填充。
 func drawArea(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
-	drawAreaFill(p, r, pts, c)
 	drawAreaLine(p, r, pts, c)
-}
-
-// drawAreaFill 线下淡填充，单点不填。
-func drawAreaFill(p *ui.Painter, r ui.Rect, pts [][2]float32, c s.Color) {
-	if len(pts) < 2 {
-		return
-	}
-	path := &ui.Path{}
-	path.MoveTo(pts[0][0], r.Y+r.H-1)
-	for _, pt := range pts {
-		path.LineTo(pt[0], pt[1])
-	}
-	path.LineTo(pts[len(pts)-1][0], r.Y+r.H-1)
-	path.Close()
-	p.FillPath(path, c.Alpha(0.14))
 }
 
 // drawChartGrid 极淡两条水平参考线 + 底基线。
@@ -790,8 +772,6 @@ func (a *app) drawNetChart(p *ui.Painter, r ui.Rect) {
 	scale := max(v.netMax, 1024)
 	rx := chartPoints(r, v.netRx, scale)
 	tx := chartPoints(r, v.netTx, scale)
-	drawAreaFill(p, r, rx, cChartRx)
-	drawAreaFill(p, r, tx, cChartTx)
 	drawAreaLine(p, r, rx, cChartRx)
 	drawAreaLine(p, r, tx, cChartTx)
 	if i := a.monHoverNet.Peek(); i >= 0 && i < len(rx) && i < len(tx) {

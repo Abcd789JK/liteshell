@@ -85,8 +85,8 @@ func (a *app) keyWindowView() {
 			ui.Show(func() bool { a.keyVer.Get(); return len(a.cfg.Keys) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
 				ui.Row().Style(s.Height(22), s.Margin(space2, space2, 0, space2),
-					s.Padding(0, 8, 0, 8), gutterRight(a.keyScroll, 8), s.Background(cTableHead), s.Gap(space4), s.Align(s.Center),
-					s.Radius(radiusControl)).Children(func() {
+					s.Padding(0, 8, 0, 8), gutterRight(a.keyScroll, 8), s.Gap(space4), s.Align(s.Center),
+					s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 					head := s.Of(s.FontSize(textCaption), s.TextColor(cMuted))
 					ui.Text("名称").Style(head, s.Width(160), s.Padding(0, 0, 0, 23))
 					ui.Text("类型 / 指纹").Style(head, s.Grow(1), s.Basis(0), s.MinWidth(200))
@@ -145,9 +145,7 @@ func (a *app) keyRows() {
 				s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
 				s.BorderWidth(1), s.BorderColor(s.Transparent),
 				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
-			if alt {
-				base = s.Of(base, s.Background(cZebra))
-			}
+			_ = alt
 			if a.keySel.Get() == e.ID {
 				return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 			}

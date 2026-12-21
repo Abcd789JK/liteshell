@@ -405,7 +405,7 @@ func transferHead(cols transferCols) {
 		ui.Text(label).Style(st)
 	}
 	ui.Row().Style(s.Height(22), s.Padding(0, space4), s.Gap(space4), s.Align(s.Center),
-		s.Background(cTableHead), s.Radius(radiusSmall)).Children(func() {
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 		head("文件名", 0, false)
 		head("方向", transferDirW, false)
 		if cols.remote {
