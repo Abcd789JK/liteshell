@@ -201,6 +201,7 @@ type formState struct {
 	fwdRules          []store.ForwardRule // 表单里的隧道规则，保存时随连接落盘
 	fwdWarnAck        string              // 非回环转发警告已确认的规则签名
 	proxyWarnAck      string              // 代理地址变更复用旧密码警告已确认的签名
+	hostWarnAck       string              // 主机变更复用旧密码警告已确认的签名
 	fwdVer            *ui.Signal[int]     // 规则变了重画表格/导航条数
 	fwdSel            *ui.Signal[int]     // 表格选中行，-1 无
 	fwdEditOpen       *ui.Signal[bool]    // 添加/编辑隧道弹窗

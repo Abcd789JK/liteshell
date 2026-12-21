@@ -760,10 +760,16 @@ func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string,
 				panic(r)
 			}
 		}()
-		// 同一本地目标的下载在队列层先串行：第二个保持排队状态等
-		// 第一个完成，不占并行槽、不共写同一 .part。
+		// 同一目标的传输在队列层先串行：下载按本地路径、上传按远程
+		// 路径认目标（跨标签同服务器也串行，宁可多等不共写 .part）。
+		gateKey := ""
 		if dir == transfers.Download && local != "" {
-			release, err := a.targetGate().acquire(ctx, local)
+			gateKey = "dl:" + local
+		} else if dir == transfers.Upload && remote != "" {
+			gateKey = "up:" + remote
+		}
+		if gateKey != "" {
+			release, err := a.targetGate().acquire(ctx, gateKey)
 			if err != nil {
 				a.finishTransfer(id, err)
 				if done != nil {

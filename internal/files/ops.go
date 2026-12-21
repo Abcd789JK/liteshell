@@ -35,15 +35,16 @@ func TarPackCmd(dir, name, tmp string) string {
 		"tar -czf " + ShellQuote(tmp) + " -C " + ShellQuote(dir) + " -- " + ShellQuote(name)
 }
 
-// TarExtractCmd 把 tmp 处的压缩包解到 dir：先解到 dir 下的 staging
-// 临时目录，成功再合并进 dir，失败清理 staging 不留半解压（审核 17）。
+// TarExtractCmd 把 tmp 处的压缩包解到 dir：先解到 dir 下每次任务独立的
+// 随机 staging 目录（mktemp 独占创建，不删用户同名目录、并发不互踩），
+// 成功再用 tar 管道合并进 dir（目标侧已有目录符号链接会被真实目录替换，
+// 不跟随写到目录外），失败清理 staging 不留半解压。
 func TarExtractCmd(dir, tmp string) string {
-	staging := dir + "/.liteshell-staging"
 	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
-		"rm -rf -- " + ShellQuote(staging) + " && mkdir -p -- " + ShellQuote(staging) +
-		" && tar -xzf " + ShellQuote(tmp) + " -C " + ShellQuote(staging) +
-		" && cp -a -- " + ShellQuote(staging+"/.") + " " + ShellQuote(dir+"/") +
-		"; rc=$?; rm -rf -- " + ShellQuote(staging) + "; exit $rc"
+		"staging=$(mktemp -d " + ShellQuote(dir+"/.liteshell-staging.XXXXXX") + ") || exit 1; " +
+		"tar -xzf " + ShellQuote(tmp) + " -C \"$staging\" && " +
+		"(cd \"$staging\" && tar -cf - .) | tar -xf - -C " + ShellQuote(dir) +
+		"; rc=$?; rm -rf -- \"$staging\"; exit $rc"
 }
 
 // CopyCmd 服务器内复制，目录递归。-- 防 - 开头的路径被当选项。

@@ -600,6 +600,18 @@ func (a *app) saveForm() {
 		a.formPage.Set(2)
 		return
 	}
+	// 主机/用户/端口变了但密码框留空 = 旧密码会发给新主机，先警告。
+	if old := a.cfg.Find(a.editingID); old != nil && a.fAuth.Peek() != 1 &&
+		a.fPassword.Peek() == "" &&
+		(old.Host != c.Host || old.Port != c.Port || old.User != c.User) {
+		sig := c.Host + strconv.Itoa(c.Port) + c.User
+		if a.hostWarnAck != sig {
+			a.hostWarnAck = sig
+			a.formErr.Set("主机地址改了，密码框留空会把原来保存的密码发给新主机。确认是同一台机器，再点一次保存；要换密码就填新密码。")
+			a.formPage.Set(0)
+			return
+		}
+	}
 	// 代理地址变了但密码框留空 = 旧密码会发给新代理（审核 23），先警告。
 	if old := a.cfg.Find(a.editingID); old != nil && c.ProxyType != "" &&
 		a.fProxyPassword.Peek() == "" && c.ProxyUser != "" &&
@@ -647,7 +659,7 @@ func (a *app) saveForm() {
 	var txn credTxn
 	credWritten, credDegraded := false, false
 	var credErr error
-	if c.Auth == store.AuthPassword && password != "" {
+	if a.fAuth.Peek() != 1 && password != "" {
 		txn = beginCredTxn(c.ID)
 		if err := credstore.Set(c.ID, password); err != nil {
 			// 凭据库不可用：清掉旧条目防新主机配旧密码，连接照存。
