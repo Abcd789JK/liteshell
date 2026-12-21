@@ -48,22 +48,26 @@ func (a *app) checkUpdate() {
 		defer recoverPanic("检查更新")
 		update.SetVersion(mygo.App.Version())
 		rel, err := update.FetchLatest(context.Background(), "")
-		if err != nil {
-			u.status.Set("error")
-			if errors.Is(err, update.ErrRateLimited) {
-				u.detail.Set("检查失败，请求太频繁，稍后再试。\n" + err.Error())
-			} else {
-				u.detail.Set("检查失败，网络可能不通，稍后再试。\n" + err.Error())
+		// 信号图只能在 UI 线程写：goroutine 里直接 Set 会同步重建弹窗，
+		// available 分支重建量大（滚动区+下载按钮），真机直接闪退。
+		mygo.RunOnMain(func() {
+			if err != nil {
+				u.status.Set("error")
+				if errors.Is(err, update.ErrRateLimited) {
+					u.detail.Set("检查失败，请求太频繁，稍后再试。\n" + err.Error())
+				} else {
+					u.detail.Set("检查失败，网络可能不通，稍后再试。\n" + err.Error())
+				}
+				return
 			}
-			return
-		}
-		u.rel = rel
-		if !update.Newer(mygo.App.Version(), rel.Tag) {
-			u.status.Set("latest")
-			u.detail.Set(fmt.Sprintf("当前 %s 已是最新版（最新发布 %s）。", mygo.App.Version(), rel.Tag))
-			return
-		}
-		u.status.Set("available")
+			u.rel = rel
+			if !update.Newer(mygo.App.Version(), rel.Tag) {
+				u.status.Set("latest")
+				u.detail.Set(fmt.Sprintf("当前 %s 已是最新版（最新发布 %s）。", mygo.App.Version(), rel.Tag))
+				return
+			}
+			u.status.Set("available")
+		})
 	}()
 }
 
@@ -85,37 +89,46 @@ func (a *app) downloadUpdate(asset update.Asset) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			home, herr := os.UserHomeDir()
 			if herr != nil {
-				u.status.Set("error")
-				u.detail.Set("更新目录建不了：" + err.Error())
+				mygo.RunOnMain(func() {
+					u.status.Set("error")
+					u.detail.Set("更新目录建不了：" + err.Error())
+				})
 				return
 			}
 			dir = filepath.Join(home, "Downloads")
 		}
 		path, err := update.Download(ctx, asset.URL, dir, asset.Name, func(done, total int64) {
 			if total > 0 {
-				u.progress.Set(float64(done) / float64(total))
+				p := float64(done) / float64(total)
+				mygo.RunOnMain(func() { u.progress.Set(p) })
 			}
 		})
 		if err != nil {
-			if ctx.Err() != nil {
-				u.status.Set("available")
-				u.detail.Set("已取消下载。")
-				return
-			}
-			u.status.Set("error")
-			u.detail.Set("下载失败，稍后再试。\n" + err.Error())
+			mygo.RunOnMain(func() {
+				if ctx.Err() != nil {
+					u.status.Set("available")
+					u.detail.Set("已取消下载。")
+					return
+				}
+				u.status.Set("error")
+				u.detail.Set("下载失败，稍后再试。\n" + err.Error())
+			})
 			return
 		}
 		if verr := update.VerifyAsset(ctx, rel.Assets, asset.Name, path); verr != nil {
 			os.Remove(path)
-			u.status.Set("error")
-			u.detail.Set(verr.Error() + "，下载包已删除，不要用它替换。")
+			mygo.RunOnMain(func() {
+				u.status.Set("error")
+				u.detail.Set(verr.Error() + "，下载包已删除，不要用它替换。")
+			})
 			return
 		}
-		u.donePath = path
-		u.progress.Set(1)
-		u.status.Set("done")
-		u.detail.Set(path)
+		mygo.RunOnMain(func() {
+			u.donePath = path
+			u.progress.Set(1)
+			u.status.Set("done")
+			u.detail.Set(path)
+		})
 	}()
 }
 
