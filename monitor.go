@@ -142,7 +142,7 @@ func (a *app) monitorPane() {
 }
 
 func (a *app) monitorBody() {
-	// IP 地址标签 + 大号 IP + 复制图标，右侧「详情」开系统信息弹窗。
+	// IP 地址标签 + 大号 IP + 复制图标，右侧「系统信息」与 IP 一排，开系统信息弹窗。
 	ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 			ui.Text("IP 地址").Style(smallText, s.MaxLines(1))
@@ -171,7 +171,7 @@ func (a *app) monitorBody() {
 			}).
 			Children(func() {
 				ui.Icon(iconSized(iconInfo, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cMuted))
-				ui.Text("详情")
+				ui.Text("系统信息")
 			})
 	})
 	// 运行时间 · 负载一行次要字，窄列省略。

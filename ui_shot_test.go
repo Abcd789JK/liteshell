@@ -216,13 +216,13 @@ func TestUIShots(t *testing.T) {
 		a.sftpH.Set(bottom)
 		a.treeW.Set(tree)
 		shot(t, "main-"+strconv.Itoa(sz[0])+"x"+strconv.Itoa(sz[1]), a.view,
-			float32(sz[0]), float32(sz[1]), "详情", "快速连接", "连接管理")
+			float32(sz[0]), float32(sz[1]), "系统信息", "快速连接", "连接管理")
 	}
 	d := settings.Default().Window
 	a.leftW.Set(d.LeftW)
 	a.sftpH.Set(d.BottomH)
 	a.treeW.Set(d.TreeW)
-	shot(t, "main", a.view, 1280, 820, "详情", "快速连接", "设置")
+	shot(t, "main", a.view, 1280, 820, "系统信息", "快速连接", "设置")
 	// 未连接整窗：底栏页签条与内容区全部不存在，快速连接占满。
 	{
 		tt := ui.NewTester(a.view, 1280, 820)
@@ -251,7 +251,7 @@ func TestUIShots(t *testing.T) {
 	a.treeW.Set(200)
 	a.clampLayoutFor(900)
 	a.connecting.Set([]string{"server-1"}) // 连接中底栏显示，免布局跳两次
-	shot(t, "main-narrow", a.view, 900, 600, "详情", "文件名", "大小", "类型", "修改时间", "权限", "用户组", "config.yaml")
+	shot(t, "main-narrow", a.view, 900, 600, "系统信息", "文件名", "大小", "类型", "修改时间", "权限", "用户组", "config.yaml")
 	a.connecting.Set(nil)
 	if a.leftW.Peek()+a.treeW.Peek() > 900-504 {
 		t.Errorf("900 窗口监控+目录树应钳到 %v 内，实测 %v+%v", 900-504, a.leftW.Peek(), a.treeW.Peek())
@@ -300,14 +300,14 @@ func TestUIShots(t *testing.T) {
 		a.tabs.Set(nil)
 		a.activeTab.Set("")
 	}
-	shot(t, "monitor", a.monitorPane, 220, 820, "详情", "IP 地址", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
+	shot(t, "monitor", a.monitorPane, 220, 820, "系统信息", "IP 地址", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
 	// 最小宽 200：运行/负载分两行不截断，关键文案都在。
-	shot(t, "monitor-min", a.monitorPane, 200, 820, "详情", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "挂载路径", "已用/总量")
+	shot(t, "monitor-min", a.monitorPane, 200, 820, "系统信息", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "挂载路径", "已用/总量")
 	// 高窗口：16 个挂载点应全展开（末行 /snap/core 在场），不内滚动、不留大片空白。
-	shot(t, "main-tall", a.view, 1280, 1000, "详情", "/snap/core")
-	shot(t, "monitor-tall", a.monitorPane, 220, 1200, "详情", "/snap/core")
+	shot(t, "main-tall", a.view, 1280, 1000, "系统信息", "/snap/core")
+	shot(t, "monitor-tall", a.monitorPane, 220, 1200, "系统信息", "/snap/core")
 	// 矮窗口：上面内容不被挤没，磁盘区保最小高、靠滚动看全。
-	shot(t, "monitor-short", a.monitorPane, 220, 560, "详情", "挂载路径")
+	shot(t, "monitor-short", a.monitorPane, 220, 560, "系统信息", "挂载路径")
 	// 网卡下拉展开：每行速率在场，面板左缘与触发框对齐。
 	a.monIfaceOpen.Set(true)
 	shot(t, "monitor-iface", a.view, 1280, 820, "eth0", "lo", "↑62.5K ↓125K")
@@ -630,7 +630,7 @@ func TestUIShots(t *testing.T) {
 	a.syncSettingSignals()
 	shot(t, "settings", a.settingsWindowView, 760, 760, "外观", "终端", "连接", "监控", "文件", "命令", "关于", "主题", "默认布局", "恢复默认布局")
 	shotDark(t, "settings-dark", a.settingsWindowView, 760, 760, true, "外观", "主题", "深色")
-	shotDark(t, "main-dark", a.view, 1440, 900, true, "详情", "快速连接", "名称", "文件夹", "用户名")
+	shotDark(t, "main-dark", a.view, 1440, 900, true, "系统信息", "快速连接", "名称", "文件夹", "用户名")
 	shotDark(t, "connwin-dark", a.connWindowView, 980, 640, true, "新建连接", "名称")
 	shotDark(t, "keywin-dark", a.keyWindowView, 760, 480, true, "新建密钥", "还没有登记的密钥", "登记后连接表单里可以直接选，口令不用每次填。")
 	shot(t, "keywin-empty", a.keyWindowView, 760, 480, "新建密钥", "还没有登记的密钥")
@@ -874,7 +874,7 @@ func TestMonitorDiskFillsHeight(t *testing.T) {
 	ts := ui.NewTester(a.monitorPane, 220, 560)
 	defer ts.Close()
 	ts.Frame()
-	if _, ok := ts.Find("详情"); !ok {
+	if _, ok := ts.Find("系统信息"); !ok {
 		t.Fatal("矮窗上面内容被挤没")
 	}
 	for i := 0; i < 10; i++ {
