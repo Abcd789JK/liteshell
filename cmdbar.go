@@ -47,11 +47,12 @@ func mixColor(a, b s.Color, t float32) s.Color {
 // 输入时不弹补全列表，历史点「历史」按钮看，Tab 仍补全第一项。
 func (a *app) commandBar() {
 	pal := a.cmdColors()
-	// 融合版：区底与终端同色，输入胶囊深一档浮在里面，整区高 40
-	//（上留 6、胶囊 28、下留 6，上下肉眼对称）。
+	// 融合版：区底与终端同色，输入胶囊深一档浮在里面。
+	// 上留 6、下留 12：终端最后一行下面有行高余量，上边视觉更空，
+	// 下边加厚找平（xiaobai 2026-12-21 截图指出）。
 	ui.Column().Style(s.Width(s.Fill), s.Gap(space2), s.Background(pal.bg)).Children(func() {
-		// 输入胶囊、历史、断开、设置同一行（无发送按钮，回车发送），控件同高 28，上下留白各 6 肉眼对称。
-		ui.Row().Style(s.Padding(space3, space5, space3, space5), s.Gap(space4), s.Align(s.Center)).Children(func() {
+		// 输入胶囊、历史、断开、设置同一行（无发送按钮，回车发送），控件同高 28。
+		ui.Row().Style(s.Padding(space3, space5, space5, space5), s.Gap(space4), s.Align(s.Center)).Children(func() {
 			// 点胶囊任意处（含 >_ 和留白）都聚焦输入框。
 			ui.Row().Style(s.Height(28), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
 				s.Grow(1), s.MinWidth(0), s.Background(pal.pill),
