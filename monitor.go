@@ -142,7 +142,19 @@ func (a *app) monitorPane() {
 }
 
 func (a *app) monitorBody() {
-	// IP - 地址 + 复制图标一排，「系统信息」单独整行在下面。
+	// 「系统信息」整行在最上面，下面 IP - 地址 + 复制图标一排。
+	ui.Row().Style(btn, s.Direction(s.Horizontal), s.Height(26), s.Width(s.Fill),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+		Ref(&a.monitorEl).Focusable().Role(ui.RoleButton).Label("系统信息详情").
+		Disabled(func() bool { return !a.mon().hasData }).
+		OnClick(func() {
+			if a.mon().hasData {
+				a.showSysInfo()
+			}
+		}).
+		Children(func() {
+			ui.Text("系统信息")
+		})
 	ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
 		ui.Text(func() string {
 			if h := a.mon().host; h != "" {
@@ -156,18 +168,6 @@ func (a *app) monitorBody() {
 			}
 		})
 	})
-	ui.Row().Style(btn, s.Direction(s.Horizontal), s.Height(26), s.Width(s.Fill),
-		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
-		Ref(&a.monitorEl).Focusable().Role(ui.RoleButton).Label("系统信息详情").
-		Disabled(func() bool { return !a.mon().hasData }).
-		OnClick(func() {
-			if a.mon().hasData {
-				a.showSysInfo()
-			}
-		}).
-		Children(func() {
-			ui.Text("系统信息")
-		})
 	// 运行时间 · 负载一行次要字，窄列省略。
 	ui.Text(func() string {
 		if v := a.mon(); v.hasData {
