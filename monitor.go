@@ -142,32 +142,32 @@ func (a *app) monitorPane() {
 }
 
 func (a *app) monitorBody() {
-	// 一排：地址 + 复制图标，右侧「系统信息」开系统信息弹窗。
+	// IP - 地址 + 复制图标一排，「系统信息」单独整行在下面。
 	ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
 		ui.Text(func() string {
 			if h := a.mon().host; h != "" {
-				return h
+				return "IP - " + h
 			}
-			return "未连接"
+			return "IP - 未连接"
 		}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
 		a.iconBtn(iconCopy, "复制 IP", func() bool { return a.mon().host != "" }, func() {
 			if h := a.monData.Peek(); h != nil && h.host != "" {
 				mygo.Clipboard.WriteText(h.host)
 			}
 		})
-		ui.Row().Style(btn, s.Direction(s.Horizontal), s.Height(26), s.Padding(0, space3),
-			s.Gap(space2), s.Align(s.Center), s.Cursor(s.CursorPointer)).
-			Ref(&a.monitorEl).Focusable().Role(ui.RoleButton).Label("系统信息详情").
-			Disabled(func() bool { return !a.mon().hasData }).
-			OnClick(func() {
-				if a.mon().hasData {
-					a.showSysInfo()
-				}
-			}).
-			Children(func() {
-				ui.Text("系统信息")
-			})
 	})
+	ui.Row().Style(btn, s.Direction(s.Horizontal), s.Height(26), s.Width(s.Fill),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+		Ref(&a.monitorEl).Focusable().Role(ui.RoleButton).Label("系统信息详情").
+		Disabled(func() bool { return !a.mon().hasData }).
+		OnClick(func() {
+			if a.mon().hasData {
+				a.showSysInfo()
+			}
+		}).
+		Children(func() {
+			ui.Text("系统信息")
+		})
 	// 运行时间 · 负载一行次要字，窄列省略。
 	ui.Text(func() string {
 		if v := a.mon(); v.hasData {

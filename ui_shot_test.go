@@ -70,7 +70,7 @@ func fakeApp(t *testing.T) *app {
 	cfg := &store.Config{
 		Groups: []string{"servers"},
 		Connections: []store.Connection{
-			{ID: "c1", Name: "server-1", Group: "servers", Host: "192.0.2.10", Port: 22, User: "root", Auth: "password", Note: "示例一"},
+			{ID: "c1", Name: "server-1", Group: "servers", Host: "IP - 192.0.2.10", Port: 22, User: "root", Auth: "password", Note: "示例一"},
 			{ID: "c2", Name: "server-2", Group: "servers", Host: "192.0.2.20", Port: 22, User: "root", Auth: "password"},
 			{ID: "c3", Name: "server-3", Host: "192.0.2.30", Port: 2200, User: "user", Auth: "key", Note: "示例三"},
 		},
@@ -81,7 +81,7 @@ func fakeApp(t *testing.T) *app {
 		&knownhosts.Store{}, set, filepath.Join(t.TempDir(), "settings.json"), false)
 	a.expandedGroups["servers"] = true
 	a.monData.Set(&monView{
-		host: "192.0.2.10", uptime: "4 天", load: [3]float64{0.12, 0.08, 0.03}, hasData: true,
+		host: "IP - 192.0.2.10", uptime: "4 天", load: [3]float64{0.12, 0.08, 0.03}, hasData: true,
 		cpuPct: 23, cpuKnown: true, memPct: 41, memText: "193M/470M",
 		swapPct: 0, swapText: "0/0",
 		procs: []monitor.Proc{
@@ -300,7 +300,7 @@ func TestUIShots(t *testing.T) {
 		a.tabs.Set(nil)
 		a.activeTab.Set("")
 	}
-	shot(t, "monitor", a.monitorPane, 220, 820, "系统信息", "192.0.2.10", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
+	shot(t, "monitor", a.monitorPane, 220, 820, "系统信息", "IP - 192.0.2.10", "运行 4 天", "上行", "下行", "峰值 125K/s", "延迟", "42ms", "峰值 60ms")
 	// 最小宽 200：运行/负载分两行不截断，关键文案都在。
 	shot(t, "monitor-min", a.monitorPane, 200, 820, "系统信息", "运行 4 天", "负载 0.12 / 0.08 / 0.03", "eth0", "挂载路径", "已用/总量")
 	// 高窗口：16 个挂载点应全展开（末行 /snap/core 在场），不内滚动、不留大片空白。
@@ -377,7 +377,7 @@ func TestUIShots(t *testing.T) {
 	a.fileList.Set(savedList)
 	// 右键菜单三态：目录树、文件选中、空白未选中。假标签带 sess/files
 	// 占位让菜单可用态成立，菜单构建不发网络请求。
-	menuTab := &tab{id: "tm", title: "hk", host: "192.0.2.10",
+	menuTab := &tab{id: "tm", title: "hk", host: "IP - 192.0.2.10",
 		sess: &sshconn.Session{}, files: &files.Client{},
 		fileDir: "/root", fileHome: "/root", exited: ui.NewSignal(false),
 		tree: dirtree.New()}
@@ -453,7 +453,7 @@ func TestUIShots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: shotTerm, exited: ui.NewSignal(false)}})
+	a.tabs.Set([]*tab{{id: "t1", title: "hk", host: "IP - 192.0.2.10", term: shotTerm, exited: ui.NewSignal(false)}})
 	a.activeTab.Set("t1")
 	a.cmdInput.Set("docker p")
 	a.cmdSuggest.Set([]string{"docker ps", "docker ps -a", "docker pull"})
@@ -509,7 +509,7 @@ func TestUIShots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	withTab.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: term, exited: ui.NewSignal(false)}})
+	withTab.tabs.Set([]*tab{{id: "t1", title: "hk", host: "IP - 192.0.2.10", term: term, exited: ui.NewSignal(false)}})
 	withTab.activeTab.Set("t1")
 	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "历史", "文件", "传输", "命令")
 	shotDark(t, "main-tab-dark", withTab.view, 1440, 900, true, "hk", "历史")
@@ -521,7 +521,7 @@ func TestUIShots(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lightApp.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: lt, exited: ui.NewSignal(false)}})
+		lightApp.tabs.Set([]*tab{{id: "t1", title: "hk", host: "IP - 192.0.2.10", term: lt, exited: ui.NewSignal(false)}})
 		lightApp.activeTab.Set("t1")
 		shot(t, "main-tab-light-scheme", lightApp.view, 1440, 900, "hk", "历史")
 	}
@@ -594,7 +594,7 @@ func TestUIShots(t *testing.T) {
 	for i := 1; i <= 14; i++ {
 		manyTabs = append(manyTabs, &tab{
 			id: "t" + strconv.Itoa(i), title: "server-" + strconv.Itoa(i),
-			host: "192.0.2.10", term: term, exited: ui.NewSignal(false),
+			host: "IP - 192.0.2.10", term: term, exited: ui.NewSignal(false),
 		})
 	}
 	many.tabs.Set(manyTabs)
@@ -1094,7 +1094,7 @@ func TestFileTableFillsHeight(t *testing.T) {
 	}
 	a.fileList.Set(dense)
 	// 目录树塞 40 个子目录，行填满与否一起量。
-	ft := &tab{id: "tf", title: "hk", host: "192.0.2.10",
+	ft := &tab{id: "tf", title: "hk", host: "IP - 192.0.2.10",
 		sess: &sshconn.Session{}, files: &files.Client{},
 		fileDir: "/", fileHome: "/root", exited: ui.NewSignal(false),
 		tree: dirtree.New()}
