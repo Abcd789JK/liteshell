@@ -1722,9 +1722,9 @@ func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
 		// 内边距清零，侧栏才能贴边；留白由左右两列各自管。
-		// 高 716：密码模式用户名/密码上下排后连接页仍整页放得下，不出滚动条。
+		// 高 640：跳板机移代理页后连接页整页放得下，不出滚动条。
 		panel.Style(dlgPanel, s.Width(700), s.MaxWidth(s.Percent(94)),
-			s.Height(716), s.MaxHeight(s.Percent(96)), s.Padding(0), s.Gap(0))
+			s.Height(640), s.MaxHeight(s.Percent(96)), s.Padding(0), s.Gap(0))
 
 		section := func(title string, build func()) {
 			ui.Column().Style(s.Gap(space4)).Children(func() {
@@ -1834,17 +1834,6 @@ func (a *app) formDialog() {
 						})
 					})
 				})
-				section("高级", func() {
-					// 跳板机占左半列，与名称/主机列同宽同左缘，右半留空。
-					pair(func() {
-						fieldCol("跳板机", s.Grow(1), func() {
-							a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
-								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
-						})
-						ui.Box().Style(s.Grow(1), s.MinWidth(0))
-					})
-					ui.Text("先连跳板机，再经它连这台；不用跳板就直连。").Style(smallText)
-				})
 			})
 		}
 
@@ -1886,6 +1875,17 @@ func (a *app) formDialog() {
 							ui.Text("保存在系统凭据库，不写入配置文件。").Style(smallText)
 						})
 					})
+				})
+				section("跳板机", func() {
+					// 跳板机占左半列，与代理类型同宽同左缘，右半留空。
+					pair(func() {
+						fieldCol("跳板机", s.Grow(1), func() {
+							a.formEls["跳板机"] = ui.SelectNamed(a.fJumpSel, a.formJumpOptions, a.formJumpLabel).Label("跳板机").
+								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+						})
+						ui.Box().Style(s.Grow(1), s.MinWidth(0))
+					})
+					ui.Text("先连跳板机，再经它连这台；不用跳板就直连。").Style(smallText)
 				})
 			})
 		}
@@ -2007,7 +2007,7 @@ func (a *app) formDialog() {
 							ui.Text(pg.name).Style(s.MaxLines(1), s.NoShrink(true))
 							ui.Spacer()
 							// 已配置提示：代理用圆点，隧道用条数。
-							ui.Show(func() bool { return i == 1 && a.fProxyType.Get() != "" }, func() {
+							ui.Show(func() bool { return i == 1 && (a.fProxyType.Get() != "" || a.fJumpSel.Get() != "") }, func() {
 								ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
 									s.Background(cAccent))
 							})
