@@ -940,7 +940,7 @@ func (a *app) refreshTransfers() {
 	})
 }
 
-// servicesPane 服务页签：状态胶囊墙，失败红底排前面。
+// servicesPane 服务页签：多列列表，失败排前面，顶部汇总+搜索。
 // 数据跟监控慢频采（30 秒），非 systemd 机器显示空状态。
 func (a *app) servicesPane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill),
@@ -957,7 +957,6 @@ func (a *app) servicesPane() {
 					failed++
 				}
 			}
-			// 汇总行：绿点计数 + 失败红字，右侧注明刷新节奏。
 			ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
 				ui.Row().Style(s.Width(7), s.Height(7), s.Radius(4),
 					s.Background(cGreen), s.NoShrink(true))
@@ -970,29 +969,42 @@ func (a *app) servicesPane() {
 						Style(s.FontSize(textCaption), s.TextColor(cRed), s.MaxLines(1))
 				}
 				ui.Spacer()
-				ui.Text("每 30 秒刷新").Style(smallText, s.MaxLines(1))
+				ui.Row().Style(searchRow, s.Padding(0, space3), s.Width(220), s.NoShrink(true)).Children(func() {
+					ui.Icon(iconSized(iconSearch, 14)).Style(s.FontSize(textEmphasis), muted, s.NoShrink(true))
+					ui.TextInput(a.svcSearch).Placeholder("搜索...").Label("搜索服务").
+						Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0),
+							s.Height(26), s.Padding(0), s.BorderWidth(0),
+							s.Background(s.Transparent),
+							s.Focused(s.BorderColor(s.Transparent)))
+				})
+				ui.Text("每 30 秒刷新").Style(smallText, s.MaxLines(1), s.NoShrink(true))
 			})
+			query := strings.ToLower(strings.TrimSpace(a.svcSearch.Get()))
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
 				Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-				// 胶囊墙：圆点表状态、名字等宽，失败红底；宽面板自动多列。
-				ui.Row().Style(s.Wrap(true), s.Gap(space2)).Children(func() {
+				ui.Row().Style(s.Wrap(true), s.Gap(space5)).Children(func() {
 					for _, pass := range []bool{true, false} {
 						for _, sv := range svcs {
 							if (sv.State == "failed") != pass {
 								continue
 							}
-							dot, bg, fg := cGreen, cPanel, cText
-							if sv.State == "failed" {
-								dot, bg, fg = cRed, cErrBg, cRed
+							if query != "" && !strings.Contains(strings.ToLower(sv.Name), query) {
+								continue
 							}
-							ui.Row().Style(s.Gap(space2), s.Align(s.Center),
-								s.Padding(5, 10), s.Background(bg),
-								s.BorderWidth(1), s.BorderColor(cBorder),
-								s.Radius(14), s.NoShrink(true)).Children(func() {
+							dot, fg, state := cGreen, cText, "运行中"
+							if sv.State == "failed" {
+								dot, fg, state = cRed, cRed, "失败"
+							}
+							ui.Row().Style(s.Width(360), s.Gap(space2), s.Align(s.Center),
+								s.Height(monRowH+6), s.Padding(0, space2),
+								s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder)).Children(func() {
 								ui.Row().Style(s.Width(7), s.Height(7), s.Radius(4),
 									s.Background(dot), s.NoShrink(true))
 								ui.Text(sv.Name).Style(mono, s.FontSize(textCaption),
-									s.TextColor(fg), s.MaxLines(1))
+									s.TextColor(fg), s.Grow(1), s.MinWidth(0),
+									s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
+								ui.Text(state).Style(s.FontSize(textCaption),
+									s.TextColor(cMuted), s.NoShrink(true), s.MaxLines(1))
 							})
 						}
 					}
