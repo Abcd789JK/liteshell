@@ -147,7 +147,7 @@ func (a *app) formDialog() {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
 		// 内边距清零，侧栏才能贴边；留白由左右两列各自管。
 		// 高 640：跳板机移代理页后连接页整页放得下，不出滚动条。
-		panel.Style(dlgPanel, s.Width(700), s.MaxWidth(s.Percent(94)),
+		panel.Style(dlgPanel, s.Width(660), s.MaxWidth(s.Percent(94)),
 			s.Height(640), s.MaxHeight(s.Percent(96)), s.Padding(0), s.Gap(0))
 
 		section := func(title string, build func()) {
