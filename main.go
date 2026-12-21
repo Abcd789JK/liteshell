@@ -1721,9 +1721,9 @@ func (a *app) formDialog() {
 	ui.Dialog(a.formOpen, func(panel ui.Element) {
 		// 面板限高限宽，小窗口时右页滚动、保存不被裁掉。
 		// 内边距清零，侧栏才能贴边；留白由左右两列各自管。
-		// 高 656：标题行带分隔线后连接页仍整页放得下，不出滚动条。
+		// 高 716：密码模式用户名/密码上下排后连接页仍整页放得下，不出滚动条。
 		panel.Style(dlgPanel, s.Width(700), s.MaxWidth(s.Percent(94)),
-			s.Height(656), s.MaxHeight(s.Percent(96)), s.Padding(0), s.Gap(0))
+			s.Height(716), s.MaxHeight(s.Percent(96)), s.Padding(0), s.Gap(0))
 
 		section := func(title string, build func()) {
 			ui.Column().Style(s.Gap(space4)).Children(func() {
@@ -1793,9 +1793,10 @@ func (a *app) formDialog() {
 						} else if a.editingID != "" {
 							ph = "留空不改已保存的密码"
 						}
-						pair(func() {
+						// 用户名、密码上下排：和密钥模式（用户名行 + 路径行）同高，切换不跳。
+						ui.Column().Style(s.Gap(space4)).Children(func() {
 							colInput("用户名", "用户名", a.fUser, "root")
-							fieldCol("密码", s.Of(s.Width(160), s.NoShrink(true)), func() {
+							fieldCol("密码", s.Width(s.Fill), func() {
 								a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(ph).Label("密码").
 									Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 							})
