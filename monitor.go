@@ -142,13 +142,13 @@ func (a *app) monitorPane() {
 }
 
 func (a *app) monitorBody() {
-	// 一排：IP - 地址 + 复制图标，右侧「系统信息」开系统信息弹窗。
+	// 一排：地址 + 复制图标，右侧「系统信息」开系统信息弹窗。
 	ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
 		ui.Text(func() string {
 			if h := a.mon().host; h != "" {
-				return "IP - " + h
+				return h
 			}
-			return "IP - 未连接"
+			return "未连接"
 		}).Style(mono, s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
 		a.iconBtn(iconCopy, "复制 IP", func() bool { return a.mon().host != "" }, func() {
 			if h := a.monData.Peek(); h != nil && h.host != "" {
