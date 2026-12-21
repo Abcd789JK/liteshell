@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -514,6 +516,10 @@ func (a *app) transferRows(paneEl ui.Element) {
 					a.iconBtn(iconClose, "取消传输", func() bool { return true }, func() { a.cancelTransfer(rec.ID) })
 				case transfers.Failed, transfers.Cancelled:
 					a.iconBtn(iconRefresh, "重试（断点续传）", func() bool { return true }, func() { a.retryTransfer(rec.ID) })
+				case transfers.Done:
+					if rec.Dir == transfers.Download && rec.Local != "" {
+						a.iconBtn(iconFolderOpen, "在文件夹中显示", func() bool { return true }, func() { revealLocal(rec.Local) })
+					}
 				}
 			})
 		}).ContextMenu(func(m *ui.Menu) {
@@ -523,9 +529,32 @@ func (a *app) transferRows(paneEl ui.Element) {
 				m.Item("取消传输").Icon(miTrash).OnClick(func() { a.cancelTransfer(rec.ID) })
 			case transfers.Failed, transfers.Cancelled:
 				m.Item("重试（断点续传）").Icon(miRefresh).OnClick(func() { a.retryTransfer(rec.ID) })
+			case transfers.Done:
+				if rec.Dir == transfers.Download && rec.Local != "" {
+					m.Item("在文件夹中显示").Icon(miFolder).OnClick(func() { revealLocal(rec.Local) })
+				}
 			}
 		})
 	}
+}
+
+// revealLocal 打开本地文件所在文件夹并选中它（下载完成后定位用）。
+// Windows 资源管理器 /select，macOS Finder -R，Linux 打开所在目录。
+func revealLocal(local string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer.exe", "/select,"+local)
+	case "darwin":
+		cmd = exec.Command("open", "-R", local)
+	default:
+		cmd = exec.Command("xdg-open", filepath.Dir(local))
+	}
+	if err := cmd.Start(); err != nil {
+		errorDialogRaw("打不开文件夹", "没能打开下载文件所在的文件夹。", err.Error())
+		return
+	}
+	go cmd.Wait() // explorer 退出码常为 1，不当失败
 }
 
 // commandsPane 命令页签：左侧分类列表（全部 + 各分类带数量），
