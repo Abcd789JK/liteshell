@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -173,6 +176,17 @@ func lockPartTarget(ctx context.Context, key string) (func(), error) {
 	}
 }
 
+// downKey 下载锁键：同一目标的不同路径写法算同一把锁。
+// Windows 路径不分大小写、两种斜杠都认，弹窗选的与默认目录拼的
+// 可能写法不同，不归一就会绕过串行保护、共写同一 .part。
+func downKey(local string) string {
+	key := filepath.Clean(local)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(strings.ReplaceAll(key, "/", `\`))
+	}
+	return "down:" + key
+}
+
 type renamer interface {
 	PosixRename(old, new string) error
 	Rename(old, new string) error
@@ -270,7 +284,7 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 
 // DownloadCtx 下载到本地 .part 临时文件，支持取消与断点续传，完成改名覆盖目标。
 func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress Progress, note NoteFunc) error {
-	release, err := lockPartTarget(ctx, "down:"+local)
+	release, err := lockPartTarget(ctx, downKey(local))
 	if err != nil {
 		return err
 	}

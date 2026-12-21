@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -316,4 +317,17 @@ func TestLockPartTargetSerializes(t *testing.T) {
 		t.Fatal(err)
 	}
 	release2()
+}
+
+// 同一本地目标的不同写法（多余分隔符、Windows 下大小写与斜杠方向）
+// 必须算同一把锁，否则重复下载绕过串行保护。
+func TestDownKeyNormalizes(t *testing.T) {
+	if downKey("/tmp//a/x.bin") != downKey("/tmp/a/x.bin") {
+		t.Error("多余分隔符应归一")
+	}
+	if runtime.GOOS == "windows" {
+		if downKey(`C:\Users\A\Desktop\LiteShell\mihomo`) != downKey("c:/users/a/desktop/liteshell/mihomo") {
+			t.Error("Windows 大小写与斜杠方向应归一")
+		}
+	}
 }
