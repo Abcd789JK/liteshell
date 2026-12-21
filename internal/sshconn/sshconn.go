@@ -36,6 +36,8 @@ type Config struct {
 	Proxy *Proxy
 	// Forwards 端口转发规则，连接建立后自动启动，失败只记状态不拖垮连接。
 	Forwards []ForwardRule
+
+	deadline time.Time // Dial 内部总截止（跳板+目标+握手合计），零为不限
 }
 
 // timeout 实际用的拨号/握手超时。
@@ -44,6 +46,20 @@ func (c Config) timeout() time.Duration {
 		return 15 * time.Second
 	}
 	return c.Timeout
+}
+
+// stageTimeout 本阶段可用时长：单阶段上限与总截止剩余取小（审核 30）。
+func (c Config) stageTimeout() time.Duration {
+	t := c.timeout()
+	if !c.deadline.IsZero() {
+		if remain := time.Until(c.deadline); remain < t {
+			t = remain
+		}
+	}
+	if t <= 0 {
+		t = time.Millisecond
+	}
+	return t
 }
 
 // Session 是一个带 PTY 的 SSH shell 会话，可直接当终端的 Conn 用。
@@ -263,6 +279,8 @@ func (s *Session) RunCtx(ctx context.Context, cmd string) (string, error) {
 // Dial 按 cfg 建 SSH 连接并开 PTY shell；带跳板时先连跳板再经它拨目标，
 // 终端、SFTP、监控、转发全走目标连接这一条链路。
 func Dial(cfg Config) (*Session, error) {
+	// 总截止 2 倍单阶段超时：跳板/目标/握手/open shell 不再各一份叠加。
+	cfg.deadline = time.Now().Add(2 * cfg.timeout())
 	s := &Session{}
 	var via *ssh.Client
 	if cfg.Jump != nil {
@@ -272,6 +290,7 @@ func Dial(cfg Config) (*Session, error) {
 		jumpCfg := *cfg.Jump
 		if jumpCfg.Timeout <= 0 {
 			jumpCfg.Timeout = cfg.Timeout
+			jumpCfg.deadline = cfg.deadline
 		}
 		if cfg.Proxy != nil {
 			jumpCfg.Proxy = cfg.Proxy // 代理在最外层，先拨跳板
@@ -299,7 +318,7 @@ func Dial(cfg Config) (*Session, error) {
 	}
 	s.client = client
 	s.HostKeyFingerprint = fp
-	if err := s.openShell(cfg.timeout()); err != nil {
+	if err := s.openShell(cfg.stageTimeout()); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -414,7 +433,7 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 	clientCfg := &ssh.ClientConfig{
 		User:    cfg.User,
 		Auth:    auth,
-		Timeout: cfg.timeout(),
+		Timeout: cfg.stageTimeout(),
 		HostKeyCallback: func(hostport string, _ net.Addr, key ssh.PublicKey) error {
 			fingerprint = ssh.FingerprintSHA256(key)
 			if cfg.VerifyHostKey == nil {
@@ -430,11 +449,11 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 	var err error
 	switch {
 	case via != nil:
-		conn, err = dialVia(via, addr, cfg.timeout())
+		conn, err = dialVia(via, addr, cfg.stageTimeout())
 	case cfg.Proxy != nil:
-		conn, err = dialProxy(cfg.Proxy, addr, cfg.timeout())
+		conn, err = dialProxy(cfg.Proxy, addr, cfg.stageTimeout())
 	default:
-		conn, err = net.DialTimeout("tcp", addr, cfg.timeout())
+		conn, err = net.DialTimeout("tcp", addr, cfg.stageTimeout())
 	}
 	if err != nil {
 		if cfg.Proxy != nil && via == nil {
@@ -455,7 +474,7 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 		c, chans, reqs, err := ssh.NewClientConn(conn, addr, clientCfg)
 		resCh <- hsResult{c, chans, reqs, err}
 	}()
-	timer := time.NewTimer(cfg.timeout())
+	timer := time.NewTimer(cfg.stageTimeout())
 	defer timer.Stop()
 	for {
 		select {
@@ -468,7 +487,7 @@ func dialClient(cfg Config, via *ssh.Client) (*ssh.Client, string, error) {
 		case <-pause:
 			timer.Stop()
 		case <-resume:
-			timer.Reset(cfg.timeout())
+			timer.Reset(cfg.stageTimeout())
 		case <-timer.C:
 			conn.Close()
 			return nil, "", fmt.Errorf("SSH 握手: 超时")

@@ -69,7 +69,7 @@ func TestChmodRecursive(t *testing.T) {
 	if n, err := c.CountRecursive(work); err != nil || n != 5 {
 		t.Fatalf("CountRecursive = %d, %v, want 5", n, err)
 	}
-	if n, err := c.ChmodRecursive(work, 0o750); err != nil || n != 5 {
+	if n, err := c.ChmodRecursive(work, 0o750); err != nil || n != 4 { // 实际改动数，链接跳过不计
 		t.Fatalf("ChmodRecursive = %d, %v", n, err)
 	}
 	for _, p := range []string{work, filepath.Join(work, "sub"),

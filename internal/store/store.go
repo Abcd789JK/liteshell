@@ -167,7 +167,9 @@ func resolveDir() (string, error) {
 	if dir == "" {
 		return "", errors.New("找不到配置目录")
 	}
-	migrate(from, dir)
+	if err := migrate(from, dir); err != nil {
+		return "", err
+	}
 	return dir, nil
 }
 
@@ -237,9 +239,9 @@ func writable(dir string) bool {
 }
 
 // migrate 把旧配置目录的文件拷到便携目录，只补缺失的，不覆盖。
-func migrate(oldDir, newDir string) {
+func migrate(oldDir, newDir string) error {
 	if oldDir == "" || oldDir == newDir {
-		return
+		return nil
 	}
 	for _, name := range []string{"config.json", "known_hosts.json", "commands.json", "settings.json", "history.json"} {
 		dst := filepath.Join(newDir, name)
@@ -247,10 +249,17 @@ func migrate(oldDir, newDir string) {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(oldDir, name))
-		if err == nil {
-			_ = configfile.WriteAtomic(dst, data)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("迁移旧配置 %s 失败: %w", name, err)
+		}
+		if err := configfile.WriteAtomic(dst, data); err != nil {
+			return fmt.Errorf("迁移旧配置 %s 失败: %w", name, err)
 		}
 	}
+	return nil
 }
 
 // DefaultPath 是 config.json 的默认位置。

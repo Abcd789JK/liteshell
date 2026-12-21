@@ -94,8 +94,12 @@ func (c *Client) collectRecursive(root string) (paths []string, links map[string
 		return nil
 	}
 	paths = append(paths, root)
-	if st, err := c.c.Stat(root); err == nil {
+	if st, err := c.c.Lstat(root); err == nil {
 		modes[root] = PermBits(st.Mode())
+		if st.Mode()&os.ModeSymlink != 0 {
+			links[root] = true
+			return paths, links, modes, nil // 根是链接不跟进目标树（审核 48）
+		}
 	}
 	if err := walk(root); err != nil {
 		return nil, nil, nil, err
@@ -120,13 +124,14 @@ func (c *Client) ChmodRecursive(root string, perm uint32) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	failed := 0
+	failed, changed := 0, 0
 	var firstErr error
 	for i := len(paths) - 1; i >= 0; i-- {
 		if links[paths[i]] {
 			continue
 		}
 		// 只套 rwx 位，每项原有特殊位保留不清除。
+		changed++
 		if err := c.Chmod(paths[i], perm&0o777|modes[paths[i]]&0o7000); err != nil {
 			failed++
 			if firstErr == nil {
@@ -136,7 +141,7 @@ func (c *Client) ChmodRecursive(root string, perm uint32) (int, error) {
 	}
 	c.invalidateTree(root)
 	if failed > 0 {
-		return len(paths), fmt.Errorf("%d 项改权限失败，第一处 %v", failed, firstErr)
+		return changed, fmt.Errorf("%d 项改权限失败，第一处 %v", failed, firstErr)
 	}
-	return len(paths), nil
+	return changed, nil
 }
