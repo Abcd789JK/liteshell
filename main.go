@@ -1753,7 +1753,7 @@ func (a *app) formDialog() {
 				section("常规", func() {
 					pair(func() {
 						colInput("名称", "名称", a.fName, "可选，比如 HK")
-						fieldCol("文件夹", s.Of(s.Width(220), s.NoShrink(true)), func() {
+						fieldCol("文件夹", s.Of(s.Width(160), s.NoShrink(true)), func() {
 							a.formEls["文件夹"] = ui.SelectNamed(a.fGroupSel, a.formGroupOptions, formGroupLabel).Label("文件夹").
 								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 						})
@@ -1767,7 +1767,7 @@ func (a *app) formDialog() {
 					pair(func() {
 						colInput("主机", "主机", a.fHost, "IP 或域名")
 						// 端口定宽靠右，左边缘和上面文件夹对齐。
-						fieldCol("端口", s.Of(s.Width(220), s.NoShrink(true)), func() {
+						fieldCol("端口", s.Of(s.Width(160), s.NoShrink(true)), func() {
 							a.formEls["端口"] = ui.TextInput(a.fPort).Placeholder("22").Label("端口").
 								Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 						})
@@ -1795,7 +1795,7 @@ func (a *app) formDialog() {
 						}
 						pair(func() {
 							colInput("用户名", "用户名", a.fUser, "root")
-							fieldCol("密码", s.Of(s.Width(220), s.NoShrink(true)), func() {
+							fieldCol("密码", s.Of(s.Width(160), s.NoShrink(true)), func() {
 								a.formEls["密码"] = ui.TextInput(a.fPassword).Password(true).Placeholder(ph).Label("密码").
 									Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 							})
@@ -1804,12 +1804,11 @@ func (a *app) formDialog() {
 					}, func() {
 						pair(func() {
 							colInput("用户名", "用户名", a.fUser, "root")
-							fieldCol("私钥", s.Of(s.Width(220), s.NoShrink(true)), func() {
+							fieldCol("私钥", s.Of(s.Width(160), s.NoShrink(true)), func() {
 								ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 									a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
-										Style(inputStyle, s.Width(112), s.MinWidth(0), s.NoShrink(true))
-									ui.Box().Style(s.Grow(1), s.MinWidth(0))
-									ui.Button("密钥管理").Style(btn, s.Width(96), s.Padding(0), s.NoShrink(true)).OnClick(a.openKeyWindow)
+										Style(inputStyle, s.Grow(1), s.MinWidth(0))
+									ui.Button("密钥管理").Style(btn, s.Width(80), s.Padding(0), s.NoShrink(true)).OnClick(a.openKeyWindow)
 								})
 							})
 						})
@@ -1854,7 +1853,7 @@ func (a *app) formDialog() {
 							pair(func() {
 								colInput("地址", "代理地址", a.fProxyHost, "比如 127.0.0.1")
 								// 端口定宽靠右，和连接页端口同规格。
-								fieldCol("端口", s.Of(s.Width(220), s.NoShrink(true)), func() {
+								fieldCol("端口", s.Of(s.Width(160), s.NoShrink(true)), func() {
 									a.formEls["代理端口"] = ui.TextInput(a.fProxyPort).Placeholder("比如 7890").Label("代理端口").
 										Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 								})
@@ -1868,7 +1867,7 @@ func (a *app) formDialog() {
 							pair(func() {
 								colInput("用户名", "代理用户", a.fProxyUser, "可空，无认证就不用填")
 								// 密码定宽靠右，和连接页密码列同规格。
-								fieldCol("密码", s.Of(s.Width(220), s.NoShrink(true)), func() {
+								fieldCol("密码", s.Of(s.Width(160), s.NoShrink(true)), func() {
 									a.formEls["代理密码"] = ui.TextInput(a.fProxyPassword).Password(true).Placeholder(ph).Label("代理密码").
 										Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
 								})
