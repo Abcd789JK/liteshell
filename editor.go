@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/Abcd789JK/liteshell/internal/settings"
 	"github.com/Abcd789JK/liteshell/internal/textfile"
 	"github.com/Abcd789JK/liteshell/internal/transfers"
 	"github.com/egoist/mygo"
@@ -77,11 +78,27 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 		}
 		return false
 	}
+	// 按上次关闭的大小开窗（没存过默认 900×640），钳进主屏工作区。
+	cur := a.getSettings()
+	ew, eh := settings.EditorSize(cur.EditorWidth, cur.EditorHeight)
+	var areas []settings.Rect
+	primary := 0
+	for i, d := range mygo.Screen.Displays() {
+		areas = append(areas, settings.Rect{X: d.WorkArea.X, Y: d.WorkArea.Y,
+			Width: d.WorkArea.Width, Height: d.WorkArea.Height})
+		if d.Primary {
+			primary = i
+		}
+	}
+	fit := settings.FitToWorkArea(settings.WindowState{Width: ew, Height: eh}, areas, primary)
+	ed.lastW, ed.lastH = fit.Width, fit.Height
 	win := mygo.NewWindow(mygo.WindowOptions{
 		BackgroundColor: windowBG,
 		Title:           name + " — " + remote,
-		Width:           900,
-		Height:          640,
+		Width:           fit.Width,
+		Height:          fit.Height,
+		MinWidth:        480,
+		MinHeight:       320,
 		Content: ui.View(func() {
 			installThemes()
 			ed.view()
@@ -99,8 +116,23 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 		e.PreventDefault()
 		ed.confirmClose()
 	})
+	// 记录非最大化/最小化时的大小，关闭时存下次开窗用。
+	win.OnResize(func() {
+		if win.IsMaximized() || win.IsMinimized() {
+			return
+		}
+		if b := win.Bounds(); b.Width > 0 && b.Height > 0 {
+			ed.lastW, ed.lastH = b.Width, b.Height
+		}
+	})
 	win.OnClosed(func() {
 		closed.Store(true)
+		if ed.lastW > 0 && ed.lastH > 0 {
+			w, h := ed.lastW, ed.lastH
+			a.updateSettings(func(s *settings.Settings) {
+				s.EditorWidth, s.EditorHeight = w, h
+			})
+		}
 		for i, e := range a.editors {
 			if e == ed {
 				a.editors = append(a.editors[:i], a.editors[i+1:]...)
@@ -128,6 +160,8 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 }
 
 type editorWin struct {
+	lastW  int // 最近一次非最大化窗口宽高，关闭时存设置
+	lastH  int
 	app    *app
 	tab    *tab
 	win    *mygo.Window

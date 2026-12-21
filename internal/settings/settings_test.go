@@ -261,3 +261,27 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+// 编辑器窗口大小：没存过用默认 900×640，存过按存的，太小钳到下限；
+// 落盘后能读回。
+func TestEditorSizePersist(t *testing.T) {
+	if w, h := EditorSize(0, 0); w != 900 || h != 640 {
+		t.Errorf("默认编辑器大小 = %dx%d", w, h)
+	}
+	if w, h := EditorSize(1200, 800); w != 1200 || h != 800 {
+		t.Errorf("保存的编辑器大小 = %dx%d", w, h)
+	}
+	if w, h := EditorSize(100, 100); w != 480 || h != 320 {
+		t.Errorf("太小应钳到下限 = %dx%d", w, h)
+	}
+	p := filepath.Join(t.TempDir(), "settings.json")
+	s := Default()
+	s.EditorWidth, s.EditorHeight = 1200, 800
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(p)
+	if err != nil || got.EditorWidth != 1200 || got.EditorHeight != 800 {
+		t.Errorf("读回编辑器大小 = %dx%d err=%v", got.EditorWidth, got.EditorHeight, err)
+	}
+}

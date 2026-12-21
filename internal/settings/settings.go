@@ -71,6 +71,9 @@ type Settings struct {
 	TransferConcurrency    int         `json:"transferConcurrency"` // 传输并发数，1..8
 	BottomHidden           bool        `json:"bottomHidden"`        // 底部面板收起，只留页签条
 	Window                 WindowState `json:"window"`
+	// EditorWidth/EditorHeight 内置编辑器上次关闭的窗口大小，0 为默认 900×640。
+	EditorWidth  int `json:"editorWidth,omitempty"`
+	EditorHeight int `json:"editorHeight,omitempty"`
 	// RecentConnections 最近连接过的连接 ID，最新在前（快速连接列表）。
 	RecentConnections []string `json:"recentConnections,omitempty"`
 	// RecentCleared 用户点过「清空」：列表保持空，不兜底列全部连接，
@@ -153,6 +156,8 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 		TransferConcurrency    *int               `json:"transferConcurrency,omitempty"`
 		BottomHidden           *bool              `json:"bottomHidden,omitempty"`
 		Window                 WindowState        `json:"window"`
+		EditorWidth            *int               `json:"editorWidth,omitempty"`
+		EditorHeight           *int               `json:"editorHeight,omitempty"`
 		RecentConnections      []string           `json:"recentConnections,omitempty"`
 		RecentCleared          bool               `json:"recentCleared,omitempty"`
 		CloseConnWindow        *bool              `json:"closeConnWindow,omitempty"`
@@ -185,6 +190,8 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 		TransferConcurrency:    nonDefault(s.TransferConcurrency, d.TransferConcurrency),
 		BottomHidden:           nonDefault(s.BottomHidden, d.BottomHidden),
 		Window:                 s.Window,
+		EditorWidth:            nonDefault(s.EditorWidth, 0),
+		EditorHeight:           nonDefault(s.EditorHeight, 0),
 		RecentConnections:      s.RecentConnections,
 		RecentCleared:          s.RecentCleared,
 		CloseConnWindow:        s.CloseConnWindow,
@@ -422,6 +429,18 @@ func DefaultLayout(winW, winH int) (leftW, bottomH, treeW float32) {
 	bottomH = float32(math.Round(min(250, clamp(float64(winH)*0.40, 180, 250))))
 	treeW = float32(math.Round(min(180, clamp((float64(winW)-float64(leftW))*0.30, 140, 180))))
 	return leftW, bottomH, treeW
+}
+
+// EditorSize 编辑器开窗大小：没存过（0）用默认 900×640，存过按存的，
+// 太小钳到 480×320 下限；上限由开窗时按工作区钳。
+func EditorSize(w, h int) (int, int) {
+	if w <= 0 {
+		w = 900
+	}
+	if h <= 0 {
+		h = 640
+	}
+	return max(w, 480), max(h, 320)
 }
 
 // FitToWorkArea 把窗口大小钳进工作区，小屏幕上默认 1680×1020 不会超出。
