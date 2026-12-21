@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -61,7 +62,8 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 	status := ui.NewSignal("已打开")
 	closed := &atomic.Bool{}
 	ed := &editorWin{alerts: newAlertCenter(), app: a, tab: t, name: name, remote: remote, ending: ending,
-		buf: buf, st: st, lang: lang, status: status, closed: closed}
+		buf: buf, st: st, lang: lang, status: status, closed: closed,
+		baseline: files.ContentHash(textfile.Restore(content, ending))}
 	st.ContextMenu = ed.contextMenu
 	st.OnInput = func(ev editor.InputEvent) bool {
 		if ev.Kind != editor.InputKeyDown {
@@ -160,21 +162,22 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 }
 
 type editorWin struct {
-	lastW  int // 最近一次非最大化窗口宽高，关闭时存设置
-	lastH  int
-	app    *app
-	tab    *tab
-	win    *mygo.Window
-	name   string
-	remote string
-	ending string
-	buf    *editor.Buffer
-	st     *editor.State
-	lang   *editor.Language
-	status *ui.Signal[string]
-	closed *atomic.Bool
-	saving atomic.Bool
-	alerts *alertCenter
+	lastW    int // 最近一次非最大化窗口宽高，关闭时存设置
+	lastH    int
+	app      *app
+	tab      *tab
+	win      *mygo.Window
+	name     string
+	remote   string
+	ending   string
+	buf      *editor.Buffer
+	st       *editor.State
+	lang     *editor.Language
+	status   *ui.Signal[string]
+	closed   *atomic.Bool
+	saving   atomic.Bool
+	alerts   *alertCenter
+	baseline string // 打开/上次保存时远程内容哈希，保存前查冲突（审核 13）
 }
 
 // save 写回远程；closeAfter 为真时保存成功后关窗口。失败弹窗，内容保留。
@@ -195,13 +198,26 @@ func (ed *editorWin) save(closeAfter bool) {
 			return
 		}
 		id := ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
-		err := ed.tab.files.WriteFile(ed.remote, data)
+		err := ed.tab.files.WriteFileChecked(ed.remote, data, ed.baseline)
+		if errors.Is(err, files.ErrRemoteChanged) {
+			// 远程已被改：不静默覆盖，问用户强制覆盖还是取消保留。
+			ed.app.finishTransfer(id, err)
+			mygo.RunOnMain(func() { ed.status.Set("远程文件已被修改，未保存") })
+			if ed.alerts.ask(&alertReq{kind: alertConfirm, title: "远程文件已被修改",
+				body:    ed.name + " 在你打开后被其他人或程序改过。强制覆盖会丢掉那边的修改。",
+				buttons: []alertButton{{label: "取消"}, {label: "强制覆盖", danger: true}}}) != 1 {
+				return
+			}
+			id = ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
+			err = ed.tab.files.WriteFile(ed.remote, data)
+		}
 		ed.app.finishTransfer(id, err)
 		if err != nil {
 			ed.alerts.errorRaw("保存失败 "+ed.name, "内容还在编辑器里，没有丢。", err.Error())
 			mygo.RunOnMain(func() { ed.status.Set("保存失败") })
 			return
 		}
+		ed.baseline = files.ContentHash(data)
 		mygo.RunOnMain(func() {
 			if ed.buf.String() != snapshot {
 				// 保存期间又打了字：那部分没传上去，不标已保存、不关窗口。

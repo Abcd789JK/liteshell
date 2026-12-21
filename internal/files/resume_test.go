@@ -435,3 +435,32 @@ func TestUploadPreservesPerm(t *testing.T) {
 		t.Errorf("上传后权限 = %v err=%v, want 0751", fi.Mode().Perm(), err)
 	}
 }
+
+// 编辑器冲突检测：打开后远程被改，带基线保存不覆盖（审核 13）。
+func TestWriteFileCheckedConflict(t *testing.T) {
+	c := memClient(t)
+	if err := c.WriteFile("/a.conf", []byte("v1")); err != nil {
+		t.Fatal(err)
+	}
+	baseline := ContentHash([]byte("v1"))
+	if err := c.WriteFile("/a.conf", []byte("v2 by other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteFileChecked("/a.conf", []byte("mine"), baseline); !errors.Is(err, ErrRemoteChanged) {
+		t.Fatalf("冲突应返回 ErrRemoteChanged, got %v", err)
+	}
+	cur, _ := c.ReadFile("/a.conf", 1024)
+	if string(cur) != "v2 by other" {
+		t.Errorf("冲突时不应覆盖, 现内容 %q", cur)
+	}
+	// 基线一致正常保存；空基线强制覆盖。
+	if err := c.WriteFileChecked("/a.conf", []byte("mine"), ContentHash(cur)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteFile("/a.conf", []byte("v3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteFileChecked("/a.conf", []byte("forced"), ""); err != nil {
+		t.Fatal(err)
+	}
+}

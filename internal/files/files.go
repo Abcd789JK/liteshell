@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -764,4 +766,29 @@ func (c *Client) WriteFile(remote string, data []byte) error {
 	}
 	c.Invalidate(Parent(remote))
 	return nil
+}
+
+// ErrRemoteChanged 保存前复查发现远程内容与打开时基线不一致。
+var ErrRemoteChanged = errors.New("远程文件已被修改")
+
+// ContentHash 内容指纹（编辑器冲突检测基线）。
+func ContentHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// WriteFileChecked 带冲突检测的 WriteFile：保存前读远程现内容与
+// 打开时基线哈希比对，不一致返回 ErrRemoteChanged 不覆盖（审核 13）。
+// baseline 为空表示不检测（强制覆盖）。
+func (c *Client) WriteFileChecked(remote string, data []byte, baseline string) error {
+	if baseline != "" {
+		cur, err := c.ReadFile(remote, 8<<20)
+		if err != nil {
+			return fmt.Errorf("复查远程文件失败，未保存：%w", err)
+		}
+		if ContentHash(cur) != baseline {
+			return ErrRemoteChanged
+		}
+	}
+	return c.WriteFile(remote, data)
 }
