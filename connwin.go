@@ -566,13 +566,11 @@ func (a *app) quickEmptyButtons() {
 // connPicker 没开标签时的「快速连接」列表：最近连接优先，双击直连；
 // 从未连过列全部，清空后保持空，已删除的不出现。
 func (a *app) connPicker() {
-	// 外边距 8 与连接后终端卡片一致，连接前后右区边缘不跳。
-	ui.Column().Style(fill, s.Background(cWindow), s.Padding(space4)).Children(func() {
-		// 卡片空白点击取消选中，行/连接/清空按钮是内层优先不冒泡。
-		ui.Column().Style(fill, s.Background(cPanel),
-			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
-			s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(15, 23, 42, 0.05)})).OnClick(a.deselectConn).Children(func() {
-			// 内容限宽 700 居中：宽窗时名称列不被拉空，白底卡片仍撑满。
+	// 白底铺满右区，与连接后终端贴边一致，连接前后边缘不跳。
+	ui.Column().Style(fill, s.Background(cPanel)).Children(func() {
+		// 空白点击取消选中，行/连接/清空按钮是内层优先不冒泡。
+		ui.Column().Style(fill).OnClick(a.deselectConn).Children(func() {
+			// 内容限宽 700 居中：宽窗时名称列不被拉空。
 			ui.Row().Style(fill, s.Justify(s.Center)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.MaxWidth(700), s.Height(s.Fill)).Children(func() {
 					ui.Row().Style(s.Height(40), s.Padding(0, space6), s.Gap(space4), s.Align(s.Center),
