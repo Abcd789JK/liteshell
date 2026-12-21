@@ -67,29 +67,11 @@ type tab struct {
 	sessionGen    int                     // 会话代数，旧终端退出回调不误报
 }
 
-type app struct {
-	win        *mygo.Window
-	alertsMain *alertCenter
-	alertsConn *alertCenter
-	alertsKey  *alertCenter
-	alertsSet  *alertCenter
-	editors    []*editorWin
-	cfgPath    string
-	cfgStamp   fileStamp // 配置文件落盘戳，多实例改过就拒绝覆盖（审核 15）
-	cfg        *store.Config
-	known      *knownhosts.Store
-	conns      *ui.Signal[[]store.Connection]
-	selected   *ui.Signal[string]
-	tabs       *ui.Signal[[]*tab]
-	activeTab  *ui.Signal[string]
-	tabSeq     atomic.Int64
+// app 字段按功能域分组（嵌入结构体，访问仍是 a.字段）：
+// core 留主窗口/配置/标签，其余各域一份。
 
-	leftW *ui.Signal[float32]
-	sftpH *ui.Signal[float32]
-	treeW *ui.Signal[float32]
-	// 三个分隔条元素，双击恢复值随窗口大小重算（refreshSplitResets）。
-	leftSplit, bottomSplit, treeSplit *ui.SplitElement
-
+// settingsState 设置与窗口状态。
+type settingsState struct {
 	// 设置与窗口状态
 	setMu             sync.Mutex
 	settings          settings.Settings
@@ -126,7 +108,10 @@ type app struct {
 	setConcurrency    *ui.Signal[int]
 	lastNormal        mygo.Rectangle
 	forceClose        bool
+}
 
+// connMgrState 连接管理/密钥管理窗口状态。
+type connMgrState struct {
 	connWin    *mygo.Window
 	connSearch *ui.Signal[string]
 	recent     *ui.Signal[[]string] // 最近连接 ID，最新在前（快速连接列表）
@@ -163,7 +148,10 @@ type app struct {
 
 	sysInfoOpen *ui.Signal[bool]
 	sysInfoData *ui.Signal[*monitor.SysInfo]
+}
 
+// bottomState 底部面板与传输记录状态。
+type bottomState struct {
 	// 底部面板三页签与传输记录
 	bottomTab         *ui.Signal[int]
 	bottomHidden      *ui.Signal[bool] // 底栏收起，只留页签条
@@ -180,7 +168,10 @@ type app struct {
 	transferJobs      map[int64]*transferJob // 取消/重试入口，按记录 id
 	transferGate      *targetGate            // 同一本地目标下载串行门
 	treeLoading       map[string]bool        // 目录树在飞的层，主线程访问
+}
 
+// formState 连接表单与手输密码状态。
+type formState struct {
 	// 连接表单
 	formOpen          *ui.Signal[bool]
 	formPage          *ui.Signal[int] // 表单左导航页：0 连接，1 代理，2 隧道
@@ -232,7 +223,10 @@ type app struct {
 
 	deleteOpen *ui.Signal[bool]
 	deleteID   string
+}
 
+// filePaneState SFTP 面板状态。
+type filePaneState struct {
 	// SFTP 面板（显示当前标签的那份）
 	filePath         *ui.Signal[string]
 	fileList         *ui.Signal[[]files.Entry]
@@ -272,28 +266,32 @@ type app struct {
 	chmodBits       [9]*ui.Signal[bool] // rwxrwxrwx，特殊位不显示、保存时保留原值
 	chmodCount      *ui.Signal[int]     // 递归项数，-1 未知/统计中
 	chmodConfirm    *ui.Signal[bool]
-	cmdPath         string
-	cmdBroken       bool // commands.json 读不懂时不覆盖
-	cmdGroupsSig    *ui.Signal[[]commands.Group]
-	cmdGroupNames   *ui.Signal[[]string]
-	cmdFormOpen     *ui.Signal[bool]
-	cmdEditGroup    string
-	cmdEditName     string
-	fCmdName        *ui.Signal[string]
-	fCmdBody        *ui.Signal[string]
-	fCmdGroup       *ui.Signal[string]
-	fCmdNewGroup    *ui.Signal[string]
-	fCmdConfirm     *ui.Signal[bool]
-	groupFormOpen   *ui.Signal[bool]
-	groupEditOld    string
-	fGroupName      *ui.Signal[string]
-	cmdDelOpen      *ui.Signal[bool]
-	cmdDelGroup     string
-	cmdDelName      string
-	groupDelOpen    *ui.Signal[bool]
-	groupDelName    string
-	cmdInput        *ui.Signal[string]
-	cmdSelGroup     *ui.Signal[string] // 命令页签选中的分类，空为全部
+}
+
+// cmdState 快捷命令与命令栏状态。
+type cmdState struct {
+	cmdPath       string
+	cmdBroken     bool // commands.json 读不懂时不覆盖
+	cmdGroupsSig  *ui.Signal[[]commands.Group]
+	cmdGroupNames *ui.Signal[[]string]
+	cmdFormOpen   *ui.Signal[bool]
+	cmdEditGroup  string
+	cmdEditName   string
+	fCmdName      *ui.Signal[string]
+	fCmdBody      *ui.Signal[string]
+	fCmdGroup     *ui.Signal[string]
+	fCmdNewGroup  *ui.Signal[string]
+	fCmdConfirm   *ui.Signal[bool]
+	groupFormOpen *ui.Signal[bool]
+	groupEditOld  string
+	fGroupName    *ui.Signal[string]
+	cmdDelOpen    *ui.Signal[bool]
+	cmdDelGroup   string
+	cmdDelName    string
+	groupDelOpen  *ui.Signal[bool]
+	groupDelName  string
+	cmdInput      *ui.Signal[string]
+	cmdSelGroup   *ui.Signal[string] // 命令页签选中的分类，空为全部
 
 	// 命令栏历史与补全
 	cmdHist       *cmdhist.Store
@@ -310,25 +308,36 @@ type app struct {
 	fileAddrEl    ui.Element      // 文件工具栏地址框，F6 轮换焦点用
 	monitorEl     ui.Element      // 监控列详情按钮，F6 轮换焦点用
 	focusZone     int             // F6 当前区：0 终端 1 命令框 2 底栏 3 文件工具栏 4 监控列 5 工具栏
+}
 
+// findState 终端查找条状态。
+type findState struct {
 	// 终端查找条（Ctrl+F）
-	findOpen       *ui.Signal[bool]
-	findQuery      *ui.Signal[string]
-	findStatus     *ui.Signal[string]
-	findTabID      string // 查找作用的标签，切标签时迁移
-	confirmOpen    *ui.Signal[bool]
-	pendingCmd     string
-	monData        *ui.Signal[*monView]
-	monIfaceSel    *ui.Signal[string]
-	monIfaceOpen   *ui.Signal[bool]
-	monIfaces      *ui.Signal[[]string]
-	monDraws       []*ui.Element    // 占用条与历史图，数据变时 Repaint
-	monWake        chan bool        // 唤醒监控立即采集：true 全采（切标签），false 轻采（切网卡）
-	procSortCPU    *ui.Signal[bool] // 进程表按 CPU 排（默认按内存），不落盘
-	monHoverNet    *ui.Signal[int]  // 网络图悬停采样点下标，-1 为无
-	monHoverLat    *ui.Signal[int]  // 延迟图悬停采样点下标，-1 为无
-	tabScroll      *ui.ScrollState  // 标签区横向滚动位置
-	monScroll      *ui.ScrollState  // 以下各滚动区：判溢出给滚动条让位
+	findOpen    *ui.Signal[bool]
+	findQuery   *ui.Signal[string]
+	findStatus  *ui.Signal[string]
+	findTabID   string // 查找作用的标签，切标签时迁移
+	confirmOpen *ui.Signal[bool]
+	pendingCmd  string
+}
+
+// monitorState 监控列状态。
+type monitorState struct {
+	monData      *ui.Signal[*monView]
+	monIfaceSel  *ui.Signal[string]
+	monIfaceOpen *ui.Signal[bool]
+	monIfaces    *ui.Signal[[]string]
+	monDraws     []*ui.Element    // 占用条与历史图，数据变时 Repaint
+	monWake      chan bool        // 唤醒监控立即采集：true 全采（切标签），false 轻采（切网卡）
+	procSortCPU  *ui.Signal[bool] // 进程表按 CPU 排（默认按内存），不落盘
+	monHoverNet  *ui.Signal[int]  // 网络图悬停采样点下标，-1 为无
+	monHoverLat  *ui.Signal[int]  // 延迟图悬停采样点下标，-1 为无
+}
+
+// scrollState 各滚动区状态。
+type scrollState struct {
+	tabScroll      *ui.ScrollState // 标签区横向滚动位置
+	monScroll      *ui.ScrollState // 以下各滚动区：判溢出给滚动条让位
 	diskScroll     *ui.ScrollState
 	sysInfoScroll  *ui.ScrollState
 	setScroll      *ui.ScrollState
@@ -342,9 +351,42 @@ type app struct {
 	quickScroll    *ui.ScrollState
 	formScroll     *ui.ScrollState
 	updScroll      *ui.ScrollState
-	tabRevealed    string                                                           // 上次滚入可见区的激活标签，避免每帧拉回
-	termVer        *ui.Signal[int]                                                  // 重连换终端后递增，终端视图重建
-	reconnectDial  func(store.Connection) (*sshconn.Session, sshconn.Config, error) // 单测注入，空为真拨号
+}
+
+type app struct {
+	win        *mygo.Window
+	alertsMain *alertCenter
+	alertsConn *alertCenter
+	alertsKey  *alertCenter
+	alertsSet  *alertCenter
+	editors    []*editorWin
+	cfgPath    string
+	cfgStamp   fileStamp // 配置文件落盘戳，多实例改过就拒绝覆盖（审核 15）
+	cfg        *store.Config
+	known      *knownhosts.Store
+	conns      *ui.Signal[[]store.Connection]
+	selected   *ui.Signal[string]
+	tabs       *ui.Signal[[]*tab]
+	activeTab  *ui.Signal[string]
+	tabSeq     atomic.Int64
+
+	leftW *ui.Signal[float32]
+	sftpH *ui.Signal[float32]
+	treeW *ui.Signal[float32]
+	// 三个分隔条元素，双击恢复值随窗口大小重算（refreshSplitResets）。
+	leftSplit, bottomSplit, treeSplit *ui.SplitElement
+	settingsState
+	connMgrState
+	bottomState
+	formState
+	filePaneState
+	cmdState
+	findState
+	monitorState
+	scrollState
+	tabRevealed   string                                                           // 上次滚入可见区的激活标签，避免每帧拉回
+	termVer       *ui.Signal[int]                                                  // 重连换终端后递增，终端视图重建
+	reconnectDial func(store.Connection) (*sshconn.Session, sshconn.Config, error) // 单测注入，空为真拨号
 
 	upd *updateState
 
@@ -355,151 +397,210 @@ type app struct {
 func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 	set settings.Settings, setPath string, setBroken bool) *app {
 	a := &app{
-		alertsMain: newAlertCenter(), alertsConn: newAlertCenter(),
-		alertsKey: newAlertCenter(), alertsSet: newAlertCenter(),
-		cfgPath: cfgPath, cfg: cfg, known: known,
-		settings: set, settingsPath: setPath, settingsBroken: setBroken,
-		setPage: ui.NewSignal(0), setVer: ui.NewSignal(0),
-		setTheme: ui.NewSignal(0),
-		setFont:  ui.NewSignal(set.TerminalFontSize), setFontFamily: ui.NewSignal(""),
-		setCursor: ui.NewSignal(0), setScrollback: ui.NewSignal(5000),
-		setCopyOnSelect: ui.NewSignal(false), setRightPaste: ui.NewSignal(false),
-		setTimeout: ui.NewSignal(15), setKeepalive: ui.NewSignal(30),
-		setAutoRecon: ui.NewSignal(false),
-		setInterval:  ui.NewSignal(1), setProcRows: ui.NewSignal(5),
-		setHistPoints: ui.NewSignal(60),
-		setFollow:     ui.NewSignal(set.FollowCd), setShowHidden: ui.NewSignal(true),
-		setDownloadDir: ui.NewSignal(""), setTransferNote: ui.NewSignal(false),
-		setConfirmWindow:  ui.NewSignal(set.ConfirmCloseWindow),
-		setConfirmSession: ui.NewSignal(set.ConfirmCloseSession),
-		setSchemeFollow:   ui.NewSignal(set.SchemeFollowAppearance),
-		setAutoSelect:     ui.NewSignal(set.AutoSelectTab),
-		setDanger:         ui.NewSignal(set.DangerConfirm),
-		setScheme:         ui.NewSignal(set.TerminalScheme),
-		setSchemeOpts:     ui.NewSignalFunc[[]string](nil, nil),
-		setConcurrency:    ui.NewSignal(set.TransferConcurrency),
-		upd:               newUpdateState(),
-		termVer:           ui.NewSignal(0),
-		connSearch:        ui.NewSignal(""),
-		recent:            ui.NewSignalFunc(set.RecentConnections, nil),
-		recentOff:         ui.NewSignal(set.RecentCleared),
-		connecting:        ui.NewSignalFunc[[]string](nil, nil),
-		connShowDeleted:   ui.NewSignal(false),
-		connGroupFilter:   ui.NewSignal("all"),
-		connGroupOptions:  ui.NewSignalFunc[[]string](nil, nil),
-		connCloseAfter:    ui.NewSignal(set.CloseConnAfterConnect()),
-		connSelGroup:      ui.NewSignal(""),
-		expandedGroups:    map[string]bool{},
-		expandedVer:       ui.NewSignal(0),
-		folderFormOpen:    ui.NewSignal(false),
-		fFolderName:       ui.NewSignal(""),
-		folderDelOpen:     ui.NewSignal(false),
-		purgeOpen:         ui.NewSignal(false),
-		keySel:            ui.NewSignal(""),
-		keyVer:            ui.NewSignal(0),
-		keyFormOpen:       ui.NewSignal(false),
-		fKeyName:          ui.NewSignal(""),
-		fKeyFile:          ui.NewSignal(""),
-		fKeyPass:          ui.NewSignal(""),
-		keyDelOpen:        ui.NewSignal(false),
-		closeTabOpen:      ui.NewSignal(false),
-		sysInfoOpen:       ui.NewSignal(false),
-		sysInfoData:       ui.NewSignal[*monitor.SysInfo](nil),
-		cmdSelGroup:       ui.NewSignal(""),
-		conns:             ui.NewSignalFunc(cfg.Connections, nil),
-		selected:          ui.NewSignal(""),
-		tabs:              ui.NewSignalFunc[[]*tab](nil, nil),
-		activeTab:         ui.NewSignal(""),
-		leftW:             ui.NewSignal(set.Window.LeftW),
-		sftpH:             ui.NewSignal(set.Window.BottomH),
-		treeW:             ui.NewSignal(set.Window.TreeW),
-		bottomTab:         ui.NewSignal(bottomFiles),
-		bottomHidden:      ui.NewSignal(set.BottomHidden),
-		treeVer:           ui.NewSignal(0),
-		transfers:         transfers.New(),
-		dropOver:          ui.NewSignal(false),
-		transferList:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
-		finishedTransfers: ui.NewSignal(0),
-		transferUndo:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
-		transferJobs:      map[int64]*transferJob{},
-		treeLoading:       map[string]bool{},
-		formOpen:          ui.NewSignal(false), formPage: ui.NewSignal(0),
-		fName: ui.NewSignal(""), fHost: ui.NewSignal(""),
-		fGroupSel: ui.NewSignal(""), fGroupNew: ui.NewSignal(""),
-		formGroupOptions: ui.NewSignalFunc[[]string](nil, nil),
-		fPort:            ui.NewSignal("22"), fUser: ui.NewSignal("root"), fAuth: ui.NewSignal(0),
-		fNote: ui.NewSignal(""), fPassword: ui.NewSignal(""), fKeyPath: ui.NewSignal(""),
-		fKeySel: ui.NewSignal(""), formKeyOptions: ui.NewSignalFunc[[]string](nil, nil),
-		fJumpSel: ui.NewSignal(""), formJumpOptions: ui.NewSignalFunc[[]string](nil, nil),
-		fProxyType: ui.NewSignal(""), fProxyHost: ui.NewSignal(""), fProxyPort: ui.NewSignal(""),
-		formProxyOptions: ui.NewSignalFunc([]string{"", store.ProxySocks5, store.ProxyHTTP}, nil),
-		fProxyUser:       ui.NewSignal(""), fProxyPassword: ui.NewSignal(""),
-		fwdVer: ui.NewSignal(0), fwdSel: ui.NewSignal(-1),
-		fwdEditOpen: ui.NewSignal(false), fwdEditIdx: -1, fwdEditErr: ui.NewSignal(""),
-		eFwdType: ui.NewSignal(store.ForwardLocal), eFwdListenAddr: ui.NewSignal("127.0.0.1"),
-		eFwdListenPort: ui.NewSignal(""), eFwdTargetAddr: ui.NewSignal(""),
-		eFwdTargetPort: ui.NewSignal(""), eFwdEnabled: ui.NewSignal(true),
-		fwdEditEls:    map[string]ui.Element{},
-		formErr:       ui.NewSignal(""),
-		formEls:       map[string]ui.Element{},
-		pwPromptOpen:  ui.NewSignal(false),
-		pwPromptText:  ui.NewSignal(""),
-		deleteOpen:    ui.NewSignal(false),
-		cmdGroupsSig:  ui.NewSignalFunc[[]commands.Group](nil, nil),
-		cmdGroupNames: ui.NewSignalFunc[[]string](nil, nil),
-		cmdFormOpen:   ui.NewSignal(false),
-		fCmdName:      ui.NewSignal(""), fCmdBody: ui.NewSignal(""),
-		fCmdGroup: ui.NewSignal(""), fCmdNewGroup: ui.NewSignal(""),
-		fCmdConfirm:   ui.NewSignal(false),
-		groupFormOpen: ui.NewSignal(false),
-		fGroupName:    ui.NewSignal(""),
-		cmdDelOpen:    ui.NewSignal(false),
-		groupDelOpen:  ui.NewSignal(false),
-		cmdInput:      ui.NewSignal(""),
-		cmdSuggest:    ui.NewSignalFunc[[]string](nil, nil),
-		cmdHistOpen:   ui.NewSignal(false),
-		cmdHistSel:    ui.NewSignal(0),
-		findOpen:      ui.NewSignal(false),
-		findQuery:     ui.NewSignal(""),
-		findStatus:    ui.NewSignal(""),
-		confirmOpen:   ui.NewSignal(false),
-		monData:       ui.NewSignal[*monView](nil),
-		monWake:       make(chan bool, 1),
-		procSortCPU:   ui.NewSignal(false),
-		monHoverNet:   ui.NewSignal(-1),
-		monHoverLat:   ui.NewSignal(-1),
-		tabScroll:     ui.NewScrollState(),
-		monScroll:     ui.NewScrollState(), diskScroll: ui.NewScrollState(),
-		sysInfoScroll: ui.NewScrollState(), setScroll: ui.NewScrollState(),
-		treeScroll: ui.NewScrollState(), fileScroll: ui.NewScrollState(),
-		transferScroll: ui.NewScrollState(), cmdCatScroll: ui.NewScrollState(),
-		cmdListScroll: ui.NewScrollState(), keyScroll: ui.NewScrollState(),
-		connScroll: ui.NewScrollState(), quickScroll: ui.NewScrollState(),
-		formScroll: ui.NewScrollState(), updScroll: ui.NewScrollState(),
-		monIfaceSel:      ui.NewSignal(set.MonitorIface),
-		monIfaceOpen:     ui.NewSignal(false),
-		monIfaces:        ui.NewSignalFunc[[]string](nil, nil),
-		filePath:         ui.NewSignal(""),
-		fileList:         ui.NewSignalFunc[[]files.Entry](nil, nil),
-		fileSel:          ui.NewSignal(""),
-		fileMsg:          ui.NewSignal("未连接"),
-		fileNotice:       ui.NewSignal(""),
-		fileNoticeDetail: ui.NewSignal(""),
-		fileReady:        ui.NewSignal(false),
-		fileFilter:       ui.NewSignal(""),
-		fileSearch:       ui.NewSignal(false),
-		fileSort:         ui.NewSignal(0),
-		fileOrder:        ui.NewSignal(ui.SortOrder{Column: "name"}),
-		fileColLayout:    ui.NewSignalFunc(ui.TableLayout{Widths: set.FileColumnWidths}, ui.TableLayout.Equal),
-		fileNav:          ui.NewSignal(0),
-		followCd:         ui.NewSignal(set.FollowCd),
-		nameOpen:         ui.NewSignal(false),
-		nameInput:        ui.NewSignal(""),
-		delFileOpen:      ui.NewSignal(false),
-		rmOpen:           ui.NewSignal(false),
-		chmodOpen:        ui.NewSignal(false),
-		chmodCount:       ui.NewSignal(-1),
-		chmodConfirm:     ui.NewSignal(false),
+		alertsMain: newAlertCenter(),
+		alertsConn: newAlertCenter(),
+		alertsKey:  newAlertCenter(),
+		alertsSet:  newAlertCenter(),
+		cfgPath:    cfgPath,
+		cfg:        cfg,
+		known:      known,
+		upd:        newUpdateState(),
+		termVer:    ui.NewSignal(0),
+		conns:      ui.NewSignalFunc(cfg.Connections, nil),
+		selected:   ui.NewSignal(""),
+		tabs:       ui.NewSignalFunc[[]*tab](nil, nil),
+		activeTab:  ui.NewSignal(""),
+		leftW:      ui.NewSignal(set.Window.LeftW),
+		sftpH:      ui.NewSignal(set.Window.BottomH),
+		treeW:      ui.NewSignal(set.Window.TreeW),
+		settingsState: settingsState{
+			settings:          set,
+			settingsPath:      setPath,
+			settingsBroken:    setBroken,
+			setPage:           ui.NewSignal(0),
+			setVer:            ui.NewSignal(0),
+			setTheme:          ui.NewSignal(0),
+			setFont:           ui.NewSignal(set.TerminalFontSize),
+			setFontFamily:     ui.NewSignal(""),
+			setCursor:         ui.NewSignal(0),
+			setScrollback:     ui.NewSignal(5000),
+			setCopyOnSelect:   ui.NewSignal(false),
+			setRightPaste:     ui.NewSignal(false),
+			setTimeout:        ui.NewSignal(15),
+			setKeepalive:      ui.NewSignal(30),
+			setAutoRecon:      ui.NewSignal(false),
+			setInterval:       ui.NewSignal(1),
+			setProcRows:       ui.NewSignal(5),
+			setHistPoints:     ui.NewSignal(60),
+			setFollow:         ui.NewSignal(set.FollowCd),
+			setShowHidden:     ui.NewSignal(true),
+			setDownloadDir:    ui.NewSignal(""),
+			setTransferNote:   ui.NewSignal(false),
+			setConfirmWindow:  ui.NewSignal(set.ConfirmCloseWindow),
+			setConfirmSession: ui.NewSignal(set.ConfirmCloseSession),
+			setSchemeFollow:   ui.NewSignal(set.SchemeFollowAppearance),
+			setAutoSelect:     ui.NewSignal(set.AutoSelectTab),
+			setDanger:         ui.NewSignal(set.DangerConfirm),
+			setScheme:         ui.NewSignal(set.TerminalScheme),
+			setSchemeOpts:     ui.NewSignalFunc[[]string](nil, nil),
+			setConcurrency:    ui.NewSignal(set.TransferConcurrency),
+		},
+		connMgrState: connMgrState{
+			connSearch:       ui.NewSignal(""),
+			recent:           ui.NewSignalFunc(set.RecentConnections, nil),
+			recentOff:        ui.NewSignal(set.RecentCleared),
+			connecting:       ui.NewSignalFunc[[]string](nil, nil),
+			connShowDeleted:  ui.NewSignal(false),
+			connGroupFilter:  ui.NewSignal("all"),
+			connGroupOptions: ui.NewSignalFunc[[]string](nil, nil),
+			connCloseAfter:   ui.NewSignal(set.CloseConnAfterConnect()),
+			connSelGroup:     ui.NewSignal(""),
+			expandedGroups:   map[string]bool{},
+			expandedVer:      ui.NewSignal(0),
+			folderFormOpen:   ui.NewSignal(false),
+			fFolderName:      ui.NewSignal(""),
+			folderDelOpen:    ui.NewSignal(false),
+			purgeOpen:        ui.NewSignal(false),
+			keySel:           ui.NewSignal(""),
+			keyVer:           ui.NewSignal(0),
+			keyFormOpen:      ui.NewSignal(false),
+			fKeyName:         ui.NewSignal(""),
+			fKeyFile:         ui.NewSignal(""),
+			fKeyPass:         ui.NewSignal(""),
+			keyDelOpen:       ui.NewSignal(false),
+			closeTabOpen:     ui.NewSignal(false),
+			sysInfoOpen:      ui.NewSignal(false),
+			sysInfoData:      ui.NewSignal[*monitor.SysInfo](nil),
+		},
+		cmdState: cmdState{
+			cmdSelGroup:   ui.NewSignal(""),
+			cmdGroupsSig:  ui.NewSignalFunc[[]commands.Group](nil, nil),
+			cmdGroupNames: ui.NewSignalFunc[[]string](nil, nil),
+			cmdFormOpen:   ui.NewSignal(false),
+			fCmdName:      ui.NewSignal(""),
+			fCmdBody:      ui.NewSignal(""),
+			fCmdGroup:     ui.NewSignal(""),
+			fCmdNewGroup:  ui.NewSignal(""),
+			fCmdConfirm:   ui.NewSignal(false),
+			groupFormOpen: ui.NewSignal(false),
+			fGroupName:    ui.NewSignal(""),
+			cmdDelOpen:    ui.NewSignal(false),
+			groupDelOpen:  ui.NewSignal(false),
+			cmdInput:      ui.NewSignal(""),
+			cmdSuggest:    ui.NewSignalFunc[[]string](nil, nil),
+			cmdHistOpen:   ui.NewSignal(false),
+			cmdHistSel:    ui.NewSignal(0),
+		},
+		bottomState: bottomState{
+			bottomTab:         ui.NewSignal(bottomFiles),
+			bottomHidden:      ui.NewSignal(set.BottomHidden),
+			treeVer:           ui.NewSignal(0),
+			transfers:         transfers.New(),
+			dropOver:          ui.NewSignal(false),
+			transferList:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
+			finishedTransfers: ui.NewSignal(0),
+			transferUndo:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
+			transferJobs:      map[int64]*transferJob{},
+			treeLoading:       map[string]bool{},
+		},
+		formState: formState{
+			formOpen:         ui.NewSignal(false),
+			formPage:         ui.NewSignal(0),
+			fName:            ui.NewSignal(""),
+			fHost:            ui.NewSignal(""),
+			fGroupSel:        ui.NewSignal(""),
+			fGroupNew:        ui.NewSignal(""),
+			formGroupOptions: ui.NewSignalFunc[[]string](nil, nil),
+			fPort:            ui.NewSignal("22"),
+			fUser:            ui.NewSignal("root"),
+			fAuth:            ui.NewSignal(0),
+			fNote:            ui.NewSignal(""),
+			fPassword:        ui.NewSignal(""),
+			fKeyPath:         ui.NewSignal(""),
+			fKeySel:          ui.NewSignal(""),
+			formKeyOptions:   ui.NewSignalFunc[[]string](nil, nil),
+			fJumpSel:         ui.NewSignal(""),
+			formJumpOptions:  ui.NewSignalFunc[[]string](nil, nil),
+			fProxyType:       ui.NewSignal(""),
+			fProxyHost:       ui.NewSignal(""),
+			fProxyPort:       ui.NewSignal(""),
+			formProxyOptions: ui.NewSignalFunc([]string{"", store.ProxySocks5, store.ProxyHTTP}, nil),
+			fProxyUser:       ui.NewSignal(""),
+			fProxyPassword:   ui.NewSignal(""),
+			fwdVer:           ui.NewSignal(0),
+			fwdSel:           ui.NewSignal(-1),
+			fwdEditOpen:      ui.NewSignal(false),
+			fwdEditIdx:       -1,
+			fwdEditErr:       ui.NewSignal(""),
+			eFwdType:         ui.NewSignal(store.ForwardLocal),
+			eFwdListenAddr:   ui.NewSignal("127.0.0.1"),
+			eFwdListenPort:   ui.NewSignal(""),
+			eFwdTargetAddr:   ui.NewSignal(""),
+			eFwdTargetPort:   ui.NewSignal(""),
+			eFwdEnabled:      ui.NewSignal(true),
+			fwdEditEls:       map[string]ui.Element{},
+			formErr:          ui.NewSignal(""),
+			formEls:          map[string]ui.Element{},
+			pwPromptOpen:     ui.NewSignal(false),
+			pwPromptText:     ui.NewSignal(""),
+			deleteOpen:       ui.NewSignal(false),
+		},
+		findState: findState{
+			findOpen:    ui.NewSignal(false),
+			findQuery:   ui.NewSignal(""),
+			findStatus:  ui.NewSignal(""),
+			confirmOpen: ui.NewSignal(false),
+		},
+		monitorState: monitorState{
+			monData:      ui.NewSignal[*monView](nil),
+			monWake:      make(chan bool, 1),
+			procSortCPU:  ui.NewSignal(false),
+			monHoverNet:  ui.NewSignal(-1),
+			monHoverLat:  ui.NewSignal(-1),
+			monIfaceSel:  ui.NewSignal(set.MonitorIface),
+			monIfaceOpen: ui.NewSignal(false),
+			monIfaces:    ui.NewSignalFunc[[]string](nil, nil),
+		},
+		scrollState: scrollState{
+			tabScroll:      ui.NewScrollState(),
+			monScroll:      ui.NewScrollState(),
+			diskScroll:     ui.NewScrollState(),
+			sysInfoScroll:  ui.NewScrollState(),
+			setScroll:      ui.NewScrollState(),
+			treeScroll:     ui.NewScrollState(),
+			fileScroll:     ui.NewScrollState(),
+			transferScroll: ui.NewScrollState(),
+			cmdCatScroll:   ui.NewScrollState(),
+			cmdListScroll:  ui.NewScrollState(),
+			keyScroll:      ui.NewScrollState(),
+			connScroll:     ui.NewScrollState(),
+			quickScroll:    ui.NewScrollState(),
+			formScroll:     ui.NewScrollState(),
+			updScroll:      ui.NewScrollState(),
+		},
+		filePaneState: filePaneState{
+			filePath:         ui.NewSignal(""),
+			fileList:         ui.NewSignalFunc[[]files.Entry](nil, nil),
+			fileSel:          ui.NewSignal(""),
+			fileMsg:          ui.NewSignal("未连接"),
+			fileNotice:       ui.NewSignal(""),
+			fileNoticeDetail: ui.NewSignal(""),
+			fileReady:        ui.NewSignal(false),
+			fileFilter:       ui.NewSignal(""),
+			fileSearch:       ui.NewSignal(false),
+			fileSort:         ui.NewSignal(0),
+			fileOrder:        ui.NewSignal(ui.SortOrder{Column: "name"}),
+			fileColLayout:    ui.NewSignalFunc(ui.TableLayout{Widths: set.FileColumnWidths}, ui.TableLayout.Equal),
+			fileNav:          ui.NewSignal(0),
+			followCd:         ui.NewSignal(set.FollowCd),
+			nameOpen:         ui.NewSignal(false),
+			nameInput:        ui.NewSignal(""),
+			delFileOpen:      ui.NewSignal(false),
+			rmOpen:           ui.NewSignal(false),
+			chmodOpen:        ui.NewSignal(false),
+			chmodCount:       ui.NewSignal(-1),
+			chmodConfirm:     ui.NewSignal(false),
+		},
 	}
 	for i := range a.chmodBits {
 		a.chmodBits[i] = ui.NewSignal(false)
