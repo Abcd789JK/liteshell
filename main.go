@@ -216,6 +216,7 @@ type formState struct {
 	formEls           map[string]ui.Element // 表单字段元素，校验失败聚焦出错字段
 	pwPromptOpen      *ui.Signal[bool]      // 连接时手输密码弹窗（没存密码/凭据库不可用）
 	pwPromptText      *ui.Signal[string]    // 手输的密码
+	pwPromptSave      *ui.Signal[bool]      // 勾选后保存到系统凭据库
 	pwPromptTitle     string                // 弹窗标题，主线程写
 	pwPromptBody      string                // 弹窗说明，主线程写
 	pwPromptResult    chan string           // 手输结果，空为取消
@@ -542,8 +543,8 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 			formErr:          ui.NewSignal(""),
 			formEls:          map[string]ui.Element{},
 			pwPromptOpen:     ui.NewSignal(false),
-			pwPromptText:     ui.NewSignal(""),
-			deleteOpen:       ui.NewSignal(false),
+			pwPromptText:     ui.NewSignal(""), pwPromptSave: ui.NewSignal(false),
+			deleteOpen: ui.NewSignal(false),
 		},
 		findState: findState{
 			findOpen:    ui.NewSignal(false),

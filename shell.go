@@ -151,18 +151,23 @@ func (a *app) cycleFocus(dir int) {
 
 // promptPassword 连接时手输密码（没存密码或系统凭据库不可用），
 // 后台 goroutine 调用，阻塞等用户输入；取消返回空。
-func (a *app) promptPassword(title, body string) string {
+// 第二个返回值是用户是否勾了保存（保存动作由调用方做）。
+func (a *app) promptPassword(title, body string) (string, bool) {
 	a.pwPromptMu.Lock()
 	defer a.pwPromptMu.Unlock()
 	result := make(chan string, 1)
 	mygo.RunOnMain(func() {
 		a.pwPromptTitle, a.pwPromptBody = title, body
 		a.pwPromptText.Set("")
+		a.pwPromptSave.Set(false)
 		a.pwPromptResult = result
 		focusWindow(a.win)
 		a.pwPromptOpen.Set(true)
 	})
-	return <-result
+	pw := <-result
+	save := false
+	mygo.RunOnMain(func() { save = a.pwPromptSave.Peek() })
+	return pw, pw != "" && save
 }
 
 // passwordPromptDialog 手输密码弹窗，只在主窗口挂一份。
@@ -186,9 +191,10 @@ func (a *app) passwordPromptDialog() {
 		panel.Style(dlgPanel, s.Width(dlgM))
 		ui.Text(a.pwPromptTitle).Style(dlgTitle)
 		ui.Text(a.pwPromptBody).Style(bodyText)
-		ui.TextInput(a.pwPromptText).Password(true).Placeholder("输入密码，不保存").
+		ui.TextInput(a.pwPromptText).Password(true).Placeholder("输入密码").
 			OnSubmit(func() { finish(a.pwPromptText.Peek()) }).Label("密码").
 			Style(inputStyle, s.Width(s.Fill)).AutoFocus()
+		ui.Checkbox(a.pwPromptSave, "保存密码到系统凭据库，下次不用再输")
 		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).OnClick(func() { finish("") })
 			ui.PrimaryButton("连接").Style(dlgBtnPrimary).

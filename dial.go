@@ -127,10 +127,16 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 				return sshconn.Config{}, &dialError{title: "系统凭据库不可用", body: "密码不会改存到文件里。", raw: err.Error()}
 			}
 			// 没存密码或凭据库不可用（Linux 无 Secret Service）就手输，不落盘。
-			pw = a.promptPassword("输入密码",
-				"「"+c.Name+"」没有保存的密码，输入后直接连接，不保存。")
+			var save bool
+			pw, save = a.promptPassword("输入密码",
+				"「"+c.Name+"」没有保存的密码，输入后直接连接。")
 			if pw == "" {
 				return sshconn.Config{}, &dialError{title: "已取消连接", body: "没有输入密码。"}
+			}
+			if save {
+				if err := credstore.Set(c.ID, pw); err != nil {
+					errorDialogRaw("密码没保存上", "本次照常连接，下次还要再输。", err.Error())
+				}
 			}
 		}
 		password = pw
@@ -144,10 +150,16 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 					return sshconn.Config{}, &dialError{title: "还没有保存私钥口令",
 						body: "去密钥管理重新登记并填口令，或手动连接时输入。"}
 				}
-				pw = a.promptPassword("输入私钥口令",
-					"「"+c.Name+"」的私钥有口令，输入后直接连接，不保存。")
+				var save bool
+				pw, save = a.promptPassword("输入私钥口令",
+					"「"+c.Name+"」的私钥有口令，输入后直接连接。")
 				if pw == "" {
 					return sshconn.Config{}, &dialError{title: "已取消连接", body: "没有输入私钥口令。"}
+				}
+				if save {
+					if err := credstore.SetKeyPassphrase(keyID, pw); err != nil {
+						errorDialogRaw("口令没保存上", "本次照常连接，下次还要再输。", err.Error())
+					}
 				}
 			}
 			// 私钥没加密或读不了：口令用不上，拨号时自然会报私钥的问题。
