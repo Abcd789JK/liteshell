@@ -1695,8 +1695,8 @@ func formGroupLabel(v string) string {
 // formKeyLabel 表单密钥下拉的显示名。
 func (a *app) formKeyLabel(v string) string {
 	if v == "" {
-		// 下拉只有 74 宽，长了截断；下面有路径行，「手动」够认。
-		return "手动"
+		// 空值即用下面路径行的密钥文件。
+		return "密钥文件"
 	}
 	if e := a.cfg.FindKey(v); e != nil {
 		return e.Name
@@ -1815,10 +1815,10 @@ func (a *app) formDialog() {
 							colInput("用户名", "用户名", a.fUser, "root")
 							fieldCol("私钥", s.Of(s.Width(160), s.NoShrink(true)), func() {
 								ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
-									// 定宽 74：弹性宽会被下拉的固有最小宽撑破 160 列，挤歪左列。
+									// 定宽 86 装「密钥文件」：弹性宽会被下拉的固有最小宽撑破 160 列。
 									a.formEls["私钥"] = ui.SelectNamed(a.fKeySel, a.formKeyOptions, a.formKeyLabel).Label("私钥").
-										Style(inputStyle, s.Width(74), s.MinWidth(0), s.NoShrink(true))
-									ui.Button("密钥管理").Style(btn, s.Width(80), s.Padding(0), s.NoShrink(true)).OnClick(a.openKeyWindow)
+										Style(inputStyle, s.Width(86), s.MinWidth(0), s.NoShrink(true))
+									ui.Button("密钥管理").Style(btn, s.Width(68), s.Padding(0), s.NoShrink(true)).OnClick(a.openKeyWindow)
 								})
 							})
 						})
@@ -1827,8 +1827,8 @@ func (a *app) formDialog() {
 								ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 									a.formEls["路径"] = ui.TextInput(a.fKeyPath).Placeholder("私钥文件路径").Label("私钥路径").
 										Style(inputStyle, s.Grow(1), s.MinWidth(0), mono)
-									// 与「密钥管理」同宽 80，上下两按钮左边缘对齐。
-									ui.Button("选择…").Style(btn, s.Width(80), s.Padding(0), s.NoShrink(true)).OnClick(a.pickKey)
+									// 与「密钥管理」同宽 68，上下两按钮左边缘对齐。
+									ui.Button("选择…").Style(btn, s.Width(68), s.Padding(0), s.NoShrink(true)).OnClick(a.pickKey)
 								})
 							})
 						})
