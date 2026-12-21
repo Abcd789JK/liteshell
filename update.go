@@ -50,25 +50,29 @@ func (a *app) checkUpdate() {
 		rel, err := update.FetchLatest(context.Background(), "")
 		// 信号图只能在 UI 线程写：goroutine 里直接 Set 会同步重建弹窗，
 		// available 分支重建量大（滚动区+下载按钮），真机直接闪退。
+		status, detail := updateCheckResult(mygo.App.Version(), rel, err)
 		mygo.RunOnMain(func() {
-			if err != nil {
-				u.status.Set("error")
-				if errors.Is(err, update.ErrRateLimited) {
-					u.detail.Set("检查失败，请求太频繁，稍后再试。\n" + err.Error())
-				} else {
-					u.detail.Set("检查失败，网络可能不通，稍后再试。\n" + err.Error())
-				}
-				return
+			if err == nil {
+				u.rel = rel
 			}
-			u.rel = rel
-			if !update.Newer(mygo.App.Version(), rel.Tag) {
-				u.status.Set("latest")
-				u.detail.Set(fmt.Sprintf("当前 %s 已是最新版（最新发布 %s）。", mygo.App.Version(), rel.Tag))
-				return
-			}
-			u.status.Set("available")
+			u.status.Set(status)
+			u.detail.Set(detail)
 		})
 	}()
+}
+
+// updateCheckResult 检查更新结果到弹窗状态的纯映射（可单测，审核 21）。
+func updateCheckResult(cur string, rel *update.Release, err error) (status, detail string) {
+	if err != nil {
+		if errors.Is(err, update.ErrRateLimited) {
+			return "error", "检查失败，请求太频繁，稍后再试。\n" + err.Error()
+		}
+		return "error", "检查失败，网络可能不通，稍后再试。\n" + err.Error()
+	}
+	if !update.Newer(cur, rel.Tag) {
+		return "latest", fmt.Sprintf("当前 %s 已是最新版（最新发布 %s）。", cur, rel.Tag)
+	}
+	return "available", ""
 }
 
 // downloadUpdate 下载选中的包并校验，成功提示手动替换。
