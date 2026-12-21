@@ -56,8 +56,9 @@ type monView struct {
 	latMax    float64
 	latTimes  []time.Time
 
-	disks   []monitor.Disk
-	histCap int
+	disks    []monitor.Disk
+	services []monitor.Service
+	histCap  int
 }
 
 // monState 是每标签的采样状态，只在 monitorLoop 里访问。
@@ -80,10 +81,11 @@ type monState struct {
 	hists    map[string]*ifaceHistState // 按网卡分开记，切换不混图
 	latHist  *monitor.History
 	latTimes []time.Time
-	disks    []monitor.Disk // 上次慢频采到的磁盘，快频轮沿用
-	diskAt   time.Time      // 上次采磁盘的时间，零值为还没采过
-	fails    int            // 连续采集失败次数，成功清零
-	lastGood *monView       // 上次成功快照，失败时继续显示不闪断开态
+	disks    []monitor.Disk    // 上次慢频采到的磁盘，快频轮沿用
+	services []monitor.Service // 上次慢频采到的服务状态，快频轮沿用
+	diskAt   time.Time         // 上次采磁盘的时间，零值为还没采过
+	fails    int               // 连续采集失败次数，成功清零
+	lastGood *monView          // 上次成功快照，失败时继续显示不闪断开态
 }
 
 // diskInterval 磁盘慢频间隔：变化慢，30 秒采一轮够了。
@@ -240,6 +242,43 @@ func (a *app) monitorBody() {
 			}
 			ui.Text(text).Style(s.FontSize(textCaption), s.TextColor(color),
 				s.MaxLines(1), s.Ellipsis("…")).Tooltip(st.Err)
+		}
+	})
+	// 服务状态：慢频采（30 秒），失败红字排前面，最多列 12 个。
+	ui.Dynamic(func() {
+		svcs := a.mon().services
+		if len(svcs) == 0 {
+			return
+		}
+		failed := 0
+		for _, sv := range svcs {
+			if sv.State == "failed" {
+				failed++
+			}
+		}
+		a.monDivider()
+		title := fmt.Sprintf("服务 · %d 运行中", len(svcs)-failed)
+		if failed > 0 {
+			title += fmt.Sprintf(" · %d 失败", failed)
+		}
+		ui.Text(title).Style(smallText, s.MaxLines(1))
+		shown := 0
+		for _, pass := range []bool{true, false} {
+			for _, sv := range svcs {
+				if (sv.State == "failed") != pass || shown >= 12 {
+					continue
+				}
+				shown++
+				color, state := cMuted, "运行中"
+				if sv.State == "failed" {
+					color, state = cRed, "失败"
+				}
+				ui.Text(sv.Name+" · "+state).Style(s.FontSize(textCaption),
+					s.TextColor(color), s.MaxLines(1), s.Ellipsis("…")).TooltipTruncated()
+			}
+		}
+		if len(svcs) > shown {
+			ui.Text(fmt.Sprintf("…还有 %d 个", len(svcs)-shown)).Style(smallText, s.MaxLines(1))
 		}
 	})
 	a.monDivider()
@@ -1092,6 +1131,10 @@ func (a *app) monitorLoop() {
 			}
 		}
 		v.disks = st.disks // 快频轮沿用上次磁盘，不闪烁不清空
+		if cur.HasServices {
+			st.services = cur.Services
+		}
+		v.services = st.services
 		v.histCap = histCap
 		st.fails, st.lastGood = 0, v // 成功清连败计数，过期标注随之消失
 		st.prev, st.prevAt, st.hasPrev = cur, now, true

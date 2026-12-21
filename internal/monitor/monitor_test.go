@@ -632,3 +632,23 @@ func TestHistoryResize(t *testing.T) {
 		t.Errorf("空历史 Resize 后 vals = %v", vals)
 	}
 }
+
+func TestParseServices(t *testing.T) {
+	out := "===STAT===\ncpu  1 2 3 4 5\n===MEM===\nMemTotal: 100 kB\nMemAvailable: 50 kB\n" +
+		"===NET===\n eth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0\n===LOAD===\n0.1 0.2 0.3 1/2 3\n" +
+		"===UPTIME===\n100.0 200.0\n===SVC===\n" +
+		"ssh.service loaded active running OpenBSD Secure Shell server\n" +
+		"bad.service loaded failed failed Bad Service\n" +
+		"notaservice loaded active running x\n"
+	s, err := Parse(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.HasServices || len(s.Services) != 2 {
+		t.Fatalf("services = %+v", s.Services)
+	}
+	if s.Services[0].Name != "ssh" || s.Services[0].State != "running" ||
+		s.Services[1].Name != "bad" || s.Services[1].State != "failed" {
+		t.Fatalf("services = %+v", s.Services)
+	}
+}

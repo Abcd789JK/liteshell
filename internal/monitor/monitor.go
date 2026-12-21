@@ -15,7 +15,9 @@ import (
 func CommandFor(withDisk bool) string {
 	df := ""
 	if withDisk {
-		df = "echo ===DF===; df -Pk; "
+		df = "echo ===DF===; df -Pk; " +
+			"echo ===SVC===; systemctl list-units --type=service --state=running,failed " +
+			"--no-legend --no-pager --plain 2>/dev/null | head -n 100; "
 	}
 	return "echo ===STAT===; cat /proc/stat; " +
 		"echo ===MEM===; cat /proc/meminfo; " +
@@ -56,6 +58,12 @@ type Disk struct {
 	AvailKB         uint64
 }
 
+// Service 是一个 systemd 服务的状态（running/failed）。
+type Service struct {
+	Name  string // 去掉 .service 后缀
+	State string
+}
+
 // Sample 是一次采样的原始计数。
 type Sample struct {
 	CPUTotal, CPUIdle       uint64
@@ -68,6 +76,8 @@ type Sample struct {
 	DiskTotalKB, DiskUsedKB uint64 // 根目录
 	Disks                   []Disk
 	HasDisk                 bool // 本轮带了 DF 段（快频轮没有，沿用上次）
+	Services                []Service
+	HasServices             bool // 本轮带了 SVC 段
 	Procs                   []Proc
 	PageSize                uint64
 }
@@ -132,6 +142,8 @@ func Parse(out string) (Sample, error) {
 				seen |= 16
 			case "DF":
 				s.HasDisk = true
+			case "SVC":
+				s.HasServices = true
 			}
 			continue
 		}
@@ -241,6 +253,23 @@ func Parse(out string) (Sample, error) {
 			if n := parseUint(trimmed); n > 0 {
 				s.PageSize = n
 			}
+		case "SVC":
+			// 行格式: name.service loaded active running 描述...
+			name, idx := scanField(trimmed, 0)
+			if !strings.HasSuffix(name, ".service") {
+				continue
+			}
+			var load, active, sub string
+			load, idx = scanField(trimmed, idx)
+			active, idx = scanField(trimmed, idx)
+			sub, _ = scanField(trimmed, idx)
+			_ = load
+			state := sub
+			if active == "failed" || sub == "failed" {
+				state = "failed"
+			}
+			s.Services = append(s.Services, Service{
+				Name: strings.TrimSuffix(name, ".service"), State: state})
 		case "PROC":
 			idx := 0
 			var nums [4]uint64
