@@ -755,7 +755,9 @@ func (c *Client) WriteFile(remote string, data []byte) error {
 		_ = c.c.Remove(tmp)
 		return err
 	}
-	_ = c.c.Chmod(tmp, ModeFromPerm(perm))
+	if err := c.c.Chmod(tmp, ModeFromPerm(perm)); err != nil {
+		return fmt.Errorf("设置文件权限失败，新内容保留在 %s：%w", tmp, err)
+	}
 	// 替换失败保留临时文件并恢复原文件，不删新内容（见 renameReplace）。
 	if err := renameReplace(c.c, tmp, remote, exists); err != nil {
 		return err

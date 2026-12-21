@@ -15,6 +15,25 @@ import (
 	"github.com/pkg/sftp"
 )
 
+// fsClient 真实文件系统 SFTP server（内存 handler 权限固定，验不了 chmod）。
+func fsClient(t *testing.T) *Client {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	server, err := sftp.NewServer(serverConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.Serve()
+	t.Cleanup(func() { server.Close() })
+	raw, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Wrap(raw)
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
 func memClient(t *testing.T) *Client {
 	t.Helper()
 	clientConn, serverConn := net.Pipe()
@@ -372,5 +391,47 @@ func TestConcurrentDownloadSameTargetSerializes(t *testing.T) {
 	got, err := os.ReadFile(local)
 	if err != nil || string(got) != data {
 		t.Errorf("最终文件不完整: len=%d err=%v", len(got), err)
+	}
+}
+
+// 下载保留远程权限位，.part 期间不放宽（审核 18）。
+func TestDownloadPreservesPerm(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 无 POSIX 权限位")
+	}
+	c := fsClient(t)
+	remote := filepath.Join(t.TempDir(), "key.pem")
+	if err := os.WriteFile(remote, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(remote, 0o600)
+	local := filepath.Join(t.TempDir(), "key.pem")
+	if err := c.DownloadCtx(context.Background(), remote, local, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(local)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("下载后权限 = %v err=%v, want 0600", fi.Mode().Perm(), err)
+	}
+}
+
+// 上传保留本地权限位（审核 18）。
+func TestUploadPreservesPerm(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 无 POSIX 权限位")
+	}
+	c := fsClient(t)
+	local := filepath.Join(t.TempDir(), "run.sh")
+	if err := os.WriteFile(local, []byte("#!/bin/sh\n"), 0o751); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(local, 0o751)
+	remote := filepath.Join(t.TempDir(), "run.sh")
+	if err := c.UploadCtx(context.Background(), local, remote, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(remote)
+	if err != nil || fi.Mode().Perm() != 0o751 {
+		t.Errorf("上传后权限 = %v err=%v, want 0751", fi.Mode().Perm(), err)
 	}
 }

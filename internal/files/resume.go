@@ -100,9 +100,18 @@ func readLocalMeta(part string) (partMeta, bool) {
 	return m, true
 }
 
-func writeLocalMeta(part string, m partMeta) {
-	data, _ := json.Marshal(m)
-	_ = os.WriteFile(part+".meta", data, 0o600)
+// writeLocalMeta 原子写 meta（临时文件改名），写失败返回错误中止传输：
+// meta 与 .part 不一致会造成错误续传拼接，不能忽略。
+func writeLocalMeta(part string, m partMeta) error {
+	data, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	tmp := part + ".meta.tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, part+".meta")
 }
 
 func (c *Client) readRemoteMeta(part string) (partMeta, bool) {
@@ -122,14 +131,25 @@ func (c *Client) readRemoteMeta(part string) (partMeta, bool) {
 	return m, true
 }
 
-func (c *Client) writeRemoteMeta(part string, m partMeta) {
-	data, _ := json.Marshal(m)
-	f, err := c.c.Create(part + ".meta")
+func (c *Client) writeRemoteMeta(part string, m partMeta) error {
+	data, err := json.Marshal(m)
 	if err != nil {
-		return
+		return err
 	}
-	_, _ = f.Write(data)
-	_ = f.Close()
+	tmp := part + ".meta.tmp"
+	f, err := c.c.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	_, statErr := c.c.Stat(part + ".meta")
+	return renameReplace(c.c, tmp, part+".meta", statErr == nil)
 }
 
 // 同一目标的 .part/.meta 只能一个传输在写：重复下载/上传同一目标、
@@ -174,6 +194,14 @@ func lockPartTarget(ctx context.Context, key string) (func(), error) {
 		partLocks.mu.Unlock()
 		return nil, ctx.Err()
 	}
+}
+
+// permOrDefault 权限位为 0（服务器不给）时用 0644，不把文件改成不可读。
+func permOrDefault(m os.FileMode) os.FileMode {
+	if p := m.Perm(); p != 0 {
+		return p
+	}
+	return 0o644
 }
 
 // downKey 下载锁键：同一目标的不同路径写法算同一把锁。
@@ -246,7 +274,6 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 			note("源文件已变化，已从头传输")
 		}
 	}
-	c.writeRemoteMeta(part, metaFor(local, info))
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
 		flag |= os.O_TRUNC
@@ -254,6 +281,12 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	dst, err := c.c.OpenFile(part, flag)
 	if err != nil {
 		return err
+	}
+	// 先截断旧 .part 再写 meta：崩溃窗口里 meta 已换新、part 还是旧源
+	// 内容时，重试会把新源后半拼到旧源前半（审核 12）。
+	if err := c.writeRemoteMeta(part, metaFor(local, info)); err != nil {
+		dst.Close()
+		return fmt.Errorf("写续传记录失败，已中止传输：%w", err)
 	}
 	if offset > 0 {
 		if _, err := src.Seek(offset, io.SeekStart); err != nil {
@@ -271,6 +304,10 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	}
 	if err != nil {
 		return err // .part 保留续传
+	}
+	// 套回本地权限位再改名，chmod 失败中止不覆盖（审核 18）。
+	if err := c.c.Chmod(part, permOrDefault(info.Mode())); err != nil {
+		return fmt.Errorf("设置远程文件权限失败，已中止覆盖：%w", err)
 	}
 	// 改名覆盖：POSIX rename 优先，不支持时备份替换、失败恢复。
 	_, statErr := c.c.Stat(remote)
@@ -307,14 +344,17 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 			note("源文件已变化，已从头传输")
 		}
 	}
-	writeLocalMeta(part, metaFor(remote, info))
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
 		flag |= os.O_TRUNC
 	}
-	dst, err := os.OpenFile(part, flag, 0o644)
+	dst, err := os.OpenFile(part, flag, 0o600)
 	if err != nil {
 		return err
+	}
+	if err := writeLocalMeta(part, metaFor(remote, info)); err != nil {
+		dst.Close()
+		return fmt.Errorf("写续传记录失败，已中止传输：%w", err)
 	}
 	if offset > 0 {
 		if _, err := src.Seek(offset, io.SeekStart); err != nil {
@@ -332,6 +372,10 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	}
 	if err != nil {
 		return err
+	}
+	// 套回远程权限位再改名（.part 先以 0600 建，敏感文件不放宽）。
+	if err := os.Chmod(part, permOrDefault(info.Mode())); err != nil {
+		return fmt.Errorf("设置本地文件权限失败，已中止覆盖：%w", err)
 	}
 	if err := os.Rename(part, local); err != nil {
 		return err
