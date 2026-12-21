@@ -464,3 +464,36 @@ func TestWriteFileCheckedConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 取消打断阻塞读：源一直不回数据时取消应立刻返回（审核 7）。
+type blockingReader struct{ closed chan struct{} }
+
+func (r *blockingReader) Read([]byte) (int, error) {
+	<-r.closed
+	return 0, errors.New("closed")
+}
+func (r *blockingReader) Close() error {
+	select {
+	case <-r.closed:
+	default:
+		close(r.closed)
+	}
+	return nil
+}
+
+func TestCopyCtxCancelInterruptsBlockedRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	src := &blockingReader{closed: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { done <- copyCtx(ctx, &strings.Builder{}, src, 0, 100, nil) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("取消应返回 context.Canceled, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("取消没打断阻塞读")
+	}
+}

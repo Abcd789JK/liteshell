@@ -17,7 +17,23 @@ import (
 type NoteFunc func(string)
 
 // copyCtx 分块拷贝，ctx 取消即停；progress 报含续传偏移的已传/总量。
+// 取消时关掉两端句柄，打断阻塞中的 Read/Write（服务器假死时
+// 只在分块间查 ctx 会无限挂起，审核 7）。
 func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total int64, progress Progress) error {
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-ctx.Done():
+			if c, ok := src.(io.Closer); ok {
+				c.Close()
+			}
+			if c, ok := dst.(io.Closer); ok {
+				c.Close()
+			}
+		case <-stop:
+		}
+	}()
 	buf := make([]byte, 256<<10)
 	done := offset
 	last := time.Time{}
@@ -40,6 +56,9 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			if _, err := dst.Write(buf[:n]); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				return err
 			}
 			done += int64(n)
@@ -53,6 +72,9 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 			return nil
 		}
 		if rerr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return rerr
 		}
 	}

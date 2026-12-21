@@ -542,11 +542,8 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 			if dir == "" {
 				dir = t.fileHome
 			}
-			if fresh {
-				entries, err = t.files.ListFresh(dir)
-			} else {
-				entries, err = t.files.List(dir)
-			}
+			fc := t.filesClient()
+			entries, err = listWithTimeout(t, fc, dir, fresh)
 		}
 		mygo.RunOnMain(func() { a.applyLoadDir(t, dir, entries, err, mode, seq) })
 	}()
@@ -592,6 +589,36 @@ func (a *app) applyLoadDir(t *tab, dir string, entries []files.Entry, err error,
 		a.showFiles()
 	} else if err == nil {
 		a.syncTree(t)
+	}
+}
+
+// listWithTimeout 列目录带 30 秒超时：服务器假死不无限挂起，
+// 超时关掉该标签 SFTP 客户端，下次操作自动重建（审核 7）。
+func listWithTimeout(t *tab, fc *files.Client, dir string, fresh bool) ([]files.Entry, error) {
+	if fc == nil {
+		return nil, fmt.Errorf("连接已断开")
+	}
+	type result struct {
+		entries []files.Entry
+		err     error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		var entries []files.Entry
+		var err error
+		if fresh {
+			entries, err = fc.ListFresh(dir)
+		} else {
+			entries, err = fc.List(dir)
+		}
+		ch <- result{entries, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.entries, r.err
+	case <-time.After(30 * time.Second):
+		t.closeFiles()
+		return nil, fmt.Errorf("列目录超时（30 秒），已重置文件连接，请重试")
 	}
 }
 

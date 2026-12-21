@@ -282,7 +282,7 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 			a.treeLoadFailed(t, dir, err)
 			return
 		}
-		entries, err := t.files.List(dir)
+		entries, err := listWithTimeout(t, t.filesClient(), dir, false)
 		if err != nil {
 			a.treeLoadFailed(t, dir, err)
 			return
