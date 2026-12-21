@@ -23,11 +23,16 @@ import (
 
 // iconBtn 紧凑图标按钮，tooltip 说明用途。
 func (a *app) iconBtn(icon *ui.SVG, tip string, enabled func() bool, onClick func()) {
-	a.iconBtnRef(icon, tip, enabled, onClick, nil)
+	a.iconBtnSized(icon, tip, 15, enabled, onClick, nil)
 }
 
 // iconBtnRef 同 iconBtn，多存一个元素引用（F6 轮换焦点用）。
 func (a *app) iconBtnRef(icon *ui.SVG, tip string, enabled func() bool, onClick func(), ref *ui.Element) {
+	a.iconBtnSized(icon, tip, 15, enabled, onClick, ref)
+}
+
+// iconBtnSized 同 iconBtnRef，图标尺寸可调（文件夹字形偏小，单独放大）。
+func (a *app) iconBtnSized(icon *ui.SVG, tip string, size float64, enabled func() bool, onClick func(), ref *ui.Element) {
 	row := ui.Row()
 	if ref != nil {
 		row.Ref(ref)
@@ -40,7 +45,7 @@ func (a *app) iconBtnRef(icon *ui.SVG, tip string, enabled func() bool, onClick 
 			}
 		}).
 		Children(func() {
-			ui.Icon(iconSized(icon, 15)).Style(s.FontSize(textTitle))
+			ui.Icon(iconSized(icon, size)).Style(s.FontSize(textTitle))
 		})
 }
 
