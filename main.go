@@ -1761,8 +1761,12 @@ func (a *app) formDialog() {
 					})
 					ui.Show(func() bool { return a.fGroupSel.Get() == formGroupNew }, func() {
 						pair(func() {
-							colInput("新文件夹", "新文件夹", a.fGroupNew, "文件夹名")
 							ui.Box().Style(s.Grow(1), s.MinWidth(0))
+							// 新文件夹名放右列，贴着上面的文件夹下拉，左右边缘对齐。
+							fieldCol("新文件夹", s.Of(s.Width(160), s.NoShrink(true)), func() {
+								a.formEls["新文件夹"] = ui.TextInput(a.fGroupNew).Placeholder("文件夹名").Label("新文件夹").
+									Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+							})
 						})
 					})
 					pair(func() {

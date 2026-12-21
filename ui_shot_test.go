@@ -268,6 +268,9 @@ func TestUIShots(t *testing.T) {
 		}
 		a.openForm(&c, "")
 		shot(t, "conn-form", a.connWindowView, 980, 900, "连接", "代理", "隧道", "常规", "名称", "文件夹", "主机", "端口", "备注", "认证", "认证方法", "用户名", "密码", "保存在系统凭据库", "保存")
+		a.fGroupSel.Set(formGroupNew)
+		shot(t, "conn-form-newgroup", a.connWindowView, 980, 900, "新文件夹")
+		a.fGroupSel.Set("")
 		a.formPage.Set(1)
 		shot(t, "conn-form-proxy", a.connWindowView, 980, 900, "代理", "类型", "SOCKS5", "地址", "端口", "用户名", "密码", "跳板机", "保存")
 		a.formPage.Set(2)
