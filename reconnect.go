@@ -391,7 +391,7 @@ func connToggleText(t *tab) string {
 
 // connToggleBtn 命令框外历史按钮后的连接/断开描边按钮，作用于当前标签；无标签不显示。
 // 文字写明动作，图标颜色只作辅助；连接中转圈禁用。
-func (a *app) connToggleBtn() {
+func (a *app) connToggleBtn(pal cmdPalette) {
 	ui.Dynamic(func() {
 		t := a.tabByID(a.activeTab.Get())
 		if t == nil {
@@ -414,13 +414,17 @@ func (a *app) connToggleBtn() {
 		if exited && !reconnecting {
 			tip = reconnectStatusText(false, auto, errText, manual) + "，点此重新连接"
 		}
-		iconColor := cGreen
+		iconColor := pal.green
 		if reconnecting {
-			iconColor = cAccent
+			iconColor = pal.blue
 		} else if exited {
-			iconColor = cRed
+			iconColor = pal.red
 		}
-		row := ui.Row().Style(btn, s.FontSize(textCaption), s.Padding(0, space4),
+		row := ui.Row().Style(btn, s.Height(32), s.Radius(16), s.FontSize(textCaption), s.Padding(0, space5),
+			s.Background(pal.pill), s.BorderColor(pal.border), s.TextColor(pal.fg),
+			s.Hover(s.Background(pal.hover), s.BorderColor(pal.border)),
+			s.Pressed(s.Background(pal.hover)),
+			s.Disabled(s.Background(pal.pill), s.BorderColor(pal.border), s.TextColor(pal.muted)),
 			s.Gap(space2), s.Align(s.Center)).Focusable().Role(ui.RoleButton).
 			Label(label).Tooltip(tip).
 			Disabled(func() bool { return !enabled }).

@@ -6,22 +6,57 @@ import (
 	"strings"
 
 	"github.com/Abcd789JK/liteshell/internal/cmdhist"
+	"github.com/Abcd789JK/liteshell/internal/termscheme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+// cmdPalette 命令区配色：跟终端配色走，命令区像终端的延伸。
+type cmdPalette struct {
+	bg, pill, border, hover s.Color // 区底、胶囊/次按钮底、细边、悬停底
+	fg, muted, cursor       s.Color // 文字、次要文字、>_ 前缀
+	green, red, blue        s.Color // 断开/重连状态图标，取配色 ANSI 色
+}
+
+// cmdColors 按当前终端配色算命令区颜色：区底同终端背景，胶囊深一档，
+// 文字取配色前景；浅色配色时胶囊只压一点，不会出现黑一块。
+func (a *app) cmdColors() cmdPalette {
+	a.setVer.Get() // 配色变了命令区跟着变
+	sch := termscheme.Lookup(a.effectiveScheme(a.getSettings()))
+	bg, fg := s.Hex(sch.Background), s.Hex(sch.Foreground)
+	dark := 0.2126*float32(bg.R)+0.7152*float32(bg.G)+0.0722*float32(bg.B) < 128
+	pillT := float32(0.07)
+	if dark {
+		pillT = 0.38
+	}
+	return cmdPalette{
+		bg: bg, pill: mixColor(bg, s.Hex("#000000"), pillT),
+		border: mixColor(bg, fg, 0.18), hover: mixColor(bg, fg, 0.12),
+		fg: fg, muted: mixColor(bg, fg, 0.55), cursor: s.Hex(sch.Cursor),
+		green: s.Hex(sch.Palette[2]), red: s.Hex(sch.Palette[1]), blue: s.Hex(sch.Palette[4]),
+	}
+}
+
+// mixColor 两色按 t（0~1，偏向 b）混合。
+func mixColor(a, b s.Color, t float32) s.Color {
+	mix := func(x, y uint8) uint8 { return uint8(float32(x) + (float32(y)-float32(x))*t + 0.5) }
+	return s.RGB(mix(a.R, b.R), mix(a.G, b.G), mix(a.B, b.B))
+}
+
 // commandBar 命令输入框（终端列底部，>_ 前缀），回车发到当前标签。
 // 补全列表在输入框上方展开、终端让高，不被底部面板挡住。
 func (a *app) commandBar() {
-	// 独立圆角条：外层窗口底留白与终端卡片左右对齐，条内面板底+细边框。
-	ui.Column().Style(s.Width(s.Fill), s.Padding(space2, space4, space4), s.Gap(space2),
-		s.Background(cWindow)).Children(func() {
+	pal := a.cmdColors()
+	// 融合版：区底与终端同色，输入胶囊深一档浮在里面，整区高 40
+	//（上留 2、胶囊 32、下留 6；上方同色不用多留，下方与底栏隔开）。
+	// 补全列表在命令区上方，左右留 12 与胶囊对齐。
+	ui.Column().Style(s.Width(s.Fill), s.Gap(space2), s.Background(pal.bg)).Children(func() {
 		ui.Dynamic(func() {
 			list := a.cmdSuggest.Get()
 			if len(list) == 0 {
 				return
 			}
-			ui.Column().Style(s.Padding(space2), s.Gap(0), s.Background(cPanel),
+			ui.Column().Style(s.Margin(0, space5, 0, space5), s.Padding(space2), s.Gap(0), s.Background(cPanel),
 				s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusControl),
 				s.Shadow(s.BoxShadow{Y: 6, Blur: 18, Color: s.RGBA(15, 23, 42, 0.12)})).Children(func() {
 				for i, sug := range list {
@@ -45,51 +80,60 @@ func (a *app) commandBar() {
 				}
 			})
 		})
-		// 圆角条内只留输入框和发送；历史/断开/设置在条外右侧一行。
-		ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
-			ui.Row().Style(s.Padding(6, space4), s.Gap(space4), s.Align(s.Center),
-				s.Grow(1), s.MinWidth(0),
-				s.Background(cPanel), s.BorderWidth(1), s.BorderColor(cBorder),
-				s.Radius(radiusControl)).Children(func() {
+		// 输入胶囊、发送、历史、断开、设置同一行，控件同高 32。
+		ui.Row().Style(s.Padding(space1, space5, space3, space5), s.Gap(space4), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Height(32), s.Padding(0, space5), s.Gap(space4), s.Align(s.Center),
+				s.Grow(1), s.MinWidth(0), s.Background(pal.pill),
+				s.BorderWidth(1), s.BorderColor(pal.border), s.Radius(16)).Children(func() {
 				ui.Text(">_").Style(mono, s.FontSize(textBody),
-					s.TextColor(cAccent), s.NoShrink(true))
+					s.TextColor(pal.cursor), s.NoShrink(true))
 				in := ui.TextInput(a.cmdInput).Placeholder("输入命令后回车发送至终端（如 ls -la 或 free -h）")
 				in.Tooltip("回车发送，上下键翻历史，Tab 补全")
 				in.OnSubmit(a.sendInput)
 				in.OnChange(a.cmdTyped)
 				in.OnTextKey(a.cmdKey)
-				// 输入框融进圆角条：去自带边框底色，靠整条边框和光标定位。
-				in.Style(inputStyle, s.Grow(1), s.MinWidth(0), mono,
+				// 输入框去自带边框底色，融进胶囊，靠 >_ 前缀和光标定位。
+				in.Style(inputStyle, s.Grow(1), s.MinWidth(0), mono, s.TextColor(pal.fg),
 					s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0, space2))
 				in.Label("命令输入")
 				in.Ref(&a.cmdInputEl)
-				ui.Button("").Style(btnPrimary, s.Gap(space2), s.Padding(0, space5)).
-					Label("发送").Disabled(func() bool { return a.activeTab.Get() == "" }).
-					OnClick(a.sendInput).Children(func() {
-					ui.Icon(iconSized(iconEnter, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cWhite))
-					ui.Text("发送").Style(s.FontSize(textBody), s.TextColor(cWhite), s.MaxLines(1))
-				})
 			})
-			a.historyButton()
+			ui.Button("").Style(btnPrimary, s.Height(32), s.Radius(16), s.Gap(space2), s.Padding(0, space5)).
+				Label("发送").Disabled(func() bool { return a.activeTab.Get() == "" }).
+				OnClick(a.sendInput).Children(func() {
+				ui.Icon(iconSized(iconEnter, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cWhite))
+				ui.Text("发送").Style(s.FontSize(textBody), s.TextColor(cWhite), s.MaxLines(1))
+			})
+			a.historyButton(pal)
 			// 断开/重连紧跟历史之后，作用于当前标签；设置齿轮最后。
-			a.connToggleBtn()
-			a.iconBtn(iconGear, "设置", func() bool { return true }, a.openSettings)
+			a.connToggleBtn(pal)
+			ui.Row().Style(toolBtn, s.Width(32), s.Height(32), s.Radius(16), s.TextColor(pal.muted),
+				s.Hover(s.Background(pal.hover), s.TextColor(pal.fg)),
+				s.Pressed(s.Background(pal.hover), s.TextColor(pal.fg)),
+				s.Focused(s.Background(pal.hover), s.TextColor(pal.fg))).
+				Focusable().Role(ui.RoleButton).Label("设置").Tooltip("设置").
+				OnClick(a.openSettings).Children(func() {
+				ui.Icon(iconSized(iconGear, 15)).Style(s.FontSize(textTitle))
+			})
 		})
 	})
 }
 
 // historyButton 命令框外右侧的历史按钮：点开在命令框上方弹出最近命令，
 // 点一条只填入不发送；点列表外或 Esc 关闭（Popover 自带）。
-func (a *app) historyButton() {
-	btnEl := ui.Button("").Style(btn, s.Gap(space2)).Label("历史").OnClick(func() {
+func (a *app) historyButton(pal cmdPalette) {
+	btnEl := ui.Button("").Style(btn, s.Height(32), s.Radius(16), s.Gap(space2),
+		s.Background(pal.pill), s.BorderColor(pal.border), s.TextColor(pal.fg),
+		s.Hover(s.Background(pal.hover), s.BorderColor(pal.border)),
+		s.Pressed(s.Background(pal.hover))).Label("历史").OnClick(func() {
 		if !a.cmdHistOpen.Peek() {
 			a.cmdSuggest.Set(nil) // 历史列表和补全下拉不叠着出
 			a.cmdSuggestOff = true
 		}
 		a.cmdHistOpen.Set(!a.cmdHistOpen.Peek())
 	}).Children(func() {
-		ui.Icon(iconSized(iconHistory, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cMuted))
-		ui.Text("历史").Style(s.FontSize(textBody), s.TextColor(cText), s.MaxLines(1))
+		ui.Icon(iconSized(iconHistory, 14)).Style(s.FontSize(textEmphasis), s.TextColor(pal.muted))
+		ui.Text("历史").Style(s.FontSize(textBody), s.TextColor(pal.fg), s.MaxLines(1))
 	})
 	ui.Popover(btnEl, a.cmdHistOpen, func(panel ui.Element) {
 		panel.Style(popoverPanel, s.Width(380), s.MaxHeight(320), s.Padding(space2), s.Gap(0))

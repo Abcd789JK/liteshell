@@ -508,6 +508,18 @@ func TestUIShots(t *testing.T) {
 	withTab.activeTab.Set("t1")
 	shot(t, "main-tab", withTab.view, 1440, 900, "hk", "发送", "历史", "文件", "传输", "命令")
 	shotDark(t, "main-tab-dark", withTab.view, 1440, 900, true, "hk", "发送", "历史")
+	// 浅色终端配色：命令区胶囊跟着配色变浅，不出现黑一块。
+	{
+		lightApp := fakeApp(t)
+		lightApp.settings.TerminalScheme = "solarized-light"
+		lt, err := terminal.New(lightApp.termOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		lightApp.tabs.Set([]*tab{{id: "t1", title: "hk", host: "192.0.2.10", term: lt, exited: ui.NewSignal(false)}})
+		lightApp.activeTab.Set("t1")
+		shot(t, "main-tab-light-scheme", lightApp.view, 1440, 900, "hk", "发送", "历史")
+	}
 	// 终端滚动条不遮末列：喂满屏贴右缘长行，指针悬停终端显滚动条存图看。
 	{
 		tt := ui.NewTester(withTab.view, 1440, 900)

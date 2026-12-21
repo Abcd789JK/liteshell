@@ -1051,13 +1051,13 @@ func (a *app) termPane() {
 			})
 		})
 		a.findBar()
-		// 右松：终端做成圆角卡片，外层窗口底留白 8，卡片内边距 8；
-		// 快速连接态不套卡片，免得白面板被框一圈。
+		// 终端贴边填满右区，不留灰边；文字内边距在终端区里留。
+		// 快速连接态仍是灰底白卡片，免得白面板被框一圈。
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Dynamic(func() s.Attr {
 			if a.activeTab.Get() == "" {
 				return s.Of(s.Padding(0), s.Background(cPanel))
 			}
-			return s.Of(s.Padding(space4, space4, space2), s.Background(cWindow))
+			return s.Of(s.Padding(0), s.Background(cWindow))
 		})).Children(func() {
 			ui.DynamicOn(func() string {
 				ver := 0
@@ -1072,8 +1072,8 @@ func (a *app) termPane() {
 					a.connPicker()
 					return
 				}
-				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(space3)).Children(func() {
-					// 重连中状态条：蓝底转圈。单纯断开不显示横幅，
+				ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Gap(0)).Children(func() {
+					// 重连中状态条：蓝底转圈，贴边整条。单纯断开不显示横幅，
 					// 重连走命令栏「重新连接」按钮或页签右键。
 					ui.Dynamic(func() {
 						reconn := t.reconnecting != nil && t.reconnecting.Get()
@@ -1086,7 +1086,7 @@ func (a *app) termPane() {
 						}
 						msg := reconnectStatusText(reconn, auto, t.reconnectErrNow(), t.manualDiscNow())
 						ui.Row().Style(s.Gap(space3), s.Align(s.Center), s.Padding(6, space4),
-							s.Background(cInfoBg), s.BorderWidth(1), s.BorderColor(cInfoBorder), s.Radius(radiusControl)).Children(func() {
+							s.Background(cInfoBg), s.BorderWidth(0, 0, 1, 0), s.BorderColor(cInfoBorder)).Children(func() {
 							spinner("正在重连")
 							ui.Text(msg).Style(s.FontSize(textCaption), s.TextColor(cAccent), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).Role(ui.RoleStatus)
 							if !reconn && a.canReconnect(t) {
@@ -1096,8 +1096,6 @@ func (a *app) termPane() {
 						})
 					})
 					ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Padding(space4),
-						s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder),
-						s.Shadow(s.BoxShadow{Y: 4, Blur: 14, Color: s.RGBA(15, 23, 42, 0.14)}),
 						s.Dynamic(func() s.Attr {
 							a.setVer.Get() // 配色变了卡片底色跟着变
 							return s.Background(s.Hex(termscheme.Lookup(a.effectiveScheme(a.getSettings())).Background))
