@@ -572,9 +572,9 @@ func (a *app) connPicker() {
 		ui.Column().Style(fill, s.Background(cPanel),
 			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel),
 			s.Shadow(s.BoxShadow{Y: 4, Blur: 16, Color: s.RGBA(15, 23, 42, 0.05)})).OnClick(a.deselectConn).Children(func() {
-			// 内容限宽 720 居中：宽窗时名称列不被拉空，白底卡片仍撑满。
+			// 内容限宽 700 居中：宽窗时名称列不被拉空，白底卡片仍撑满。
 			ui.Row().Style(fill, s.Justify(s.Center)).Children(func() {
-				ui.Column().Style(s.Grow(1), s.Basis(0), s.MaxWidth(720), s.Height(s.Fill)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MaxWidth(700), s.Height(s.Fill)).Children(func() {
 					ui.Row().Style(s.Height(40), s.Padding(0, space6), s.Gap(space4), s.Align(s.Center),
 						s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider)).Children(func() {
 						ui.Text("快速连接").Style(s.FontSize(textEmphasis),
@@ -677,7 +677,7 @@ func (a *app) quickList(list []store.Connection) {
 			path = "/" + c.Group
 		}
 		ui.Row().Style(s.Dynamic(func() s.Attr {
-			base := s.Of(s.Direction(s.Horizontal), s.Height(32), s.Padding(0, space6),
+			base := s.Of(s.Direction(s.Horizontal), s.Height(36), s.Padding(0, space6),
 				s.Gap(space4), s.Align(s.Center), s.Cursor(s.CursorPointer),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
