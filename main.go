@@ -49,7 +49,9 @@ type tab struct {
 	exited    *ui.Signal[bool]
 	chip      ui.Element // 工具栏标签元素，激活时滚入可见区
 
-	// SFTP 状态，每标签一份，懒创建。
+	// SFTP 状态，每标签一份，懒创建。filesMu 保护 files 指针的
+	// 创建/关闭/读取，后台与主线程并发访问不重复建、不读到已关的。
+	filesMu       sync.Mutex
 	files         *files.Client
 	fileDir       string
 	fileHome      string
@@ -1223,10 +1225,7 @@ func (a *app) closeTabUI(t *tab) {
 func (a *app) closeTab(t *tab) {
 	t.autoGen++
 	t.sessionGen++
-	if t.files != nil {
-		t.files.Close()
-		t.files = nil
-	}
+	t.closeFiles()
 	t.term.Close()
 	if t.sess != nil {
 		t.sess.Close()
@@ -2608,9 +2607,7 @@ func main() {
 		})
 		a.win.OnClosed(func() {
 			for _, t := range a.tabs.Peek() {
-				if t.files != nil {
-					t.files.Close()
-				}
+				t.closeFiles()
 				t.term.Close()
 				if t.sess != nil {
 					t.sess.Close()

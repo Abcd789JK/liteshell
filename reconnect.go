@@ -234,10 +234,7 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 		}
 		return
 	}
-	if t.files != nil {
-		t.files.Close()
-		t.files = nil
-	}
+	t.closeFiles()
 	if t.term != nil {
 		t.term.Close() // 旧终端退出回调带旧 gen，不会误报断线
 	}
@@ -334,10 +331,7 @@ func (a *app) disconnectTab(t *tab) bool {
 	t.reconnectErr.Set("")
 	t.reconnects = 0
 	t.exited.Set(true)
-	if t.files != nil {
-		t.files.Close()
-		t.files = nil
-	}
+	t.closeFiles()
 	if t.sess != nil {
 		sess := t.sess
 		go sess.Close() // 关连接触发终端退出回调，manualDisc 挡住自动重连

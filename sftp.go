@@ -595,8 +595,28 @@ func (a *app) applyLoadDir(t *tab, dir string, entries []files.Entry, err error,
 	}
 }
 
+// filesClient 取当前 SFTP 客户端（可能为 nil），并发安全。
+func (t *tab) filesClient() *files.Client {
+	t.filesMu.Lock()
+	defer t.filesMu.Unlock()
+	return t.files
+}
+
+// closeFiles 关闭并清掉 SFTP 客户端（断开/重连时），并发安全。
+func (t *tab) closeFiles() {
+	t.filesMu.Lock()
+	defer t.filesMu.Unlock()
+	if t.files != nil {
+		t.files.Close()
+		t.files = nil
+	}
+}
+
 // ensureFiles 懒创建标签的 SFTP 客户端，后台调用。
+// 持锁创建：文件表与目录树同时首次加载只建一个（审核 6）。
 func (a *app) ensureFiles(t *tab) error {
+	t.filesMu.Lock()
+	defer t.filesMu.Unlock()
 	if t.files != nil {
 		return nil
 	}
@@ -746,14 +766,18 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 	}
 	var left atomic.Int64
 	left.Store(int64(len(jobs)))
+	fc := t.filesClient() // 入队时捕获，排队期间断开不解引用已置 nil 的 t.files
+	if fc == nil {
+		return
+	}
 	for _, j := range jobs {
 		j := j
 		a.queueTransfer(transfers.Upload, j.name, j.local, j.remote, j.size,
 			func(ctx context.Context, id int64) error {
 				if j.isDir {
-					return t.files.UploadDirCtx(ctx, j.local, dir, a.dirProgress(t, "上传", id), a.transferNote(id))
+					return fc.UploadDirCtx(ctx, j.local, dir, a.dirProgress(t, "上传", id), a.transferNote(id))
 				}
-				return t.files.UploadCtx(ctx, j.local, j.remote, a.progress(t, "上传 "+j.name, id), a.transferNote(id))
+				return fc.UploadCtx(ctx, j.local, j.remote, a.progress(t, "上传 "+j.name, id), a.transferNote(id))
 			},
 			func(err error) {
 				if err != nil && !isCancelErr(err) {
@@ -785,6 +809,10 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 				errorDialogRaw("下载失败 "+e.Name, errHuman, err.Error())
 			}
 		}
+		fc := t.filesClient()
+		if fc == nil {
+			return
+		}
 		if e.IsDir {
 			bases := []string{a.getSettings().DownloadDir}
 			if bases[0] == "" {
@@ -805,7 +833,7 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 			base := bases[0]
 			a.queueTransfer(transfers.Download, e.Name, target, remote, 0,
 				func(ctx context.Context, id int64) error {
-					return t.files.DownloadDirCtx(ctx, remote, base, a.dirProgress(t, "下载", id), a.transferNote(id))
+					return fc.DownloadDirCtx(ctx, remote, base, a.dirProgress(t, "下载", id), a.transferNote(id))
 				}, done)
 		} else {
 			local := ""
@@ -827,7 +855,7 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 			}
 			a.queueTransfer(transfers.Download, e.Name, local, remote, e.Size,
 				func(ctx context.Context, id int64) error {
-					return t.files.DownloadCtx(ctx, remote, local, a.progress(t, "下载 "+e.Name, id), a.transferNote(id))
+					return fc.DownloadCtx(ctx, remote, local, a.progress(t, "下载 "+e.Name, id), a.transferNote(id))
 				}, done)
 		}
 	}()
