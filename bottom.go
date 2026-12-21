@@ -968,6 +968,7 @@ func (a *app) servicesPane() {
 					ui.Text(fmt.Sprintf("%d 失败", failed)).
 						Style(s.FontSize(textCaption), s.TextColor(cRed), s.MaxLines(1))
 				}
+				ui.Text("· 每 30 秒刷新").Style(smallText, s.MaxLines(1), s.NoShrink(true))
 				ui.Spacer()
 				ui.Row().Style(searchRow, s.Padding(0, space3), s.Width(220), s.NoShrink(true)).Children(func() {
 					ui.Icon(iconSized(iconSearch, 14)).Style(s.FontSize(textEmphasis), muted, s.NoShrink(true))
@@ -977,7 +978,6 @@ func (a *app) servicesPane() {
 							s.Background(s.Transparent),
 							s.Focused(s.BorderColor(s.Transparent)))
 				})
-				ui.Text("每 30 秒刷新").Style(smallText, s.MaxLines(1), s.NoShrink(true))
 			})
 			query := strings.ToLower(strings.TrimSpace(a.svcSearch.Get()))
 			ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).
