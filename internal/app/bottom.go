@@ -343,6 +343,39 @@ func (a *app) treeLoadFailed(t *tab, snap sessSnap, dir string, err error) {
 	})
 }
 
+// clearFinishedTransfers 清空已结束记录；重试入口暂存供撤销恢复，
+// 新传输开始才丢弃，不丢界面状态。
+func (a *app) clearFinishedTransfers() {
+	removed := a.transfers.ClearFinished()
+	a.transferUndo.Set(removed)
+	a.transferJobsMu.Lock()
+	a.transferUndoJobs = map[int64]*transferJob{}
+	for _, rec := range removed {
+		if job := a.transferJobs[rec.ID]; job != nil {
+			a.transferUndoJobs[rec.ID] = job
+			delete(a.transferJobs, rec.ID)
+		}
+	}
+	a.transferJobsMu.Unlock()
+	a.refreshTransfers()
+}
+
+// undoClearTransfers 撤销清空：记录与重试入口一起恢复。
+func (a *app) undoClearTransfers() {
+	a.transfers.Restore(a.transferUndo.Peek())
+	a.transferUndo.Set(nil)
+	a.transferJobsMu.Lock()
+	if a.transferJobs == nil {
+		a.transferJobs = map[int64]*transferJob{}
+	}
+	for id, job := range a.transferUndoJobs {
+		a.transferJobs[id] = job
+	}
+	a.transferUndoJobs = nil
+	a.transferJobsMu.Unlock()
+	a.refreshTransfers()
+}
+
 // transfersPane 传输页签：表格记录列表，最新在前。
 func (a *app) transfersPane() {
 	var paneEl ui.Element
@@ -351,35 +384,11 @@ func (a *app) transfersPane() {
 			ui.Text("传输记录").Style(paneHead, s.Grow(1))
 			ui.Show(func() bool { return len(a.transferUndo.Get()) > 0 }, func() {
 				ui.Text("已清空").Style(muted, s.FontSize(textCaption))
-				ui.Button("撤销").Style(btnGhost).OnClick(func() {
-					a.transfers.Restore(a.transferUndo.Peek())
-					a.transferUndo.Set(nil)
-					a.transferJobsMu.Lock()
-					for id, job := range a.transferUndoJobs {
-						a.transferJobs[id] = job
-					}
-					a.transferUndoJobs = nil
-					a.transferJobsMu.Unlock()
-					a.refreshTransfers()
-				})
+				ui.Button("撤销").Style(btnGhost).OnClick(a.undoClearTransfers)
 			})
 			ui.Button("清空已完成").Style(btn).
 				Disabled(func() bool { return a.finishedTransfers.Get() == 0 }).
-				OnClick(func() {
-					removed := a.transfers.ClearFinished()
-					a.transferUndo.Set(removed)
-					// 被清记录的重试入口暂存，撤销时恢复；新传输开始才丢弃。
-					a.transferJobsMu.Lock()
-					a.transferUndoJobs = map[int64]*transferJob{}
-					for _, rec := range removed {
-						if job := a.transferJobs[rec.ID]; job != nil {
-							a.transferUndoJobs[rec.ID] = job
-							delete(a.transferJobs, rec.ID)
-						}
-					}
-					a.transferJobsMu.Unlock()
-					a.refreshTransfers()
-				})
+				OnClick(a.clearFinishedTransfers)
 		})
 		ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.transferScroll).Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			ui.Column().Style(s.Gap(0), gutterRight(a.transferScroll, 0)).Children(func() {

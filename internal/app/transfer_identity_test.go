@@ -222,3 +222,65 @@ func TestStartTransferUncancellable(t *testing.T) {
 		t.Fatal("普通传输应可取消")
 	}
 }
+
+// 清空已完成再撤销：失败记录与重试入口一起回来，撤销后真能重试；
+// 清空状态下开始新传输则丢弃撤销暂存。
+func TestClearFinishedUndoRestoresRetry(t *testing.T) {
+	a, tb := transferTestApp(t)
+	attempts := 0
+	var mu sync.Mutex
+	done := make(chan error, 1)
+	a.queueTransfer(tb, transfers.Upload, "up", "/tmp/up", "/up", 0,
+		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
+			mu.Lock()
+			defer mu.Unlock()
+			attempts++
+			if attempts == 1 {
+				return errors.New("断线")
+			}
+			return nil
+		}, func(err error) { done <- err })
+	if err := waitDone(t, done); err == nil {
+		t.Fatal("首次应失败")
+	}
+	rec := recordByName(a, "up")
+	a.clearFinishedTransfers()
+	if len(a.transfers.List()) != 0 {
+		t.Fatal("清空后应无记录")
+	}
+	a.transferJobsMu.Lock()
+	_, inJobs := a.transferJobs[rec.ID]
+	_, inUndo := a.transferUndoJobs[rec.ID]
+	a.transferJobsMu.Unlock()
+	if inJobs || !inUndo {
+		t.Fatal("清空后重试入口应暂存撤销区")
+	}
+	a.undoClearTransfers()
+	if len(a.transfers.List()) != 1 {
+		t.Fatal("撤销后记录应回来")
+	}
+	a.retryTransfer(rec.ID)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		testMainMu.Lock()
+		list := a.transferList.Peek()
+		testMainMu.Unlock()
+		if len(list) > 0 && list[0].ID != rec.ID && list[0].Status == transfers.Done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("撤销后重试未完成")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// 记录被上限淘汰后，对应重试入口被 prune，不只增不减。
+func TestPruneTransferJobsEvictedRecord(t *testing.T) {
+	a, tb := transferTestApp(t)
+	a.transferJobs[9999] = &transferJob{tab: tb, gen: 1, cancel: func() {}}
+	a.pruneTransferJobs()
+	if len(a.transferJobs) != 0 {
+		t.Fatal("不存在记录的 job 应被清理")
+	}
+}

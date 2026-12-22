@@ -206,3 +206,34 @@ func TestEnsureFilesWaiterTimeoutJoinsSameBuild(t *testing.T) {
 		t.Fatalf("构建次数 = %d, want 1", f.count())
 	}
 }
+
+// 构建期间关标签：迟到客户端不安装，登记清掉。
+func TestEnsureFilesCloseTabDuringBuild(t *testing.T) {
+	f := &fakeFilesBuilder{release: make(chan struct{})}
+	installFakeBuilder(t, f)
+	a := &app{}
+	tb := fakeExitedTab()
+	snap := tb.snapshot()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := a.ensureFiles(tb, snap)
+		done <- err
+	}()
+	for f.count() == 0 {
+		runtime.Gosched()
+	}
+	tb.invalidateSnap(true) // 关标签
+	close(f.release)
+	if err := <-done; err == nil {
+		t.Fatal("关标签后构建迟到应报错")
+	}
+	if tb.filesClient() != nil {
+		t.Fatal("关标签后不应安装客户端")
+	}
+	tb.filesMu.Lock()
+	build := tb.filesBuild
+	tb.filesMu.Unlock()
+	if build != nil {
+		t.Fatal("构建登记应已清掉")
+	}
+}
