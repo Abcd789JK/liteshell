@@ -1,10 +1,12 @@
 package sshconn
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -196,5 +198,78 @@ func TestProxyConnsHalfClose(t *testing.T) {
 	resp, err := io.ReadAll(client)
 	if err != nil || string(resp) != "full-response" {
 		t.Fatalf("半关闭后响应被截断：%q %v", resp, err)
+	}
+}
+
+// stdout/stderr 两个流并发写同一缓冲：内容不丢不坏，race 干净。
+func TestLimitedBufferConcurrentWrite(t *testing.T) {
+	var buf limitedBuffer
+	chunkA := bytes.Repeat([]byte("a"), 1024)
+	chunkB := bytes.Repeat([]byte("b"), 1024)
+	var wg sync.WaitGroup
+	for _, chunk := range [][]byte{chunkA, chunkB} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				if _, err := buf.Write(chunk); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if buf.truncated {
+		t.Fatal("未超上限不应标记截断")
+	}
+	if len(buf.buf) != 2*200*1024 {
+		t.Fatalf("并发写入后长度 %d，想要 %d", len(buf.buf), 2*200*1024)
+	}
+	if n := bytes.Count(buf.buf, []byte("a")); n != 200*1024 {
+		t.Fatalf("a 的数量 %d，想要 %d", n, 200*1024)
+	}
+	if n := bytes.Count(buf.buf, []byte("b")); n != 200*1024 {
+		t.Fatalf("b 的数量 %d，想要 %d", n, 200*1024)
+	}
+}
+
+// 客户端没提供无认证方法时回复 05 FF 并终止，不硬选无认证。
+func TestSocksConnectRejectsNoNoAuthMethod(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	errCh := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			errCh <- err
+			return
+		}
+		defer c.Close()
+		_, err = (&Session{}).socksConnect(c)
+		errCh <- err
+	}()
+	c, err := net.DialTimeout("tcp", ln.Addr().String(), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	// 只提供用户名密码认证（0x02），不提供无认证（0x00）。
+	if _, err := c.Write([]byte{5, 1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 2)
+	if _, err := io.ReadFull(c, reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply[0] != 5 || reply[1] != 0xff {
+		t.Fatalf("协商回复 %v，想要 [5 255]", reply)
+	}
+	if err := <-errCh; err == nil {
+		t.Fatal("协商失败应返回错误")
 	}
 }

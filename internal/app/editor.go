@@ -24,7 +24,8 @@ import (
 
 // openEditor 双击/右键编辑远程文本文件。
 func (a *app) openEditor(t *tab, e files.Entry) {
-	if t.files == nil || e.IsDir {
+	fc := t.filesClient()
+	if fc == nil || e.IsDir {
 		return
 	}
 	remote := files.Join(t.fileDir, e.Name)
@@ -36,7 +37,7 @@ func (a *app) openEditor(t *tab, e files.Entry) {
 	}
 	go func() {
 		defer recoverPanic("编辑")
-		data, err := t.files.ReadFile(remote, textfile.MaxSize)
+		data, err := fc.ReadFile(remote, textfile.MaxSize)
 		if err != nil {
 			errorDialogRaw("打开失败 "+e.Name, errHuman, err.Error())
 			return
@@ -46,7 +47,11 @@ func (a *app) openEditor(t *tab, e files.Entry) {
 			return
 		}
 		ending := textfile.Ending(data)
-		mygo.RunOnMain(func() { a.showEditor(t, e.Name, remote, string(data), ending) })
+		mygo.RunOnMain(func() {
+			if t.filesClient() == fc { // 读取期间重连/断开，旧会话内容不再开窗
+				a.showEditor(t, e.Name, remote, string(data), ending)
+			}
+		})
 	}()
 }
 
@@ -193,13 +198,14 @@ func (ed *editorWin) save(closeAfter bool) {
 	go func() {
 		defer recoverPanic("保存")
 		defer ed.saving.Store(false)
-		if ed.tab.files == nil {
+		fc := ed.tab.filesClient()
+		if fc == nil {
 			ed.alerts.error("保存失败", "连接已断开，内容还在编辑器里，复制出来再处理。")
 			mygo.RunOnMain(func() { ed.status.Set("保存失败：连接已断开") })
 			return
 		}
 		id := ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
-		err := ed.tab.files.WriteFileChecked(ed.remote, data, ed.baseline)
+		err := fc.WriteFileChecked(ed.remote, data, ed.baseline)
 		if errors.Is(err, files.ErrRemoteChanged) {
 			// 远程已被改：不静默覆盖，问用户强制覆盖还是取消保留。
 			ed.app.finishTransfer(id, err)
@@ -210,7 +216,7 @@ func (ed *editorWin) save(closeAfter bool) {
 				return
 			}
 			id = ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
-			err = ed.tab.files.WriteFile(ed.remote, data)
+			err = fc.WriteFile(ed.remote, data)
 		}
 		ed.app.finishTransfer(id, err)
 		if err != nil {

@@ -182,7 +182,9 @@ func keepaliveLoop(done <-chan struct{}, interval time.Duration, send func() err
 }
 
 // limitedBuffer 输出上限缓冲：超限截断并记标记。
+// stdout/stderr 两个流并发写同一缓冲，写入要加锁。
 type limitedBuffer struct {
+	mu        sync.Mutex
 	buf       []byte
 	truncated bool
 }
@@ -190,6 +192,8 @@ type limitedBuffer struct {
 const maxCmdOutput = 4 << 20
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if remain := maxCmdOutput - len(b.buf); remain > 0 {
 		if len(p) > remain {
 			b.buf = append(b.buf, p[:remain]...)

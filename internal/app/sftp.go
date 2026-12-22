@@ -9,6 +9,7 @@ import (
 
 	"github.com/Abcd789JK/liteshell/internal/files"
 	"github.com/Abcd789JK/liteshell/internal/settings"
+	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -143,7 +144,7 @@ func (a *app) sftpPane() {
 // navHistory 后退/前进，加载成功才移动历史指针。
 func (a *app) navHistory(back bool) {
 	t := a.active()
-	if t == nil || t.files == nil || t.fileLoading {
+	if t == nil || t.filesClient() == nil || t.fileLoading {
 		return
 	}
 	var dir string
@@ -375,7 +376,7 @@ func (a *app) selectedEntry() (*tab, files.Entry, bool) {
 // gotoPath 路径框回车跳转。
 func (a *app) gotoPath() {
 	t := a.active()
-	if t == nil || t.files == nil {
+	if t == nil || t.filesClient() == nil {
 		return
 	}
 	a.loadDir(t, files.Resolve(a.filePath.Peek(), t.fileDir, t.fileHome))
@@ -420,7 +421,8 @@ func (a *app) showFiles() {
 		a.fileMsg.Set("已断开")
 		a.fileNotice.Set("")
 	default:
-		a.fileReady.Set(t.files != nil)
+		fc := t.filesClient()
+		a.fileReady.Set(fc != nil)
 		entries := t.fileEntries
 		if !a.getSettings().ShowHiddenFiles {
 			entries = nil
@@ -438,7 +440,7 @@ func (a *app) showFiles() {
 		switch {
 		case t.fileLoading:
 			a.fileMsg.Set("加载中…")
-		case t.files == nil:
+		case fc == nil:
 			a.fileMsg.Set("连接 SFTP…")
 			a.loadDir(t, "")
 		default:
@@ -508,43 +510,51 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 	seq := t.fileSeq.Add(1)
 	// 同目录重列（增删改/上传后）也真列，不吃缓存。
 	fresh := mode == navFresh || (dir != "" && dir == t.fileDir)
-	if !fresh && dir != "" && t.files != nil {
-		if entries, ok := t.files.Cached(dir); ok {
+	if fc := t.filesClient(); !fresh && dir != "" && fc != nil {
+		if entries, ok := fc.Cached(dir); ok {
 			// 缓存命中秒开，不闪加载态。
-			a.applyLoadDir(t, dir, entries, nil, mode, seq)
+			a.applyLoadDir(t, dir, t.fileHome, entries, nil, mode, seq)
 			return
 		}
 	}
+	sess, termDir, home := t.sess, t.termDir, t.fileHome
 	go func() {
 		defer recoverPanic("SFTP")
 		mygo.RunOnMain(func() {
-			t.fileLoading = true
-			if a.active() == t {
-				a.fileMsg.Set("加载中…")
+			if t.fileSeq.Load() == seq {
+				t.fileLoading = true
+				if a.active() == t {
+					a.fileMsg.Set("加载中…")
+				}
 			}
 		})
-		err := a.ensureFiles(t)
+		fc, newHome, err := a.ensureFiles(t, sess)
+		if newHome != "" {
+			home = newHome
+		}
 		var entries []files.Entry
 		if err == nil {
 			if dir == "" {
-				dir = t.fileDir
+				dir = termDir
 			}
 			if dir == "" {
-				dir = t.fileHome
+				dir = home
 			}
-			fc := t.filesClient()
 			entries, err = listWithTimeout(t, fc, dir, fresh)
 		}
-		mygo.RunOnMain(func() { a.applyLoadDir(t, dir, entries, err, mode, seq) })
+		mygo.RunOnMain(func() { a.applyLoadDir(t, dir, home, entries, err, mode, seq) })
 	}()
 }
 
 // applyLoadDir 把列目录结果落到标签上，主线程调用。
-func (a *app) applyLoadDir(t *tab, dir string, entries []files.Entry, err error, mode navMode, seq int64) {
+func (a *app) applyLoadDir(t *tab, dir, home string, entries []files.Entry, err error, mode navMode, seq int64) {
 	if t.fileSeq.Load() != seq {
-		return // 已有更新的跳转，这次结果作废
+		return // 已有更新的跳转或已断开/重连，这次结果作废
 	}
 	t.fileLoading = false
+	if home != "" {
+		t.fileHome = home
+	}
 	if err != nil {
 		// 失败不清空当前列表、不跳走，只出提示条。
 		t.fileErr, t.fileErrDetail = dirOpenError(dir, err)
@@ -620,7 +630,9 @@ func (t *tab) filesClient() *files.Client {
 }
 
 // closeFiles 关闭并清掉 SFTP 客户端（断开/重连时），并发安全。
+// 同时作废在途的列目录结果，旧会话数据不回写新会话。
 func (t *tab) closeFiles() {
+	t.fileSeq.Add(1)
 	t.filesMu.Lock()
 	defer t.filesMu.Unlock()
 	if t.files != nil {
@@ -639,33 +651,29 @@ func (t *tab) closeFilesIf(fc *files.Client) {
 	}
 }
 
-// ensureFiles 懒创建标签的 SFTP 客户端，后台调用。
-// 持锁创建：文件表与目录树同时首次加载只建一个。
-func (a *app) ensureFiles(t *tab) error {
+// ensureFiles 懒创建标签的 SFTP 客户端，后台调用。sess 由调用方
+// 在主线程快照传入。持锁创建：文件表与目录树同时首次加载只建一个。
+// 只动 files 指针，不写界面状态；新客户端的家目录随返回值带回，
+// 由调用方回主线程落到标签上。已有客户端时 home 为空。
+func (a *app) ensureFiles(t *tab, sess *sshconn.Session) (*files.Client, string, error) {
 	t.filesMu.Lock()
 	defer t.filesMu.Unlock()
 	if t.files != nil {
-		return nil
+		return t.files, "", nil
 	}
-	c, err := files.New(t.sess.SSHClient())
+	if sess == nil {
+		return nil, "", fmt.Errorf("连接已断开")
+	}
+	c, err := files.New(sess.SSHClient())
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	home, err := c.Home()
 	if err != nil {
 		home = "/"
-		t.fileErr = "读不到远程家目录，先打开根目录"
-		t.fileErrDetail = err.Error()
 	}
-	t.files, t.fileHome = c, home
-	if t.fileDir == "" {
-		if t.termDir != "" {
-			t.fileDir = t.termDir
-		} else {
-			t.fileDir = home
-		}
-	}
-	return nil
+	t.files = c
+	return c, home, nil
 }
 
 // 传树节点目录，文件菜单传当前目录）。
@@ -706,7 +714,11 @@ func (a *app) nameDialog() {
 func (a *app) submitName() {
 	name := strings.TrimSpace(a.nameInput.Peek())
 	t := a.active()
-	if t == nil || t.files == nil || name == "" || strings.Contains(name, "/") {
+	fc := (*files.Client)(nil)
+	if t != nil {
+		fc = t.filesClient()
+	}
+	if t == nil || fc == nil || name == "" || strings.Contains(name, "/") {
 		if name != "" && strings.Contains(name, "/") {
 			errorDialog("名称不合法", "名称里不能有 /，换个名字。")
 		}
@@ -722,17 +734,17 @@ func (a *app) submitName() {
 		var err error
 		switch mode {
 		case "rename":
-			err = t.files.Rename(files.Join(dir, target), files.Join(dir, name))
+			err = fc.Rename(files.Join(dir, target), files.Join(dir, name))
 		case "newfile":
-			if t.files.Exists(files.Join(dir, name)) {
+			if fc.Exists(files.Join(dir, name)) {
 				errorDialog("已存在", name+" 已存在，换个名字。")
 				return
 			}
-			err = t.files.CreateFile(files.Join(dir, name))
+			err = fc.CreateFile(files.Join(dir, name))
 		default:
-			err = t.files.Mkdir(files.Join(dir, name))
+			err = fc.Mkdir(files.Join(dir, name))
 		}
-		if err != nil {
+		if err != nil && t.filesClient() == fc {
 			errorDialogRaw("操作失败", errHuman, err.Error())
 		}
 		mygo.RunOnMain(func() {
@@ -765,9 +777,10 @@ func (a *app) deleteFileDialog() {
 			ui.Button("删除").Style(dlgBtnDanger).OnClick(func() {
 				a.delFileOpen.Set(false)
 				t := a.active()
-				if t == nil || t.files == nil {
+				if t == nil || t.filesClient() == nil {
 					return
 				}
+				fc := t.filesClient()
 				target, dir := a.delTarget, a.delDir
 				if dir == "" {
 					dir = t.fileDir
@@ -779,7 +792,7 @@ func (a *app) deleteFileDialog() {
 				}
 				go func() {
 					defer recoverPanic("删除")
-					if err := t.files.RemoveAll(removed); err != nil {
+					if err := fc.RemoveAll(removed); err != nil && t.filesClient() == fc {
 						errorDialogRaw("删除失败 "+target.Name, errHuman, err.Error())
 					}
 					mygo.RunOnMain(func() { a.afterRemove(t, removed) })
@@ -820,18 +833,23 @@ func (a *app) openChmodIn(e files.Entry, dir string) {
 	a.chmodCount.Set(-1)
 	a.chmodOpen.Set(true)
 	t := a.active()
-	if e.IsDir && t != nil && t.files != nil {
-		name := e.Name
-		go func() {
-			defer recoverPanic("修改权限")
-			n, err := t.files.CountRecursive(files.Join(dir, name))
-			mygo.RunOnMain(func() {
-				if err == nil && a.chmodTarget.Name == name {
-					a.chmodCount.Set(n)
-				}
-			})
-		}()
+	if !e.IsDir || t == nil {
+		return
 	}
+	fc := t.filesClient()
+	if fc == nil {
+		return
+	}
+	name := e.Name
+	go func() {
+		defer recoverPanic("修改权限")
+		n, err := fc.CountRecursive(files.Join(dir, name))
+		mygo.RunOnMain(func() {
+			if err == nil && a.chmodTarget.Name == name && t.filesClient() == fc {
+				a.chmodCount.Set(n)
+			}
+		})
+	}()
 }
 
 func (a *app) chmodDialog() {
@@ -888,7 +906,11 @@ func (a *app) submitChmod() {
 func (a *app) doChmod() {
 	a.chmodOpen.Set(false)
 	t := a.active()
-	if t == nil || t.files == nil {
+	if t == nil {
+		return
+	}
+	fc := t.filesClient()
+	if fc == nil {
 		return
 	}
 	target, dir := a.chmodTarget, a.chmodDir
@@ -901,11 +923,11 @@ func (a *app) doChmod() {
 		defer recoverPanic("修改权限")
 		var err error
 		if recursive {
-			_, err = t.files.ChmodRecursive(files.Join(dir, target.Name), perm)
+			_, err = fc.ChmodRecursive(files.Join(dir, target.Name), perm)
 		} else {
-			err = t.files.Chmod(files.Join(dir, target.Name), perm)
+			err = fc.Chmod(files.Join(dir, target.Name), perm)
 		}
-		if err != nil {
+		if err != nil && t.filesClient() == fc {
 			errorDialogRaw("修改权限失败 "+target.Name, errHuman, err.Error())
 		}
 		a.loadDirMode(t, "", navFresh)

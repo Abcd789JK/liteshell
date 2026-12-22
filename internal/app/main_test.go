@@ -1,7 +1,10 @@
 package app
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/Abcd789JK/liteshell/internal/store"
 
 	"github.com/zalando/go-keyring"
 )
@@ -100,5 +103,35 @@ func TestNormalizeNote(t *testing.T) {
 	}
 	if got := normalizeNote(""); got != "" {
 		t.Fatalf("空备注应保持空，得到 %q", got)
+	}
+}
+
+// 代理设了用户名却没存密码：自动重连不拿空密码硬连，明确报错；
+// 匿名代理照常，已保存的代理密码照常带上。
+func TestResolveOneProxyPasswordMissing(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockRestore()
+	a := &app{}
+	snap := &store.Config{}
+	c := store.Connection{
+		ID: "c1", Name: "测试", Host: "example.com", Port: 22, User: "u",
+		Auth: store.AuthKey, KeyPath: "/tmp/id",
+		ProxyType: "socks5", ProxyHost: "127.0.0.1", ProxyPort: 7890, ProxyUser: "pu",
+	}
+	if _, err := a.resolveOne(snap, c, false); err == nil || !strings.Contains(err.Error(), "代理密码") {
+		t.Fatalf("没存代理密码应报错，得到 %v", err)
+	}
+	anon := c
+	anon.ProxyUser = ""
+	dial, err := a.resolveOne(snap, anon, false)
+	if err != nil || dial.Proxy == nil || dial.Proxy.Password != "" {
+		t.Fatalf("匿名代理应照常组装：%+v %v", dial.Proxy, err)
+	}
+	if err := keyring.Set("LiteShell", "c1:proxy", "pp"); err != nil {
+		t.Fatal(err)
+	}
+	dial, err = a.resolveOne(snap, c, false)
+	if err != nil || dial.Proxy == nil || dial.Proxy.Password != "pp" {
+		t.Fatalf("已保存代理密码应带上：%+v %v", dial.Proxy, err)
 	}
 }

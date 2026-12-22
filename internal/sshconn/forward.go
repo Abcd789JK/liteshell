@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -241,6 +242,10 @@ func (s *Session) socksConnect(c net.Conn) (net.Conn, error) {
 	methods := make([]byte, int(head[1]))
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return nil, err
+	}
+	if !slices.Contains(methods, 0) {
+		c.Write([]byte{5, 0xff})
+		return nil, fmt.Errorf("SOCKS 客户端不支持无认证")
 	}
 	if _, err := c.Write([]byte{5, 0}); err != nil {
 		return nil, err

@@ -42,7 +42,7 @@ func (a *app) uploadFiles() {
 // uploadFilesTo 选本地文件传到指定远程目录（目录树右键用）。
 func (a *app) uploadFilesTo(dir string) {
 	t := a.active()
-	if t == nil || t.files == nil {
+	if t == nil || t.filesClient() == nil {
 		return
 	}
 	go func() {
@@ -60,7 +60,7 @@ func (a *app) uploadFilesTo(dir string) {
 // uploadDirTo 选本地文件夹传到指定远程目录（目录树右键用）。
 func (a *app) uploadDirTo(dir string) {
 	t := a.active()
-	if t == nil || t.files == nil {
+	if t == nil || t.filesClient() == nil {
 		return
 	}
 	go func() {
@@ -95,6 +95,10 @@ func dupUploadIndex(jobs []uploadJob, remote string) int {
 // 先逐个确认覆盖，同批重名目标让用户选留哪份，再全部进并行队列；
 // 都传完刷新一次列表。后台调用。
 func (a *app) uploadPaths(t *tab, dir string, paths []string) {
+	fc := t.filesClient()
+	if fc == nil {
+		return
+	}
 	var jobs []uploadJob
 	for _, local := range paths {
 		info, err := os.Stat(local)
@@ -116,7 +120,7 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 			}
 			continue
 		}
-		exists, exErr := t.files.ExistsErr(remote)
+		exists, exErr := fc.ExistsErr(remote)
 		if exErr != nil {
 			errorDialogRaw("检查远程文件失败", remote+" 是否存在没查清，为防误覆盖已跳过。", exErr.Error())
 			continue
@@ -138,10 +142,7 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 	}
 	var left atomic.Int64
 	left.Store(int64(len(jobs)))
-	fc := t.filesClient() // 入队时捕获，排队期间断开不解引用已置 nil 的 t.files
-	if fc == nil {
-		return
-	}
+	// fc 入队前已捕获，排队期间断开不解引用已置 nil 的 t.files。
 	for _, j := range jobs {
 		j := j
 		a.queueTransfer(transfers.Upload, j.name, j.local, j.remote, j.size,
@@ -170,7 +171,7 @@ func (a *app) downloadEntry(t *tab, e files.Entry) {
 // downloadRemote 下载远程文件或整个文件夹，进并行队列。
 // 落到设置里的下载目录；目录留空时每次弹窗选。
 func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64) {
-	if t.files == nil {
+	if t.filesClient() == nil {
 		return
 	}
 	e := files.Entry{Name: name, IsDir: isDir, Size: size}

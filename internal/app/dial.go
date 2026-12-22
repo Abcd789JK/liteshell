@@ -169,9 +169,27 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 	proxyPassword := ""
 	if c.ProxyType != "" && c.ProxyUser != "" {
 		pw, err := credstore.GetProxyPassword(c.ID)
-		if err != nil && !errors.Is(err, credstore.ErrNotFound) {
-			return sshconn.Config{}, &dialError{title: "读代理密码失败",
-				body: "系统凭据库读不了，去连接表单重填代理密码。", raw: err.Error()}
+		if err != nil {
+			if !allowPrompt {
+				if errors.Is(err, credstore.ErrNotFound) {
+					return sshconn.Config{}, &dialError{title: "还没有保存代理密码",
+						body: "编辑这个连接，把代理密码填上保存，或手动连接时输入。"}
+				}
+				return sshconn.Config{}, &dialError{title: "读代理密码失败",
+					body: "系统凭据库读不了，去连接表单重填代理密码。", raw: err.Error()}
+			}
+			// 没存代理密码或凭据库不可用就手输，和登录密码一致，不拿空密码硬连。
+			var save bool
+			pw, save = a.promptPassword("输入代理密码",
+				"「"+c.Name+"」没有保存的代理密码，输入后直接连接。")
+			if pw == "" {
+				return sshconn.Config{}, &dialError{title: "已取消连接", body: "没有输入代理密码。"}
+			}
+			if save {
+				if err := credstore.SetProxyPassword(c.ID, pw); err != nil {
+					errorDialogRaw("代理密码没保存上", "本次照常连接，下次还要再输。", err.Error())
+				}
+			}
 		}
 		proxyPassword = pw
 	}

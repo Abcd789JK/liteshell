@@ -40,8 +40,9 @@ type tab struct {
 	exited    *ui.Signal[bool]
 	chip      ui.Element // 工具栏标签元素，激活时滚入可见区
 
-	// SFTP 状态，每标签一份，懒创建。filesMu 保护 files 指针的
-	// 创建/关闭/读取，后台与主线程并发访问不重复建、不读到已关的。
+	// SFTP 状态，每标签一份，懒创建。files 指针只在 filesMu 内
+	// 创建/关闭/读取；后台操作先经 filesClient 捕获指针再用，
+	// 捕获后被关闭只会让操作报错，不会空指针。
 	filesMu       sync.Mutex
 	files         *files.Client
 	fileDir       string

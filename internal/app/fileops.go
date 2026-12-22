@@ -68,7 +68,7 @@ func (a *app) fileBlankMenu(m *ui.Menu) {
 func (a *app) fileOpsMenu(m *ui.Menu, ft *fileTarget) {
 	menuStyle(m)
 	t := a.active()
-	ready := a.fileReady.Peek() && t != nil && t.files != nil
+	ready := a.fileReady.Peek() && t != nil && t.filesClient() != nil
 	sel := ready && ft != nil
 	isDir := ft != nil && ft.e.IsDir
 	dir := ""
@@ -127,13 +127,13 @@ func (a *app) treeMenu(m *ui.Menu, t *tab, dir string) {
 	menuStyle(m)
 	a.treeSel = dir
 	a.treeVer.Set(a.treeVer.Peek() + 1)
-	ready := t != nil && t.files != nil
+	ready := t != nil && t.filesClient() != nil
 	root := dir == "/"
 	parent, name := files.Parent(dir), path.Base(dir)
 
 	menuAddIcon(m, "刷新", miRefresh, ready, func() {
-		if t.files != nil {
-			t.files.Invalidate(dir)
+		if fc := t.filesClient(); fc != nil {
+			fc.Invalidate(dir)
 		}
 		if t.tree != nil {
 			t.tree.Invalidate(dir)
@@ -243,7 +243,8 @@ func (a *app) canPaste(t *tab) bool {
 
 // pasteEntry 把复制的项粘到 dir，重名自动加「副本」。
 func (a *app) pasteEntry(t *tab, dir string) {
-	if !a.canPaste(t) || t.files == nil {
+	fc, sess := t.filesClient(), t.sess
+	if !a.canPaste(t) || fc == nil {
 		return
 	}
 	src, name, isDir := a.fileClipPath, a.fileClipName, a.fileClipIsDir
@@ -254,8 +255,8 @@ func (a *app) pasteEntry(t *tab, dir string) {
 	go func() {
 		defer recoverPanic("粘贴")
 		// 经符号链接别名把目录粘进自身：先解析真实路径再比前缀。
-		if isDir && t.sess != nil {
-			out, err := t.sess.RunTimeout("readlink -f -- "+files.ShellQuote(src)+
+		if isDir && sess != nil {
+			out, err := sess.RunTimeout("readlink -f -- "+files.ShellQuote(src)+
 				"; readlink -f -- "+files.ShellQuote(dir), 30*time.Second)
 			if err == nil {
 				lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -269,15 +270,15 @@ func (a *app) pasteEntry(t *tab, dir string) {
 			}
 		}
 		dstName := files.PasteName(name, func(n string) bool {
-			return t.files.Exists(files.Join(dir, n))
+			return fc.Exists(files.Join(dir, n))
 		})
 		dst := files.Join(dir, dstName)
-		if t.files.Exists(dst) {
+		if fc.Exists(dst) {
 			errorDialog("不能粘贴", dst+" 已存在，刷新后再粘贴。")
 			return
 		}
-		out, err := t.sess.RunTimeout(files.CopyCmd(src, dst), 30*time.Minute)
-		t.files.Invalidate(dir)
+		out, err := sess.RunTimeout(files.CopyCmd(src, dst), 30*time.Minute)
+		fc.Invalidate(dir)
 		if err != nil {
 			errorDialogRaw("粘贴失败 "+name, errHuman, strings.TrimSpace(out+"\n"+err.Error()))
 			return
@@ -329,7 +330,7 @@ func packError(verb, out string, err error) error {
 
 // packDownload 服务器打包成 tar.gz 后下载，传完清理临时包。
 func (a *app) packDownload(t *tab, ft fileTarget) {
-	if t.files == nil || t.sess == nil {
+	if t.filesClient() == nil || t.sess == nil {
 		return
 	}
 	name := files.SafeLocalName(ft.e.Name) + ".tar.gz"
@@ -384,7 +385,7 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 
 // packUploadDir 本地文件夹先打成 tar.gz，上传后服务器解压到 dir。
 func (a *app) packUploadDir(t *tab, dir string) {
-	if t.files == nil || t.sess == nil {
+	if t.filesClient() == nil || t.sess == nil {
 		return
 	}
 	go func() {
@@ -397,7 +398,11 @@ func (a *app) packUploadDir(t *tab, dir string) {
 		}
 		local := paths[0]
 		name := filepath.Base(local)
-		if t.files.Exists(files.Join(dir, name)) &&
+		fc, sess := t.filesClient(), t.sess
+		if fc == nil || sess == nil {
+			return
+		}
+		if fc.Exists(files.Join(dir, name)) &&
 			!a.confirm("覆盖远程文件夹？",
 				files.Join(dir, name)+" 已存在，解压会覆盖同名文件，继续？", "覆盖") {
 			return
@@ -409,7 +414,7 @@ func (a *app) packUploadDir(t *tab, dir string) {
 					return err
 				}
 				defer os.Remove(archive)
-				return a.uploadAndExtract(ctx, t, t.filesClient(), t.sess, archive, dir, id)
+				return a.uploadAndExtract(ctx, t, fc, sess, archive, dir, id)
 			},
 			func(err error) {
 				if err != nil && !isCancelErr(err) {
@@ -422,7 +427,7 @@ func (a *app) packUploadDir(t *tab, dir string) {
 
 // packUploadArchive 本地选现成压缩包，上传后服务器解压到 dir。
 func (a *app) packUploadArchive(t *tab, dir string) {
-	if t.files == nil || t.sess == nil {
+	if t.filesClient() == nil || t.sess == nil {
 		return
 	}
 	go func() {
@@ -450,9 +455,10 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 		if info, err := os.Stat(local); err == nil {
 			size = info.Size()
 		}
+		fc, sess := t.filesClient(), t.sess
 		a.queueTransfer(transfers.Upload, name, local, dir, size,
 			func(ctx context.Context, id int64) error {
-				return a.uploadAndExtract(ctx, t, t.filesClient(), t.sess, local, dir, id)
+				return a.uploadAndExtract(ctx, t, fc, sess, local, dir, id)
 			},
 			func(err error) {
 				if err != nil && !isCancelErr(err) {
@@ -625,12 +631,13 @@ func checkArchiveEntries(archive string) error {
 
 // openChmodPath 目录树右键改权限：先查当前权限位再开弹窗。
 func (a *app) openChmodPath(t *tab, dir string) {
-	if t.files == nil {
+	fc := t.filesClient()
+	if fc == nil {
 		return
 	}
 	go func() {
 		defer recoverPanic("修改权限")
-		e, err := t.files.Stat(dir)
+		e, err := fc.Stat(dir)
 		if err != nil {
 			errorDialogRaw("读不到权限", dir+" 的权限读不到。", err.Error())
 			return
