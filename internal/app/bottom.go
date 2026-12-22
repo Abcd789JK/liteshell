@@ -311,8 +311,8 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 		}
 		mygo.RunOnMain(func() {
 			delete(a.treeLoading, key)
-			if t.snapshot().gen != snap.gen {
-				return // 已重连，旧会话的树数据不回写
+			if !a.currentForWriteback(t, snap) {
+				return // 已关标签/重连，旧会话的树数据不回写
 			}
 			if t.tree != nil {
 				t.tree.SetChildren(dir, names)
@@ -327,8 +327,8 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 func (a *app) treeLoadFailed(t *tab, snap sessSnap, dir string, err error) {
 	mygo.RunOnMain(func() {
 		delete(a.treeLoading, t.id+" "+dir)
-		if t.snapshot().gen != snap.gen {
-			return // 已重连，旧会话的失败不回写
+		if !a.currentForWriteback(t, snap) {
+			return // 已关标签/重连，旧会话的失败不回写
 		}
 		if t.tree != nil {
 			t.tree.SetChildren(dir, nil) // 记为已加载空层，避免反复重试
@@ -1028,11 +1028,10 @@ func (a *app) pruneTransferJobs() {
 
 // refreshTransfers 把记录快照送到界面，主线程外调用也安全。
 func (a *app) refreshTransfers() {
-	list := a.transfers.List()
-	finished := a.transfers.FinishedCount()
+	// 快照在主线程闭包内取：并发刷新不会旧列表覆盖新列表。
 	runOnMain(func() {
-		a.transferList.Set(list)
-		a.finishedTransfers.Set(finished)
+		a.transferList.Set(a.transfers.List())
+		a.finishedTransfers.Set(a.transfers.FinishedCount())
 	})
 }
 

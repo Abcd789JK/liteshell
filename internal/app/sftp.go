@@ -519,7 +519,7 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 	snap, termDir, home := t.snapshot(), t.termDir, t.fileHome
 	go func() {
 		defer recoverPanic("SFTP")
-		mygo.RunOnMain(func() {
+		a.onMainIfCurrent(t, snap, func() {
 			if t.fileSeq.Load() == seq {
 				t.fileLoading = true
 				if a.active() == t {
@@ -541,7 +541,7 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 			}
 			entries, err = listWithTimeout(t, fc, dir, fresh)
 		}
-		mygo.RunOnMain(func() { a.applyLoadDir(t, dir, home, entries, err, mode, seq) })
+		a.onMainIfCurrent(t, snap, func() { a.applyLoadDir(t, dir, home, entries, err, mode, seq) })
 	}()
 }
 
@@ -809,7 +809,7 @@ func (a *app) submitName() {
 			errorDialogRaw("操作失败", errHuman, err.Error())
 		}
 		mygo.RunOnMain(func() {
-			if t.tree != nil {
+			if t.tree != nil && t.filesClient() == fc {
 				t.tree.Invalidate(dir)
 				a.loadTreeChildren(t, dir)
 			}
@@ -856,7 +856,11 @@ func (a *app) deleteFileDialog() {
 					if err := fc.RemoveAll(removed); err != nil && t.filesClient() == fc {
 						errorDialogRaw("删除失败 "+target.Name, errHuman, err.Error())
 					}
-					mygo.RunOnMain(func() { a.afterRemove(t, removed) })
+					mygo.RunOnMain(func() {
+						if t.filesClient() == fc {
+							a.afterRemove(t, removed)
+						}
+					})
 				}()
 			})
 		})

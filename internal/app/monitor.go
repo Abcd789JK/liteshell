@@ -846,7 +846,7 @@ func (a *app) showSysInfo() {
 			}
 			return
 		}
-		mygo.RunOnMain(func() {
+		a.onMainIfCurrent(t, snap, func() {
 			a.sysInfoData.Set(&info)
 			a.sysInfoScroll.ScrollTo(0, 0)
 			a.sysInfoOpen.Set(true)
@@ -932,13 +932,20 @@ func (a *app) monitorLoop() {
 		}
 	}()
 	states := map[string]*monState{}
-	show := func(t *tab, v *monView) {
-		mygo.RunOnMain(func() {
-			if t != nil {
-				t.monCache = v
-			}
+	show := func(t *tab, snap sessSnap, v *monView) {
+		if t == nil {
+			mygo.RunOnMain(func() {
+				if a.active() == nil {
+					a.monData.Set(v)
+				}
+			})
+			return
+		}
+		// 存活+代数检查与显示更新同闭包：旧会话采集结果不回写。
+		a.onMainIfCurrent(t, snap, func() {
+			t.monCache = v
 			// 采集期间用户可能已切走：只更新缓存，不抢当前显示
-			if cur := a.active(); (t == nil && cur == nil) || (t != nil && cur == t) {
+			if a.active() == t {
 				a.monData.Set(v)
 			}
 		})
@@ -977,12 +984,13 @@ func (a *app) monitorLoop() {
 				delete(states, id)
 			}
 		}
+		snap := t.snapshot()
 		switch {
 		case t == nil:
-			show(nil, &monView{})
+			show(nil, sessSnap{}, &monView{})
 			continue
 		case t.exited.Peek():
-			show(t, &monView{host: t.host, status: "已断开"})
+			show(t, snap, &monView{host: t.host, status: "已断开"})
 			continue
 		}
 		if a.followCd.Peek() && !light {
@@ -1000,21 +1008,20 @@ func (a *app) monitorLoop() {
 		// 磁盘慢频：首轮/切标签全采，之后 30 秒一轮，其余轮不跑 df。
 		withDisk := forceDisk || st.diskAt.IsZero() || time.Since(st.diskAt) >= diskInterval
 		start := time.Now()
-		snap := t.snapshot()
 		if snap.sess == nil {
-			show(t, &monView{host: t.host, status: "已断开"})
+			show(t, snap, &monView{host: t.host, status: "已断开"})
 			continue
 		}
 		out, err := snap.sess.Run(monitor.CommandFor(withDisk))
 		latency := time.Since(start)
 		if err != nil {
 			// 偶发失败/超时保留上次数据，不打回未连接占位闪 1-2 秒。
-			show(t, st.failView(t.host))
+			show(t, snap, st.failView(t.host))
 			continue
 		}
 		cur, err := monitor.Parse(out)
 		if err != nil {
-			show(t, st.failView(t.host))
+			show(t, snap, st.failView(t.host))
 			continue
 		}
 		for _, h := range st.hists {
@@ -1111,7 +1118,7 @@ func (a *app) monitorLoop() {
 		for _, i := range cur.Ifaces {
 			ifaces = append(ifaces, i.Name)
 		}
-		mygo.RunOnMain(func() {
+		a.onMainIfCurrent(t, snap, func() {
 			t.monCache, t.monIfaces = v, ifaces
 			if a.active() != t {
 				return // 已切走，只留缓存

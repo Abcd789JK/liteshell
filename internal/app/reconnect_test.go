@@ -232,3 +232,26 @@ func TestSessSnapInvalidateAndWriteback(t *testing.T) {
 		t.Fatal("关标签后回写应被挡下")
 	}
 }
+
+// onMainIfCurrent 真执行路径：当前代数放行，换代数/关标签后旧回写不执行。
+func TestOnMainIfCurrentExecutesOnlyCurrent(t *testing.T) {
+	a, tb := transferTestApp(t)
+	a.tabs = ui.NewSignalFunc[[]*tab]([]*tab{tb}, nil)
+	snap := tb.snapshot()
+	ran := 0
+	a.onMainIfCurrent(tb, snap, func() { ran++ })
+	if ran != 1 {
+		t.Fatal("当前代数回写应执行")
+	}
+	tb.invalidateSnap(false)
+	a.onMainIfCurrent(tb, snap, func() { ran++ })
+	if ran != 1 {
+		t.Fatal("旧代数回写不应执行")
+	}
+	cur := tb.snapshot()
+	tb.invalidateSnap(true)
+	a.onMainIfCurrent(tb, cur, func() { ran++ })
+	if ran != 1 {
+		t.Fatal("关标签后回写不应执行")
+	}
+}

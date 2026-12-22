@@ -222,7 +222,7 @@ func (a *app) rmDialog() {
 					if err != nil {
 						errorDialogRaw("快速删除失败", errHuman, strings.TrimSpace(out+"\n"+err.Error()))
 					}
-					mygo.RunOnMain(func() { a.afterRemove(t, p) })
+					a.onMainIfCurrent(t, snap, func() { a.afterRemove(t, p) })
 				}()
 			})
 		})
@@ -627,6 +627,7 @@ func checkArchiveEntries(archive string) error {
 
 // openChmodPath 目录树右键改权限：先查当前权限位再开弹窗。
 func (a *app) openChmodPath(t *tab, dir string) {
+	snap := t.snapshot()
 	fc := t.filesClient()
 	if fc == nil {
 		return
@@ -642,6 +643,6 @@ func (a *app) openChmodPath(t *tab, dir string) {
 		if dir == "/" {
 			e.Name = "/"
 		}
-		mygo.RunOnMain(func() { a.openChmodIn(e, files.Parent(dir)) })
+		a.onMainIfCurrent(t, snap, func() { a.openChmodIn(e, files.Parent(dir)) })
 	}()
 }
