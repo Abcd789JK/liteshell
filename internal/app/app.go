@@ -45,6 +45,8 @@ type tab struct {
 	// 捕获后被关闭只会让操作报错，不会空指针。
 	filesMu       sync.Mutex
 	files         *files.Client
+	filesGen      int64           // 已安装客户端所属会话代数
+	filesBuild    *filesBuildCall // 进行中的构建任务，同代数只一个
 	fileDir       string
 	fileHome      string
 	fileEntries   []files.Entry

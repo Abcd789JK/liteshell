@@ -9,7 +9,6 @@ import (
 
 	"github.com/Abcd789JK/liteshell/internal/files"
 	"github.com/Abcd789JK/liteshell/internal/settings"
-	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -517,7 +516,7 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 			return
 		}
 	}
-	sess, termDir, home := t.snapshot().sess, t.termDir, t.fileHome
+	snap, termDir, home := t.snapshot(), t.termDir, t.fileHome
 	go func() {
 		defer recoverPanic("SFTP")
 		mygo.RunOnMain(func() {
@@ -528,7 +527,7 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 				}
 			}
 		})
-		fc, newHome, err := a.ensureFiles(t, sess)
+		fc, newHome, err := a.ensureFiles(t, snap)
 		if newHome != "" {
 			home = newHome
 		}
@@ -638,6 +637,7 @@ func (t *tab) closeFiles() {
 	if t.files != nil {
 		t.files.Close()
 		t.files = nil
+		t.filesGen = 0
 	}
 }
 
@@ -648,32 +648,93 @@ func (t *tab) closeFilesIf(fc *files.Client) {
 	if t.files == fc && fc != nil {
 		fc.Close()
 		t.files = nil
+		t.filesGen = 0
 	}
 }
 
-// ensureFiles 懒创建标签的 SFTP 客户端，后台调用。sess 由调用方
-// 在主线程快照传入。持锁创建：文件表与目录树同时首次加载只建一个。
-// 只动 files 指针，不写界面状态；新客户端的家目录随返回值带回，
-// 由调用方回主线程落到标签上。已有客户端时 home 为空。
-func (a *app) ensureFiles(t *tab, sess *sshconn.Session) (*files.Client, string, error) {
-	t.filesMu.Lock()
-	defer t.filesMu.Unlock()
-	if t.files != nil {
-		return t.files, "", nil
-	}
-	if sess == nil {
+// filesBuildCall 一次 SFTP 客户端构建任务：同标签同代数只跑一个，
+// 并发调用者加入等待。构建超时后登记保留到构建真退出，重复触发
+// 不积累 goroutine；迟到完成只清自己的登记，不碰新一轮。
+type filesBuildCall struct {
+	gen  int64
+	done chan struct{}
+	fc   *files.Client
+	home string
+	err  error
+}
+
+// ensureFilesTimeout 建 SFTP 客户端与等待上限，与列目录超时一致。
+var ensureFilesTimeout = 30 * time.Second
+
+// buildFilesClient 真正建客户端，单测可注入假构建器。
+var buildFilesClient = func(snap sessSnap) (*files.Client, string, error) {
+	return files.NewTimeout(snap.sess.SSHClient(), ensureFilesTimeout)
+}
+
+// ensureFiles 懒创建标签的 SFTP 客户端，后台调用。snap 由调用方
+// 捕获传入。锁外构建、锁内安装，安装时查标签未关、代数未变、
+// 无同代数已装客户端；不满足就关掉新建的。已有客户端时 home 为空。
+func (a *app) ensureFiles(t *tab, snap sessSnap) (*files.Client, string, error) {
+	if snap.sess == nil || snap.closed {
 		return nil, "", fmt.Errorf("连接已断开")
 	}
-	c, err := files.New(sess.SSHClient())
-	if err != nil {
-		return nil, "", err
+	t.filesMu.Lock()
+	if t.files != nil && t.filesGen == snap.gen {
+		fc := t.files
+		t.filesMu.Unlock()
+		return fc, "", nil
 	}
-	home, err := c.Home()
-	if err != nil {
-		home = "/"
+	if t.files != nil { // 旧代数残留客户端，不返回也不留着
+		t.files.Close()
+		t.files, t.filesGen = nil, 0
 	}
-	t.files = c
-	return c, home, nil
+	call := t.filesBuild
+	if call == nil || call.gen != snap.gen {
+		call = &filesBuildCall{gen: snap.gen, done: make(chan struct{})}
+		t.filesBuild = call
+		go a.runFilesBuild(t, snap, call)
+	}
+	t.filesMu.Unlock()
+	timer := time.NewTimer(ensureFilesTimeout)
+	defer timer.Stop()
+	select {
+	case <-call.done:
+		return call.fc, call.home, call.err
+	case <-timer.C:
+		// 构建还在跑（可能卡在 NewSession），登记保留，后续调用
+		// 加入同一次构建，不另起 goroutine。
+		return nil, "", fmt.Errorf("连接 SFTP 超时，请重试")
+	}
+}
+
+// runFilesBuild 构建 goroutine：建好后锁内三重检查安装，
+// 结果写入 call 后关 done 唤醒等待者。
+func (a *app) runFilesBuild(t *tab, snap sessSnap, call *filesBuildCall) {
+	defer recoverPanic("SFTP 连接")
+	fc, home, err := buildFilesClient(snap)
+	t.filesMu.Lock()
+	if err == nil {
+		cur := t.snapshot()
+		switch {
+		case cur.closed || cur.gen != snap.gen:
+			fc.Close() // 已换会话/关标签，迟到客户端不安装
+			fc, home, err = nil, "", fmt.Errorf("连接已断开")
+		case t.files != nil && t.filesGen == snap.gen:
+			fc.Close() // 已有同代数客户端，用现成的
+			fc, home = t.files, ""
+		default:
+			if t.files != nil {
+				t.files.Close()
+			}
+			t.files, t.filesGen = fc, snap.gen
+		}
+	}
+	call.fc, call.home, call.err = fc, home, err
+	if t.filesBuild == call {
+		t.filesBuild = nil
+	}
+	t.filesMu.Unlock()
+	close(call.done)
 }
 
 // 传树节点目录，文件菜单传当前目录）。

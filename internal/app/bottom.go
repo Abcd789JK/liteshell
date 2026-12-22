@@ -283,10 +283,9 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 	}
 	a.treeLoading[key] = true
 	snap := t.snapshot()
-	sess := snap.sess
 	go func() {
 		defer recoverPanic("目录树")
-		fc, home, err := a.ensureFiles(t, sess)
+		fc, home, err := a.ensureFiles(t, snap)
 		if err != nil {
 			a.treeLoadFailed(t, snap, dir, err)
 			return

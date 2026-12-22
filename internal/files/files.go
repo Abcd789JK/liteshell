@@ -322,7 +322,10 @@ func FormatSize(n int64) string {
 // Client 包一层 pkg/sftp，方法都是阻塞的，调用方放后台 goroutine。
 // 目录列表带缓存：文件表与目录树共用，同目录并发请求合并成一次。
 type Client struct {
-	c *sftp.Client
+	c      *sftp.Client
+	closer io.Closer // 自持 SSH session 通道时连带关闭，nil 为无
+	once   sync.Once
+	cerr   error
 
 	mu       sync.Mutex
 	cache    map[string]dirCacheEntry
@@ -368,7 +371,100 @@ func New(conn *ssh.Client) (*Client, error) {
 // Wrap 包现成的 sftp 客户端（测试用）。
 func Wrap(c *sftp.Client) *Client { return newClient(c) }
 
-func (c *Client) Close() error { return c.c.Close() }
+// Close 关 SFTP 客户端与自持的 session 通道，重复调用安全。
+func (c *Client) Close() error {
+	c.once.Do(func() {
+		// 先关 session 通道打断 recv 阻塞读，再关客户端等它退出；
+		// 反过来服务端不主动关通道时 Close 会挂住。
+		if c.closer != nil {
+			_ = c.closer.Close()
+		}
+		if c.c != nil {
+			c.cerr = c.c.Close()
+			if c.closer != nil && errors.Is(c.cerr, io.EOF) {
+				c.cerr = nil // 通道已先关，stdin 关闭报 EOF 不算失败
+			}
+		}
+	})
+	return c.cerr
+}
+
+// NewTimeout 在已有 SSH 连接上开 SFTP 并取家目录，超时关掉 session
+// 通道真正打断子系统请求、握手与 Getwd 的阻塞读（pkg/sftp 无
+// context/deadline 版本，放弃等待不算超时）。超时后仍等构建
+// goroutine 退出才返回，迟到的客户端立即关闭不外泄；唯一打不断
+// 的是卡在 NewSession 本身（尚无通道可关），此时等连接被关或
+// 服务器回复，调用方应放在专用构建 goroutine 里、等待方另设超时。
+func NewTimeout(conn *ssh.Client, timeout time.Duration) (*Client, string, error) {
+	type result struct {
+		client *Client
+		home   string
+		err    error
+	}
+	ch := make(chan result, 1)
+	var mu sync.Mutex
+	var sess *ssh.Session
+	timedOut := false
+	go func() {
+		s, err := conn.NewSession()
+		if err != nil {
+			ch <- result{err: err}
+			return
+		}
+		mu.Lock()
+		sess = s
+		late := timedOut
+		mu.Unlock()
+		if late {
+			s.Close()
+			ch <- result{err: fmt.Errorf("连接 SFTP 超时")}
+			return
+		}
+		pw, err := s.StdinPipe()
+		if err == nil {
+			var pr io.Reader
+			pr, err = s.StdoutPipe()
+			if err == nil {
+				err = s.RequestSubsystem("sftp")
+			}
+			if err == nil {
+				var raw *sftp.Client
+				raw, err = sftp.NewClientPipe(pr, pw, sftp.UseConcurrentWrites(true))
+				if err == nil {
+					c := newClient(raw)
+					c.closer = s
+					home, herr := c.Home()
+					if herr != nil {
+						home = "/"
+					}
+					ch <- result{client: c, home: home}
+					return
+				}
+			}
+		}
+		s.Close()
+		ch <- result{err: err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.client, r.home, r.err
+	case <-timer.C:
+		mu.Lock()
+		timedOut = true
+		s := sess
+		mu.Unlock()
+		if s != nil {
+			s.Close() // 关通道打断阻塞的握手/Getwd
+		}
+		r := <-ch // 等构建 goroutine 真退出，迟到客户端不外泄
+		if r.client != nil {
+			r.client.Close()
+		}
+		return nil, "", fmt.Errorf("连接 SFTP 超时（%s），请重试", timeout)
+	}
+}
 
 // Home 远程 home 目录。
 func (c *Client) Home() (string, error) { return c.c.Getwd() }

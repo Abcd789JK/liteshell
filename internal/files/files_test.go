@@ -1,6 +1,9 @@
 package files
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -8,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestJoinParent(t *testing.T) {
@@ -416,5 +420,131 @@ func TestRemoveAllSymlinkKeepsTarget(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Errorf("真实目录应已删除, Stat err = %v", err)
+	}
+}
+
+// startStallSSH 起一个假 SSH 服务端：serve 为真时真跑 SFTP，
+// 否则收到 subsystem 请求永不回复（服务器假死），通道被关时通知。
+func startStallSSH(t *testing.T, serve bool) (addr string, chanClosed chan struct{}) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			if string(pw) == "pw" {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("bad password")
+		},
+	}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	chanClosed = make(chan struct{}, 1)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, chans, reqs, err := ssh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for chReq := range chans {
+					ch, inReqs, err := chReq.Accept()
+					if err != nil {
+						continue
+					}
+					go func() {
+						for req := range inReqs {
+							if req.Type != "subsystem" {
+								req.Reply(false, nil)
+								continue
+							}
+							if !serve {
+								continue // 永不回复，模拟假死
+							}
+							req.Reply(true, nil)
+							srv := sftp.NewRequestServer(ch, sftp.InMemHandler())
+							srv.Serve()
+							return
+						}
+						select {
+						case chanClosed <- struct{}{}:
+						default:
+						}
+					}()
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), chanClosed
+}
+
+func dialStallSSH(t *testing.T, addr string) *ssh.Client {
+	t.Helper()
+	conn, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+		User:            "root",
+		Auth:            []ssh.AuthMethod{ssh.Password("pw")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+// 服务器假死（subsystem 永不回复）时超时关通道真打断，
+// 不是放弃等待：函数返回且服务端看到通道关闭。
+func TestNewTimeoutStalledSubsystem(t *testing.T) {
+	addr, chanClosed := startStallSSH(t, false)
+	conn := dialStallSSH(t, addr)
+	start := time.Now()
+	c, _, err := NewTimeout(conn, 300*time.Millisecond)
+	if err == nil || c != nil {
+		t.Fatalf("假死应超时报错，got client=%v err=%v", c, err)
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Fatalf("超时返回太慢：%v", el)
+	}
+	select {
+	case <-chanClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("超时应关掉 session 通道，服务端没看到关闭")
+	}
+}
+
+func TestNewTimeoutSuccess(t *testing.T) {
+	addr, _ := startStallSSH(t, true)
+	conn := dialStallSSH(t, addr)
+	c, home, err := NewTimeout(conn, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home == "" {
+		t.Fatal("home 不应为空")
+	}
+	if err := c.Mkdir("/work"); err != nil {
+		t.Fatal("Mkdir:", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal("Close:", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal("重复 Close 应安全:", err)
 	}
 }
