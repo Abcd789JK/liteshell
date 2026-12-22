@@ -828,12 +828,13 @@ func (a *app) drawLatChart(p *ui.Painter, r ui.Rect) {
 // showSysInfo 点「系统信息」：exec 一次拉取，弹窗两列键值显示。
 func (a *app) showSysInfo() {
 	t := a.active()
-	if t == nil || t.sess == nil {
+	snap := t.snapshot()
+	if t == nil || snap.sess == nil {
 		return
 	}
 	go func() {
 		defer recoverPanic("系统信息")
-		out, runErr := t.sess.Run(monitor.SysInfoCommand)
+		out, runErr := snap.sess.Run(monitor.SysInfoCommand)
 		// 某个探针失败不全盘失败：有输出就先解析，拿到多少显示多少。
 		info, err := monitor.ParseSysInfo(out)
 		if err != nil {
@@ -999,7 +1000,12 @@ func (a *app) monitorLoop() {
 		// 磁盘慢频：首轮/切标签全采，之后 30 秒一轮，其余轮不跑 df。
 		withDisk := forceDisk || st.diskAt.IsZero() || time.Since(st.diskAt) >= diskInterval
 		start := time.Now()
-		out, err := t.sess.Run(monitor.CommandFor(withDisk))
+		snap := t.snapshot()
+		if snap.sess == nil {
+			show(t, &monView{host: t.host, status: "已断开"})
+			continue
+		}
+		out, err := snap.sess.Run(monitor.CommandFor(withDisk))
 		latency := time.Since(start)
 		if err != nil {
 			// 偶发失败/超时保留上次数据，不打回未连接占位闪 1-2 秒。

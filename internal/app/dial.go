@@ -209,11 +209,12 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		return
 	}
 	t := &tab{id: a.nextTabID(), connID: connID, title: title, detail: detail, host: dial.Host,
-		sess: sess, exited: ui.NewSignal(false), reconnects: reconnects,
-		forwards: sess.ForwardStatus(), sessionGen: 1,
+		exited: ui.NewSignal(false), reconnects: reconnects,
+		forwards:     sess.ForwardStatus(),
 		reconnecting: ui.NewSignal(false), autoAttempt: ui.NewSignal(0),
 		reconnectErr: ui.NewSignal("")}
 	// 终端创建和开标签都在主线程做，拨号 goroutine 只负责网络。
+	t.storeSnap(sessSnap{sess: sess, gen: 1})
 	var termErr error
 	mygo.RunOnMain(func() {
 		var term *terminal.Terminal
@@ -223,9 +224,7 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		opts.NoExitMessage = true // 断开文案由 termConn 中文注入
 		opts.OnExit = func(int) { a.markExitedGen(t, 1) }
 		opts.OnDirChange = func(dir string) {
-			if t.sessionGen == 1 {
-				a.onTermDir(t, dir)
-			}
+			a.onTermDir(t, sessSnap{sess: sess, gen: 1}, dir)
 		}
 		a.wireTermKeys(t, &opts)
 		term, termErr = terminal.New(opts)

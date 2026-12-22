@@ -85,17 +85,19 @@ func (a *app) canReconnect(t *tab) bool {
 
 // beginReconnect 进入重连中状态，attempt 为 0 是手动、>0 是自动第几次。
 // 同时作废还没到点的自动重连计时，手动点了不重复拨。
-func (a *app) beginReconnect(t *tab, attempt int) bool {
+// beginReconnect 返回作废前的快照与本次重连占用的新代数。
+func (a *app) beginReconnect(t *tab, attempt int) (sessSnap, int64, bool) {
 	if t == nil || t.connID == "" || t.exited == nil || !t.exited.Peek() || t.reconnectingNow() {
-		return false
+		return sessSnap{}, 0, false
 	}
+	old := t.invalidateSnap(false) // 先作废旧代数，旧任务回写全被挡下
 	t.autoGen++
 	t.ensureReconnectSignals()
 	t.manualDisc.Set(false)
 	t.reconnecting.Set(true)
 	t.autoAttempt.Set(attempt)
 	t.reconnectErr.Set("")
-	return true
+	return old, old.gen + 1, true
 }
 
 // finishReconnectFailure 重连失败：记原因，可再点切换按钮重试。
@@ -116,7 +118,8 @@ func (a *app) finishReconnectFailure(t *tab, errText string, attempt int) int {
 func (a *app) reconnectTab(t *tab) { a.reconnectTabAttempt(t, 0) }
 
 func (a *app) reconnectTabAttempt(t *tab, attempt int) {
-	if !a.beginReconnect(t, attempt) {
+	old, gen, ok := a.beginReconnect(t, attempt)
+	if !ok {
 		return
 	}
 	conn := a.cfg.Find(t.connID)
@@ -132,8 +135,8 @@ func (a *app) reconnectTabAttempt(t *tab, attempt int) {
 	}
 	c := *conn
 	snap := a.cfg.Clone() // 主线程取快照，后台拨号不再读 a.cfg
-	if t.sess != nil {
-		t.sess.CloseForwards() // 先释放本地/动态转发端口，不然新会话起不来
+	if old.sess != nil {
+		old.sess.CloseForwards() // 先释放本地/动态转发端口，不然新会话起不来
 	}
 	go func() {
 		defer recoverPanic("重连")
@@ -156,7 +159,7 @@ func (a *app) reconnectTabAttempt(t *tab, attempt int) {
 				}
 				return
 			}
-			a.finishReconnectSuccess(t, sess, dial, c, attempt)
+			a.finishReconnectSuccess(t, sess, dial, c, attempt, old, gen)
 		})
 	}()
 }
@@ -212,17 +215,14 @@ func reconnectErrorText(err error, detail string) string {
 }
 
 // finishReconnectSuccess 新会话换进原标签：终端重建，文件/监控状态清掉重采。
-func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn.Config, c store.Connection, attempt int) {
-	gen := t.sessionGen + 1
+func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn.Config, c store.Connection, attempt int, old sessSnap, gen int64) {
 	opts := a.termOptions()
 	opts.ShellIntegration = true
 	opts.Conn = newTermConn(sess)
 	opts.NoExitMessage = true // 断开文案由 termConn 中文注入
 	opts.OnExit = func(int) { a.markExitedGen(t, gen) }
 	opts.OnDirChange = func(dir string) {
-		if t.sessionGen == gen {
-			a.onTermDir(t, dir)
-		}
+		a.onTermDir(t, sessSnap{sess: sess, gen: gen}, dir)
 	}
 	a.wireTermKeys(t, &opts)
 	term, err := terminal.New(opts)
@@ -238,11 +238,10 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 	if t.term != nil {
 		t.term.Close() // 旧终端退出回调带旧 gen，不会误报断线
 	}
-	if t.sess != nil {
-		t.sess.Close()
+	if old.sess != nil {
+		old.sess.Close()
 	}
-	t.sessionGen = gen
-	t.sess = sess
+	t.storeSnap(sessSnap{sess: sess, gen: gen})
 	t.term = term
 	t.title = c.Name
 	t.detail = fmt.Sprintf("%s@%s:%d", c.User, c.Host, c.Port)
@@ -309,7 +308,7 @@ func (a *app) autoReconnectValid(t *tab, gen int) bool {
 // maybeReconnect 断线自动重连入口：开启才排第 1 次（已试次数接着数）。
 func (a *app) maybeReconnect(t *tab) {
 	cur := a.getSettings()
-	if !cur.AutoReconnect || t.manualDiscNow() || t.connID == "" || t.sess == nil || t.reconnects >= maxAutoReconnects {
+	if !cur.AutoReconnect || t.manualDiscNow() || t.connID == "" || t.snapshot().sess == nil || t.reconnects >= maxAutoReconnects {
 		return
 	}
 	conn := a.cfg.Find(t.connID)
@@ -331,10 +330,10 @@ func (a *app) disconnectTab(t *tab) bool {
 	t.reconnectErr.Set("")
 	t.reconnects = 0
 	t.exited.Set(true)
+	old := t.invalidateSnap(false)
 	t.closeFiles()
-	if t.sess != nil {
-		sess := t.sess
-		go sess.Close() // 关连接触发终端退出回调，manualDisc 挡住自动重连
+	if old.sess != nil {
+		go old.sess.Close() // 关连接触发终端退出回调，manualDisc 挡住自动重连
 	}
 	if a.activeTab.Peek() == t.id {
 		a.showFiles()

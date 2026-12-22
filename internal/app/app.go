@@ -36,7 +36,7 @@ type tab struct {
 	monCache  *monView // 上次监控快照，切回标签先显示它不等采集
 	monIfaces []string
 	term      *terminal.Terminal
-	sess      *sshconn.Session
+	snap      atomic.Pointer[sessSnap] // 会话状态唯一来源，后台只 Load 快照
 	exited    *ui.Signal[bool]
 	chip      ui.Element // 工具栏标签元素，激活时滚入可见区
 
@@ -65,7 +65,53 @@ type tab struct {
 	reconnectErr  *ui.Signal[string]      // 上次重连失败原因，弹窗与标签提示用
 	manualDisc    *ui.Signal[bool]        // 主动断开，不触发自动重连
 	autoGen       int                     // 自动重连计时作废计数
-	sessionGen    int                     // 会话代数，旧终端退出回调不误报
+}
+
+// sessSnap 不可变会话快照：sess 与代数整体原子替换，
+// 安装检查、传输身份、后台任务共用同一代数来源。
+type sessSnap struct {
+	sess   *sshconn.Session
+	gen    int64
+	closed bool // 标签已关闭
+}
+
+// snapshot 取当前会话快照，任意 goroutine 可调用。
+func (t *tab) snapshot() sessSnap {
+	if t == nil {
+		return sessSnap{closed: true}
+	}
+	if p := t.snap.Load(); p != nil {
+		return *p
+	}
+	return sessSnap{}
+}
+
+// storeSnap 整体替换会话快照，主线程调用。
+func (t *tab) storeSnap(s sessSnap) { t.snap.Store(&s) }
+
+// invalidateSnap 作废当前会话：代数递增、sess 清空，主线程调用。
+// 返回作废前的快照，调用方负责关闭其中的旧会话。
+func (t *tab) invalidateSnap(closed bool) sessSnap {
+	old := t.snapshot()
+	t.storeSnap(sessSnap{gen: old.gen + 1, closed: closed})
+	return old
+}
+
+// onMainIfCurrent 后台结果回写统一入口：存活检查、代数比对与
+// UI 更新在同一个 RunOnMain 闭包内完成，中间无调度窗口。
+func (a *app) onMainIfCurrent(t *tab, snap sessSnap, fn func()) {
+	mygo.RunOnMain(func() {
+		if !a.currentForWriteback(t, snap) {
+			return // 已关标签或已换会话，旧结果不回写
+		}
+		fn()
+	})
+}
+
+// currentForWriteback 回写守卫：标签存活且代数仍是捕获的那一代。
+// 只在 RunOnMain 闭包内调用，与随后的 UI 更新同临界区。
+func (a *app) currentForWriteback(t *tab, snap sessSnap) bool {
+	return !snap.closed && a.tabAlive(t) && t.snapshot().gen == snap.gen
 }
 
 // app 字段按功能域分组（嵌入结构体，访问仍是 a.字段）：
@@ -739,10 +785,11 @@ func Run(iconPNG []byte) {
 		})
 		a.win.OnClosed(func() {
 			for _, t := range a.tabs.Peek() {
+				old := t.invalidateSnap(true)
 				t.closeFiles()
 				t.term.Close()
-				if t.sess != nil {
-					t.sess.Close()
+				if old.sess != nil {
+					old.sess.Close()
 				}
 			}
 		})

@@ -15,7 +15,6 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/dirtree"
 	"github.com/Abcd789JK/liteshell/internal/files"
 	"github.com/Abcd789JK/liteshell/internal/settings"
-	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/transfers"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -189,7 +188,7 @@ func (a *app) treePane() {
 func (a *app) treeRows() {
 	a.treeVer.Get() // 树结构变化时重画
 	t := a.active()
-	if t == nil || t.sess == nil || t.tree == nil {
+	if t == nil || t.snapshot().sess == nil || t.tree == nil {
 		ui.Text("未连接").Style(muted, s.FontSize(textCaption), s.Padding(space2, space4))
 		return
 	}
@@ -246,7 +245,7 @@ func (a *app) toggleTree(t *tab, p string) {
 // syncTree 让目录树跟上当前目录：展开祖先链，未加载的层后台补。
 // 主线程调用（loadDir 完成、切标签时）。
 func (a *app) syncTree(t *tab) {
-	if t == nil || t.sess == nil || t.fileDir == "" {
+	if t == nil || t.snapshot().sess == nil || t.fileDir == "" {
 		return
 	}
 	if t.tree == nil {
@@ -283,24 +282,25 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 		return
 	}
 	a.treeLoading[key] = true
-	sess := t.sess
+	snap := t.snapshot()
+	sess := snap.sess
 	go func() {
 		defer recoverPanic("目录树")
 		fc, home, err := a.ensureFiles(t, sess)
 		if err != nil {
-			a.treeLoadFailed(t, sess, dir, err)
+			a.treeLoadFailed(t, snap, dir, err)
 			return
 		}
 		if home != "" {
-			mygo.RunOnMain(func() {
-				if t.sess == sess && t.fileHome == "" {
+			a.onMainIfCurrent(t, snap, func() {
+				if t.fileHome == "" {
 					t.fileHome = home
 				}
 			})
 		}
 		entries, err := listWithTimeout(t, fc, dir, false)
 		if err != nil {
-			a.treeLoadFailed(t, sess, dir, err)
+			a.treeLoadFailed(t, snap, dir, err)
 			return
 		}
 		var names []string
@@ -311,7 +311,7 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 		}
 		mygo.RunOnMain(func() {
 			delete(a.treeLoading, key)
-			if t.sess != sess {
+			if t.snapshot().gen != snap.gen {
 				return // 已重连，旧会话的树数据不回写
 			}
 			if t.tree != nil {
@@ -324,10 +324,10 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 	}()
 }
 
-func (a *app) treeLoadFailed(t *tab, sess *sshconn.Session, dir string, err error) {
+func (a *app) treeLoadFailed(t *tab, snap sessSnap, dir string, err error) {
 	mygo.RunOnMain(func() {
 		delete(a.treeLoading, t.id+" "+dir)
-		if t.sess != sess {
+		if t.snapshot().gen != snap.gen {
 			return // 已重连，旧会话的失败不回写
 		}
 		if t.tree != nil {

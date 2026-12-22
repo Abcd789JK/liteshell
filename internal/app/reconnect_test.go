@@ -11,8 +11,10 @@ import (
 
 // fakeExitedTab 造一个已断开的假标签（假会话只占位，不真拨号）。
 func fakeExitedTab() *tab {
-	return &tab{id: "t1", connID: "c1", title: "server-1",
-		sess: &sshconn.Session{}, exited: ui.NewSignal(true), sessionGen: 1}
+	tb := &tab{id: "t1", connID: "c1", title: "server-1",
+		exited: ui.NewSignal(true)}
+	tb.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
+	return tb
 }
 
 func TestReconnectStatusText(t *testing.T) {
@@ -64,7 +66,7 @@ func TestConnToggleDisconnect(t *testing.T) {
 		t.Fatal("主动断开不应排自动重连")
 	}
 	// 再点重连：begin 清 manual，进连接中，按钮禁用。
-	if !a.beginReconnect(tb, 0) || tb.manualDiscNow() {
+	if _, _, ok := a.beginReconnect(tb, 0); !ok || tb.manualDiscNow() {
 		t.Fatal("重连开始应清 manual")
 	}
 	if label, enabled := connToggleState(tb); label != "连接中…" || enabled {
@@ -91,10 +93,10 @@ func TestReconnectStateMachine(t *testing.T) {
 		t.Fatal("断线标签应可重连")
 	}
 	// 手动重连：进入连接中，重复点不重复拨。
-	if !a.beginReconnect(tb, 0) || !tb.reconnectingNow() {
+	if _, _, ok := a.beginReconnect(tb, 0); !ok || !tb.reconnectingNow() {
 		t.Fatal("手动重连应进入连接中")
 	}
-	if a.beginReconnect(tb, 0) || a.canReconnect(tb) {
+	if _, _, ok := a.beginReconnect(tb, 0); ok || a.canReconnect(tb) {
 		t.Fatal("连接中不应再发起重连")
 	}
 	// 手动失败：记原因，不自动续。
@@ -106,7 +108,7 @@ func TestReconnectStateMachine(t *testing.T) {
 	}
 	// 自动重连失败逐次递增，到上限停。
 	for attempt := 1; attempt < maxAutoReconnects; attempt++ {
-		if !a.beginReconnect(tb, attempt) {
+		if _, _, ok := a.beginReconnect(tb, attempt); !ok {
 			t.Fatalf("自动第 %d 次应能开始", attempt)
 		}
 		if next := a.finishReconnectFailure(tb, "超时", attempt); next != attempt+1 {
@@ -116,7 +118,7 @@ func TestReconnectStateMachine(t *testing.T) {
 			t.Fatalf("状态应记下一次次数 %d", attempt+1)
 		}
 	}
-	if !a.beginReconnect(tb, maxAutoReconnects) {
+	if _, _, ok := a.beginReconnect(tb, maxAutoReconnects); !ok {
 		t.Fatal("自动最后一次应能开始")
 	}
 	if next := a.finishReconnectFailure(tb, "超时", maxAutoReconnects); next != 0 || tb.autoAttemptNow() != 0 {
@@ -124,7 +126,7 @@ func TestReconnectStateMachine(t *testing.T) {
 	}
 	// 没断线/连接已删不可重连。
 	tb.exited.Set(false)
-	if a.canReconnect(tb) || a.beginReconnect(tb, 0) {
+	if _, _, ok := a.beginReconnect(tb, 0); a.canReconnect(tb) || ok {
 		t.Fatal("未断线不应重连")
 	}
 	tb.exited.Set(true)
@@ -146,7 +148,7 @@ func TestAutoReconnectTimerInvalidation(t *testing.T) {
 		t.Fatal("刚排的自动重连应有效")
 	}
 	// 手动重连作废计时。
-	if !a.beginReconnect(tb, 0) {
+	if _, _, ok := a.beginReconnect(tb, 0); !ok {
 		t.Fatal("手动重连应能开始")
 	}
 	if a.autoReconnectValid(tb, gen) {
@@ -198,5 +200,35 @@ func TestConnToggleText(t *testing.T) {
 	tb.reconnecting.Set(true)
 	if got := connToggleText(tb); got != "连接中…" {
 		t.Errorf("连接中按钮文字 = %q", got)
+	}
+}
+
+// 会话快照唯一来源：作废递增代数且清空 sess，旧快照回写被挡、
+// 当前快照回写放行，关标签后一律挡下。
+func TestSessSnapInvalidateAndWriteback(t *testing.T) {
+	a := fakeApp(t)
+	tb := fakeExitedTab()
+	a.tabs.Set([]*tab{tb})
+	old := tb.snapshot()
+	if old.gen != 1 || old.sess == nil {
+		t.Fatalf("初始快照 = %+v", old)
+	}
+	if !a.currentForWriteback(tb, old) {
+		t.Fatal("当前代数回写应放行")
+	}
+	prev := tb.invalidateSnap(false)
+	if prev.gen != 1 || prev.sess == nil {
+		t.Fatalf("作废应返回旧快照，got %+v", prev)
+	}
+	cur := tb.snapshot()
+	if cur.gen != 2 || cur.sess != nil || cur.closed {
+		t.Fatalf("作废后快照 = %+v", cur)
+	}
+	if a.currentForWriteback(tb, old) {
+		t.Fatal("旧代数回写应被挡下")
+	}
+	tb.invalidateSnap(true)
+	if a.currentForWriteback(tb, tb.snapshot()) {
+		t.Fatal("关标签后回写应被挡下")
 	}
 }

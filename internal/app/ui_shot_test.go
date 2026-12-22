@@ -378,9 +378,10 @@ func TestUIShots(t *testing.T) {
 	// 右键菜单三态：目录树、文件选中、空白未选中。假标签带 sess/files
 	// 占位让菜单可用态成立，菜单构建不发网络请求。
 	menuTab := &tab{id: "tm", title: "hk", host: "192.0.2.10",
-		sess: &sshconn.Session{}, files: &files.Client{},
+		files:   &files.Client{},
 		fileDir: "/root", fileHome: "/root", exited: ui.NewSignal(false),
 		tree: dirtree.New()}
+	menuTab.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
 	menuTab.tree.SetChildren("/", []string{"etc", "home", "root", "usr", "var"})
 	a.tabs.Set([]*tab{menuTab})
 	a.activeTab.Set("tm")
@@ -1137,9 +1138,10 @@ func TestFileTableFillsHeight(t *testing.T) {
 	a.fileList.Set(dense)
 	// 目录树塞 40 个子目录，行填满与否一起量。
 	ft := &tab{id: "tf", title: "hk", host: "192.0.2.10",
-		sess: &sshconn.Session{}, files: &files.Client{},
+		files:   &files.Client{},
 		fileDir: "/", fileHome: "/root", exited: ui.NewSignal(false),
 		tree: dirtree.New()}
+	ft.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
 	dirs := make([]string, 0, 40)
 	for i := 1; i <= 40; i++ {
 		dirs = append(dirs, "dir-"+strconv.Itoa(i))

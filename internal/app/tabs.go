@@ -48,9 +48,9 @@ func (a *app) addTab(t *tab) {
 
 // markExitedGen 终端的 OnExit 在它自己的 goroutine 里跑，同样回主线程。
 // gen 对不上是重连前旧终端的退出，不误报断线。
-func (a *app) markExitedGen(t *tab, gen int) {
+func (a *app) markExitedGen(t *tab, gen int64) {
 	mygo.RunOnMain(func() {
-		if t.sessionGen != gen || t.reconnectingNow() {
+		if t.snapshot().gen != gen || t.reconnectingNow() {
 			return
 		}
 		t.exited.Set(true)
@@ -121,11 +121,11 @@ func (a *app) closeTabUI(t *tab) {
 
 func (a *app) closeTab(t *tab) {
 	t.autoGen++
-	t.sessionGen++
+	old := t.invalidateSnap(true)
 	t.closeFiles()
 	t.term.Close()
-	if t.sess != nil {
-		t.sess.Close()
+	if old.sess != nil {
+		old.sess.Close()
 	}
 	tabs := a.tabs.Peek()
 	out := tabs[:0]

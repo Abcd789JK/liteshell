@@ -211,13 +211,14 @@ func (a *app) rmDialog() {
 			ui.Button("快速删除").Style(dlgBtnDanger).OnClick(func() {
 				a.rmOpen.Set(false)
 				t := a.active()
-				if t == nil || t.sess == nil {
+				snap := t.snapshot()
+				if t == nil || snap.sess == nil {
 					return
 				}
 				p := a.rmPath
 				go func() {
 					defer recoverPanic("快速删除")
-					out, err := t.sess.RunTimeout(files.RmCmd(p), 30*time.Minute)
+					out, err := snap.sess.RunTimeout(files.RmCmd(p), 30*time.Minute)
 					if err != nil {
 						errorDialogRaw("快速删除失败", errHuman, strings.TrimSpace(out+"\n"+err.Error()))
 					}
@@ -243,7 +244,7 @@ func (a *app) canPaste(t *tab) bool {
 
 // pasteEntry 把复制的项粘到 dir，重名自动加「副本」。
 func (a *app) pasteEntry(t *tab, dir string) {
-	fc, sess := t.filesClient(), t.sess
+	fc, sess := t.filesClient(), t.snapshot().sess
 	if !a.canPaste(t) || fc == nil {
 		return
 	}
@@ -330,7 +331,7 @@ func packError(verb, out string, err error) error {
 
 // packDownload 服务器打包成 tar.gz 后下载，传完清理临时包。
 func (a *app) packDownload(t *tab, ft fileTarget) {
-	if t.filesClient() == nil || t.sess == nil {
+	if t.filesClient() == nil || t.snapshot().sess == nil {
 		return
 	}
 	name := files.SafeLocalName(ft.e.Name) + ".tar.gz"
@@ -357,7 +358,7 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 			return
 		}
 		tmp := remoteTmp()
-		fc, sess := t.filesClient(), t.sess
+		fc, sess := t.filesClient(), t.snapshot().sess
 		a.queueTransfer(transfers.Download, name, local, ft.path(), 0,
 			func(ctx context.Context, id int64) error {
 				if fc == nil || sess == nil {
@@ -385,7 +386,7 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 
 // packUploadDir 本地文件夹先打成 tar.gz，上传后服务器解压到 dir。
 func (a *app) packUploadDir(t *tab, dir string) {
-	if t.filesClient() == nil || t.sess == nil {
+	if t.filesClient() == nil || t.snapshot().sess == nil {
 		return
 	}
 	go func() {
@@ -398,7 +399,7 @@ func (a *app) packUploadDir(t *tab, dir string) {
 		}
 		local := paths[0]
 		name := filepath.Base(local)
-		fc, sess := t.filesClient(), t.sess
+		fc, sess := t.filesClient(), t.snapshot().sess
 		if fc == nil || sess == nil {
 			return
 		}
@@ -427,7 +428,7 @@ func (a *app) packUploadDir(t *tab, dir string) {
 
 // packUploadArchive 本地选现成压缩包，上传后服务器解压到 dir。
 func (a *app) packUploadArchive(t *tab, dir string) {
-	if t.filesClient() == nil || t.sess == nil {
+	if t.filesClient() == nil || t.snapshot().sess == nil {
 		return
 	}
 	go func() {
@@ -455,7 +456,7 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 		if info, err := os.Stat(local); err == nil {
 			size = info.Size()
 		}
-		fc, sess := t.filesClient(), t.sess
+		fc, sess := t.filesClient(), t.snapshot().sess
 		a.queueTransfer(transfers.Upload, name, local, dir, size,
 			func(ctx context.Context, id int64) error {
 				return a.uploadAndExtract(ctx, t, fc, sess, local, dir, id)

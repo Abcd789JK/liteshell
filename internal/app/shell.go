@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/shellcwd"
-	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/termscheme"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -207,9 +206,10 @@ func (a *app) passwordPromptDialog() {
 // 目录变了才让 SFTP 面板跟随，手动导航不会被立刻拽回去。
 func (a *app) pollShellDir(t *tab) {
 	// 后台只跑 exec，标签字段一律回主线程读写，免得和界面竞态。
-	var sess *sshconn.Session
+	var snap sessSnap
 	var shellPID int
-	mygo.RunOnMain(func() { sess, shellPID = t.sess, t.shellPID })
+	mygo.RunOnMain(func() { snap, shellPID = t.snapshot(), t.shellPID })
+	sess := snap.sess
 	if sess == nil {
 		return
 	}
@@ -221,8 +221,8 @@ func (a *app) pollShellDir(t *tab) {
 	if !ok {
 		return
 	}
-	mygo.RunOnMain(func() {
-		if t.sess != sess || dir == t.shellDir {
+	a.onMainIfCurrent(t, snap, func() {
+		if dir == t.shellDir {
 			return // 期间重连换了会话，这次结果作废
 		}
 		t.shellDir, t.shellPID = dir, pid

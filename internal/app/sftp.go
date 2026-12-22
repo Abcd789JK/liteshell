@@ -384,9 +384,9 @@ func (a *app) gotoPath() {
 
 // onTermDir 终端 OSC 7 报告目录变化（reader goroutine），变化时才跟随。
 // bash 不发 OSC 7，由 monitorLoop 轮询 /proc 兜底（pollShellDir）。
-func (a *app) onTermDir(t *tab, dir string) {
+func (a *app) onTermDir(t *tab, snap sessSnap, dir string) {
 	// reader goroutine 回调：只投递目录，状态改动回主线程。
-	mygo.RunOnMain(func() {
+	a.onMainIfCurrent(t, snap, func() {
 		if dir == "" || dir == t.termDir {
 			return
 		}
@@ -494,14 +494,14 @@ func (a *app) loadDir(t *tab, dir string) { a.loadDirMode(t, dir, navPush) }
 // loadDirMode 后台可调用：入口先回主线程读标签字段、处理缓存命中，
 // 列目录本身在后台跑，结果再回主线程。dir 为空表示当前目录（首次为 home）。
 func (a *app) loadDirMode(t *tab, dir string, mode navMode) {
-	if t.sess == nil || t.exited.Peek() {
+	if t.snapshot().sess == nil || t.exited.Peek() {
 		return
 	}
 	mygo.RunOnMain(func() { a.loadDirModeMain(t, dir, mode) })
 }
 
 func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
-	if t.sess == nil || t.exited.Peek() {
+	if t.snapshot().sess == nil || t.exited.Peek() {
 		return
 	}
 	if dir == "" {
@@ -517,7 +517,7 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 			return
 		}
 	}
-	sess, termDir, home := t.sess, t.termDir, t.fileHome
+	sess, termDir, home := t.snapshot().sess, t.termDir, t.fileHome
 	go func() {
 		defer recoverPanic("SFTP")
 		mygo.RunOnMain(func() {
