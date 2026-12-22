@@ -358,12 +358,8 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 			return
 		}
 		tmp := remoteTmp()
-		fc, sess := t.filesClient(), t.snapshot().sess
-		a.queueTransfer(transfers.Download, name, local, ft.path(), 0,
-			func(ctx context.Context, id int64) error {
-				if fc == nil || sess == nil {
-					return fmt.Errorf("连接已断开")
-				}
+		a.queueTransfer(t, transfers.Download, name, local, ft.path(), 0,
+			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 				out, err := sess.RunCtx(ctx, files.TarPackCmd(ft.dir, ft.e.Name, tmp))
 				if err != nil {
 					if ctx.Err() != nil {
@@ -408,8 +404,8 @@ func (a *app) packUploadDir(t *tab, dir string) {
 				files.Join(dir, name)+" 已存在，解压会覆盖同名文件，继续？", "覆盖") {
 			return
 		}
-		a.queueTransfer(transfers.Upload, name+".tar.gz", local, dir, 0,
-			func(ctx context.Context, id int64) error {
+		a.queueTransfer(t, transfers.Upload, name+".tar.gz", local, dir, 0,
+			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 				archive, err := tarLocalDir(local)
 				if err != nil {
 					return err
@@ -456,9 +452,8 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 		if info, err := os.Stat(local); err == nil {
 			size = info.Size()
 		}
-		fc, sess := t.filesClient(), t.snapshot().sess
-		a.queueTransfer(transfers.Upload, name, local, dir, size,
-			func(ctx context.Context, id int64) error {
+		a.queueTransfer(t, transfers.Upload, name, local, dir, size,
+			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 				return a.uploadAndExtract(ctx, t, fc, sess, local, dir, id)
 			},
 			func(err error) {

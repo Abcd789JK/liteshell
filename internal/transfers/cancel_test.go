@@ -58,3 +58,27 @@ func TestQueueRunContextCancelWaiting(t *testing.T) {
 		t.Fatal("后续任务被取消票号堵住")
 	}
 }
+
+// 终态记录不被迟到 Progress/SetNote/Finish 改写；不可取消标记如实。
+func TestTerminalRecordImmutable(t *testing.T) {
+	r := New()
+	id := r.StartQueued(Download, "a", "/tmp/a", "/a", 100)
+	r.MarkRunning(id)
+	r.Progress(id, 40, 100)
+	r.Finish(id, context.Canceled)
+	r.Progress(id, 100, 100)
+	r.SetNote(id, "迟到提示")
+	r.Finish(id, nil)
+	rec := r.List()[0]
+	if rec.Status != Cancelled || rec.Done != 40 || rec.Note != "" {
+		t.Fatalf("终态被改写: %+v", rec)
+	}
+	if !rec.Cancellable {
+		t.Fatal("排队传输应可取消")
+	}
+	id2 := r.StartUncancellable(Upload, "edit", "内置编辑器", "/x", 3)
+	_ = id2
+	if r.List()[0].Cancellable {
+		t.Fatal("不可取消传输不应标可取消")
+	}
+}

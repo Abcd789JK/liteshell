@@ -90,6 +90,7 @@ func (a *app) beginReconnect(t *tab, attempt int) (sessSnap, int64, bool) {
 	if t == nil || t.connID == "" || t.exited == nil || !t.exited.Peek() || t.reconnectingNow() {
 		return sessSnap{}, 0, false
 	}
+	a.cancelTabTransfers(t)        // 旧会话传输按已取消收尾
 	old := t.invalidateSnap(false) // 先作废旧代数，旧任务回写全被挡下
 	t.autoGen++
 	t.ensureReconnectSignals()
@@ -330,6 +331,7 @@ func (a *app) disconnectTab(t *tab) bool {
 	t.reconnectErr.Set("")
 	t.reconnects = 0
 	t.exited.Set(true)
+	a.cancelTabTransfers(t)
 	old := t.invalidateSnap(false)
 	t.closeFiles()
 	if old.sess != nil {

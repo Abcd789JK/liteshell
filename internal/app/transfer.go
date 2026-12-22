@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/transfers"
 	"github.com/egoist/mygo"
 )
@@ -145,8 +146,8 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 	// fc 入队前已捕获，排队期间断开不解引用已置 nil 的 t.files。
 	for _, j := range jobs {
 		j := j
-		a.queueTransfer(transfers.Upload, j.name, j.local, j.remote, j.size,
-			func(ctx context.Context, id int64) error {
+		a.queueTransfer(t, transfers.Upload, j.name, j.local, j.remote, j.size,
+			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 				if j.isDir {
 					return fc.UploadDirCtx(ctx, j.local, dir, a.dirProgress(t, "上传", id), a.transferNote(id))
 				}
@@ -204,8 +205,8 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 				return
 			}
 			base := bases[0]
-			a.queueTransfer(transfers.Download, e.Name, target, remote, 0,
-				func(ctx context.Context, id int64) error {
+			a.queueTransfer(t, transfers.Download, e.Name, target, remote, 0,
+				func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 					return fc.DownloadDirCtx(ctx, remote, base, a.dirProgress(t, "下载", id), a.transferNote(id))
 				}, done)
 		} else {
@@ -229,8 +230,8 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 				!a.confirm("覆盖本地文件？", local+" 已存在，覆盖它？", "覆盖") {
 				return
 			}
-			a.queueTransfer(transfers.Download, e.Name, local, remote, e.Size,
-				func(ctx context.Context, id int64) error {
+			a.queueTransfer(t, transfers.Download, e.Name, local, remote, e.Size,
+				func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 					return fc.DownloadCtx(ctx, remote, local, a.progress(t, "下载 "+e.Name, id), a.transferNote(id))
 				}, done)
 		}

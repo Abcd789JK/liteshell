@@ -15,6 +15,7 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/dirtree"
 	"github.com/Abcd789JK/liteshell/internal/files"
 	"github.com/Abcd789JK/liteshell/internal/settings"
+	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/transfers"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -353,13 +354,30 @@ func (a *app) transfersPane() {
 				ui.Button("撤销").Style(btnGhost).OnClick(func() {
 					a.transfers.Restore(a.transferUndo.Peek())
 					a.transferUndo.Set(nil)
+					a.transferJobsMu.Lock()
+					for id, job := range a.transferUndoJobs {
+						a.transferJobs[id] = job
+					}
+					a.transferUndoJobs = nil
+					a.transferJobsMu.Unlock()
 					a.refreshTransfers()
 				})
 			})
 			ui.Button("清空已完成").Style(btn).
 				Disabled(func() bool { return a.finishedTransfers.Get() == 0 }).
 				OnClick(func() {
-					a.transferUndo.Set(a.transfers.ClearFinished())
+					removed := a.transfers.ClearFinished()
+					a.transferUndo.Set(removed)
+					// 被清记录的重试入口暂存，撤销时恢复；新传输开始才丢弃。
+					a.transferJobsMu.Lock()
+					a.transferUndoJobs = map[int64]*transferJob{}
+					for _, rec := range removed {
+						if job := a.transferJobs[rec.ID]; job != nil {
+							a.transferUndoJobs[rec.ID] = job
+							delete(a.transferJobs, rec.ID)
+						}
+					}
+					a.transferJobsMu.Unlock()
 					a.refreshTransfers()
 				})
 		})
@@ -530,12 +548,12 @@ func (a *app) transferRows(paneEl ui.Element) {
 				ui.Text(rec.Started.Format("15:04:05")).Style(muted, mono, s.FontSize(textCaption), s.Width(transferTimeW), s.NoShrink(true), s.TextAlign(s.End), s.MaxLines(1))
 			}
 			ui.Row().Style(s.Width(transferActionW), s.NoShrink(true), s.Justify(s.End)).Children(func() {
-				switch rec.Status {
-				case transfers.Running, transfers.Queued:
+				switch {
+				case rec.Cancellable && (rec.Status == transfers.Running || rec.Status == transfers.Queued):
 					a.iconBtn(iconClose, "取消传输", func() bool { return true }, func() { a.cancelTransfer(rec.ID) })
-				case transfers.Failed, transfers.Cancelled:
+				case rec.Cancellable && (rec.Status == transfers.Failed || rec.Status == transfers.Cancelled):
 					a.iconBtn(iconRefresh, "重试（断点续传）", func() bool { return true }, func() { a.retryTransfer(rec.ID) })
-				case transfers.Done:
+				case rec.Status == transfers.Done:
 					if rec.Dir == transfers.Download && rec.Local != "" {
 						a.iconBtn(iconFolderOpen, "在文件夹中显示", func() bool { return true }, func() { revealLocal(rec.Local) })
 					}
@@ -543,12 +561,12 @@ func (a *app) transferRows(paneEl ui.Element) {
 			})
 		}).ContextMenu(func(m *ui.Menu) {
 			menuStyle(m)
-			switch rec.Status {
-			case transfers.Running, transfers.Queued:
+			switch {
+			case rec.Cancellable && (rec.Status == transfers.Running || rec.Status == transfers.Queued):
 				m.Item("取消传输").Icon(miTrash).OnClick(func() { a.cancelTransfer(rec.ID) })
-			case transfers.Failed, transfers.Cancelled:
+			case rec.Cancellable && (rec.Status == transfers.Failed || rec.Status == transfers.Cancelled):
 				m.Item("重试（断点续传）").Icon(miRefresh).OnClick(func() { a.retryTransfer(rec.ID) })
-			case transfers.Done:
+			case rec.Status == transfers.Done:
 				if rec.Dir == transfers.Download && rec.Local != "" {
 					m.Item("在文件夹中显示").Icon(miFolder).OnClick(func() { revealLocal(rec.Local) })
 				}
@@ -766,31 +784,50 @@ func (a *app) commandGroups() {
 	}
 }
 
-// startTransfer 登记一条传输并刷新列表，返回记录 id（后台可调用）。
-// 编辑器保存这类小传输直接跑，不进队列。
+// startTransfer 登记一条不可取消的传输并刷新列表，返回记录 id
+// （后台可调用）。编辑器保存直接跑，不进队列、不显示取消按钮。
 func (a *app) startTransfer(dir transfers.Direction, name, local, remote string, size int64) int64 {
-	mygo.RunOnMain(func() { a.transferUndo.Set(nil) })
-	id := a.transfers.Start(dir, name, local, remote, size)
+	a.clearTransferUndo()
+	id := a.transfers.StartUncancellable(dir, name, local, remote, size)
 	a.refreshTransfers()
 	return id
 }
 
-// transferJob 一条传输的取消与重试入口。
+// clearTransferUndo 新传输开始时丢弃清空撤销（含暂存的重试入口）。
+func (a *app) clearTransferUndo() {
+	runOnMain(func() {
+		a.transferUndo.Set(nil)
+		a.transferJobsMu.Lock()
+		a.transferUndoJobs = nil
+		a.transferJobsMu.Unlock()
+	})
+}
+
+// transferJob 一条传输的身份与取消/重试入口。tab+gen 是入队时
+// 的会话身份；执行时按当前快照注入客户端，不捕获旧 fc/sess。
 type transferJob struct {
+	tab    *tab
+	gen    int64
 	cancel context.CancelFunc
 	retry  func()
 }
 
 // queueTransfer 登记排队并在后台等槽运行，done 在收尾后调用（可空）。
 // 并行上限读设置，失败不堵队列；可取消，失败/取消后可重试续传。
-func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string, size int64,
-	run func(ctx context.Context, id int64) error, done func(err error)) {
-	mygo.RunOnMain(func() { a.transferUndo.Set(nil) })
+// run 在真正执行时拿到当前会话的 fc/sess：排队期间重连的旧任务
+// 按已取消收尾，重试则用新会话的客户端。
+func (a *app) queueTransfer(t *tab, dir transfers.Direction, name, local, remote string, size int64,
+	run func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error, done func(err error)) {
+	a.clearTransferUndo()
+	snap := t.snapshot()
 	id := a.transfers.StartQueued(dir, name, local, remote, size)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.transferJobsMu.Lock()
-	a.transferJobs[id] = &transferJob{cancel: cancel, retry: func() {
-		a.queueTransfer(dir, name, local, remote, size, run, nil)
+	if a.transferJobs == nil {
+		a.transferJobs = map[int64]*transferJob{}
+	}
+	a.transferJobs[id] = &transferJob{tab: t, gen: snap.gen, cancel: cancel, retry: func() {
+		a.queueTransfer(t, dir, name, local, remote, size, run, nil)
 	}}
 	a.transferJobsMu.Unlock()
 	a.refreshTransfers()
@@ -828,15 +865,42 @@ func (a *app) queueTransfer(dir transfers.Direction, name, local, remote string,
 			defer release()
 		}
 		err := a.transferQueue.RunContext(ctx, func() error {
+			cur := t.snapshot()
+			if cur.closed || cur.gen != snap.gen || cur.sess == nil {
+				return context.Canceled // 已关标签/断开/重连，旧任务不执行
+			}
+			fc, _, err := a.ensureFiles(t, cur)
+			if err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			a.transfers.MarkRunning(id)
 			a.refreshTransfers()
-			return run(ctx, id)
+			return run(ctx, id, fc, cur.sess)
 		})
 		a.finishTransfer(id, err)
 		if done != nil {
 			done(err)
 		}
 	}()
+}
+
+// cancelTabTransfers 取消某标签全部排队/进行中的传输（关标签、
+// 断开、重连时调用），记录按已取消收尾，不留假失败。
+func (a *app) cancelTabTransfers(t *tab) {
+	a.transferJobsMu.Lock()
+	var cancels []context.CancelFunc
+	for _, job := range a.transferJobs {
+		if job.tab == t {
+			cancels = append(cancels, job.cancel)
+		}
+	}
+	a.transferJobsMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 // targetGate 同一本地目标的传输串行门：按归一后的路径认目标，
@@ -931,6 +995,7 @@ func (a *app) finishTransfer(id int64, err error) {
 		delete(a.transferJobs, id)
 		a.transferJobsMu.Unlock()
 	}
+	a.pruneTransferJobs()
 	a.refreshTransfers()
 	if err == nil && a.getSettings().TransferNotify {
 		name := ""
@@ -945,11 +1010,27 @@ func (a *app) finishTransfer(id int64, err error) {
 	}
 }
 
+// pruneTransferJobs 删掉记录已不存在（被上限淘汰）的重试入口；
+// 还在列表里或清空撤销暂存中的保留，撤销后仍可重试。
+func (a *app) pruneTransferJobs() {
+	alive := map[int64]bool{}
+	for _, rec := range a.transfers.List() {
+		alive[rec.ID] = true
+	}
+	a.transferJobsMu.Lock()
+	defer a.transferJobsMu.Unlock()
+	for id := range a.transferJobs {
+		if !alive[id] {
+			delete(a.transferJobs, id)
+		}
+	}
+}
+
 // refreshTransfers 把记录快照送到界面，主线程外调用也安全。
 func (a *app) refreshTransfers() {
 	list := a.transfers.List()
 	finished := a.transfers.FinishedCount()
-	mygo.RunOnMain(func() {
+	runOnMain(func() {
 		a.transferList.Set(list)
 		a.finishedTransfers.Set(finished)
 	})

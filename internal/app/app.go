@@ -99,10 +99,13 @@ func (t *tab) invalidateSnap(closed bool) sessSnap {
 	return old
 }
 
+// runOnMain 主线程执行入口，单测可换成同步执行。
+var runOnMain = mygo.RunOnMain
+
 // onMainIfCurrent 后台结果回写统一入口：存活检查、代数比对与
 // UI 更新在同一个 RunOnMain 闭包内完成，中间无调度窗口。
 func (a *app) onMainIfCurrent(t *tab, snap sessSnap, fn func()) {
-	mygo.RunOnMain(func() {
+	runOnMain(func() {
 		if !a.currentForWriteback(t, snap) {
 			return // 已关标签或已换会话，旧结果不回写
 		}
@@ -215,6 +218,7 @@ type bottomState struct {
 	transferUndo      *ui.Signal[[]transfers.Record] // 刚清空的已完成传输，可撤销
 	transferJobsMu    sync.Mutex
 	transferJobs      map[int64]*transferJob // 取消/重试入口，按记录 id
+	transferUndoJobs  map[int64]*transferJob // 清空撤销期间暂存的重试入口
 	transferGate      *targetGate            // 同一本地目标下载串行门
 	treeLoading       map[string]bool        // 目录树在飞的层，主线程访问
 }

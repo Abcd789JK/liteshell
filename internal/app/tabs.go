@@ -121,6 +121,7 @@ func (a *app) closeTabUI(t *tab) {
 
 func (a *app) closeTab(t *tab) {
 	t.autoGen++
+	a.cancelTabTransfers(t)
 	old := t.invalidateSnap(true)
 	t.closeFiles()
 	t.term.Close()

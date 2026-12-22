@@ -42,6 +42,9 @@ type Record struct {
 	Started  time.Time
 	Finished time.Time
 	Speed    float64 // 字节/秒：进行中是采样差平滑值，完成是平均速度
+	// Cancellable 底层真能取消才为真；编辑器保存这类不可取消的
+	// 不显示取消按钮，不伪装取消。
+	Cancellable bool
 
 	lastDone int64     // 上次采样已传字节（算速度用）
 	lastAt   time.Time // 上次采样时刻
@@ -77,21 +80,26 @@ func New() *Registry { return &Registry{now: time.Now} }
 
 // Start 登记一条进行中的传输，返回记录 id。
 func (r *Registry) Start(dir Direction, name, local, remote string, size int64) int64 {
-	return r.add(dir, name, local, remote, size, Running)
+	return r.add(dir, name, local, remote, size, Running, true)
+}
+
+// StartUncancellable 登记一条不可取消的进行中传输（编辑器保存）。
+func (r *Registry) StartUncancellable(dir Direction, name, local, remote string, size int64) int64 {
+	return r.add(dir, name, local, remote, size, Running, false)
 }
 
 // StartQueued 登记一条排队中的传输，轮到时用 MarkRunning 转进行中。
 func (r *Registry) StartQueued(dir Direction, name, local, remote string, size int64) int64 {
-	return r.add(dir, name, local, remote, size, Queued)
+	return r.add(dir, name, local, remote, size, Queued, true)
 }
 
-func (r *Registry) add(dir Direction, name, local, remote string, size int64, status Status) int64 {
+func (r *Registry) add(dir Direction, name, local, remote string, size int64, status Status, cancellable bool) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq++
 	now := r.now()
 	rec := &Record{ID: r.seq, Dir: dir, Name: name, Local: local,
-		Remote: remote, Size: size, Status: status, Started: now, lastAt: now}
+		Remote: remote, Size: size, Status: status, Started: now, lastAt: now, Cancellable: cancellable}
 	r.records = append([]*Record{rec}, r.records...)
 	// 记录上限 200：超了淘汰最旧的已结束记录。
 	for len(r.records) > 200 {
@@ -247,7 +255,7 @@ func (r *Registry) Restore(records []Record) {
 func (r *Registry) SetNote(id int64, note string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if rec := r.find(id); rec != nil {
-		rec.Note = note
+	if rec := r.find(id); rec != nil && (rec.Status == Running || rec.Status == Queued) {
+		rec.Note = note // 已结束的记录不被迟到提示改写
 	}
 }
