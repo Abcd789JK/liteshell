@@ -58,7 +58,13 @@ func syncMainForTest(t *testing.T) {
 	t.Helper()
 	old := runOnMain
 	runOnMain = runSyncMain
-	t.Cleanup(func() { runOnMain = old })
+	// 恢复前先拿主线程锁：在途闭包跑完才换回，不与后台读全局竞态。
+	// 用例本身仍要等自己的完成信号（waitFor 锁内判条件给 happens-before）。
+	t.Cleanup(func() {
+		testMainMu.Lock()
+		runOnMain = old
+		testMainMu.Unlock()
+	})
 }
 
 // alertAppForTest 让 recoverPanic/错误弹窗进可观察的弹窗中心，不碰原生弹窗。
@@ -71,11 +77,16 @@ func alertAppForTest(t *testing.T, a *app) {
 	t.Cleanup(func() { currentApp.Store(old) })
 }
 
+// waitFor 条件在主线程锁内判：与后台经 runSyncMain 的回写串行化，
+// 读 Signal/标签字段不竞态；条件成立即与回写建立 happens-before。
+// cond 里不要再拿 testMainMu（已在锁内）。
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if cond() {
+		ok := false
+		runSyncMain(func() { ok = cond() })
+		if ok {
 			return
 		}
 		time.Sleep(time.Millisecond)
@@ -188,6 +199,9 @@ func TestLoadTreeChildrenNewGenNotBlockedByOld(t *testing.T) {
 	tb.storeSnap(sessSnap{sess: old.sess, gen: old.gen + 1})
 	a.loadTreeChildren(tb, "/root")
 	waitFor(t, "新代数构建开始", func() bool { return f.count() == 2 })
+	// 放行并等两轮加载都收尾，不留 goroutine 到后面的用例。
+	close(f.release)
+	waitFor(t, "目录树加载收尾", func() bool { return len(a.treeLoading) == 0 })
 }
 
 // C10：closeFilesIf 超时重置要作废在途列目录序号。
@@ -229,8 +243,9 @@ func TestEditorSaveStaleGenDoesNotWrite(t *testing.T) {
 	}
 	ed.save(false)
 	waitFor(t, "保存被拒状态", func() bool {
-		return strings.Contains(ed.status.Peek(), "已切换") ||
-			strings.Contains(ed.status.Peek(), "已断开")
+		return !ed.saving.Load() &&
+			(strings.Contains(ed.status.Peek(), "已切换") ||
+				strings.Contains(ed.status.Peek(), "已断开"))
 	})
 	if len(a.transfers.List()) != 0 {
 		t.Fatal("代数不一致时不应登记传输/写远程")
@@ -245,15 +260,28 @@ func TestReconnectDialFailureDisposesOld(t *testing.T) {
 	tb := fakeExitedTab()
 	a.tabs.Set([]*tab{tb})
 	a.reconnectDial = func(store.Connection) (*sshconn.Session, sshconn.Config, error) {
+		tb.filesMu.Lock()                           // files 字段只在 filesMu 内写，同生产口径
 		tb.files, tb.filesGen = &files.Client{}, 99 // 模拟拨号期间残留客户端
+		tb.filesMu.Unlock()
 		return nil, sshconn.Config{}, errors.New("dial tcp: connection refused")
 	}
 	a.reconnectTabAttempt(tb, 0)
-	waitFor(t, "重连失败收尾", func() bool { return !tb.reconnectingNow() })
+	// 等到失败弹窗也泵完（回写闭包最后一步），后台不再有尾随回写。
+	waitFor(t, "重连失败收尾", func() bool {
+		if tb.reconnectingNow() {
+			return false
+		}
+		a.alertsMain.mu.Lock()
+		defer a.alertsMain.mu.Unlock()
+		return a.alertsMain.current != nil
+	})
 	if tb.filesClient() != nil {
 		t.Fatal("拨号失败后旧/残留 SFTP 应已关闭")
 	}
-	if _, _, ok := a.beginReconnect(tb, 0); !ok {
+	// beginReconnect 是主线程函数，单测同语义在主线程锁内调。
+	canRetry := false
+	runSyncMain(func() { _, _, canRetry = a.beginReconnect(tb, 0) })
+	if !canRetry {
 		t.Fatal("失败后应可重试重连")
 	}
 }
@@ -397,9 +425,7 @@ func TestShutdownCancelsAndWakes(t *testing.T) {
 		a.alertsMain.mu.Lock()
 		cur := a.alertsMain.current
 		a.alertsMain.mu.Unlock()
-		testMainMu.Lock()
 		open := a.pwPromptOpen.Peek()
-		testMainMu.Unlock()
 		return cur != nil && open
 	})
 	runSyncMain(a.shutdown) // 真机 OnClosed 在主线程，单测同语义

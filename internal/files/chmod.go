@@ -70,13 +70,9 @@ func (c *Client) Chmod(p string, perm uint32) error {
 	return err
 }
 
-// collectRecursive 收集 root 及全部子项路径（目录在前、子项在后）；
+// collectRecursiveCtx 收集 root 及全部子项路径（目录在前、子项在后）；
 // 符号链接不跟进（只收它本身，递归时跳过改权限，免得改到目标）。
 // modes 记每项原权限位，递归时保留各自特殊位。
-func (c *Client) collectRecursive(root string) (paths []string, links map[string]bool, modes map[string]uint32, err error) {
-	return c.collectRecursiveCtx(context.Background(), root)
-}
-
 func (c *Client) collectRecursiveCtx(ctx context.Context, root string) (paths []string, links map[string]bool, modes map[string]uint32, err error) {
 	links = map[string]bool{}
 	modes = map[string]uint32{}

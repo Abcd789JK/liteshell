@@ -994,19 +994,27 @@ func (a *app) monitorLoop() {
 		if a.closed.Load() {
 			return
 		}
+		// 主线程一次取齐本轮要读的界面状态：Signal 与标签字段只在
+		// 主线程碰，监控 goroutine 只用快照（同 pollShellDir 口径）。
 		var t *tab
 		var monCache *monView
+		var host string
+		var exited, followCd, procSortCPU bool
+		alive := map[string]bool{}
 		runOnMain(func() {
 			t = a.active()
+			for _, x := range a.tabs.Peek() {
+				alive[x.id] = true
+			}
+			followCd = a.followCd.Peek()
+			procSortCPU = a.procSortCPU.Peek()
 			if t != nil {
-				monCache = t.monCache // 主线程读缓存，监控 goroutine 不直读标签字段
+				monCache = t.monCache
+				host = t.host
+				exited = t.exited.Peek()
 			}
 		})
 		// 清理已关标签的历史
-		alive := map[string]bool{}
-		for _, x := range a.tabs.Peek() {
-			alive[x.id] = true
-		}
 		for id := range states {
 			if !alive[id] {
 				delete(states, id)
@@ -1017,11 +1025,11 @@ func (a *app) monitorLoop() {
 		case t == nil:
 			show(nil, sessSnap{}, &monView{})
 			continue
-		case t.exited.Peek():
-			show(t, snap, disconnectedMonView(t, monCache))
+		case exited:
+			show(t, snap, disconnectedMonView(host, monCache))
 			continue
 		}
-		if a.followCd.Peek() && !light {
+		if followCd && !light {
 			a.pollShellDir(t)
 		}
 		histCap := a.getSettings().HistoryPoints
@@ -1035,19 +1043,19 @@ func (a *app) monitorLoop() {
 		withDisk := forceDisk || st.diskAt.IsZero() || time.Since(st.diskAt) >= diskInterval
 		start := time.Now()
 		if snap.sess == nil {
-			show(t, snap, disconnectedMonView(t, monCache))
+			show(t, snap, disconnectedMonView(host, monCache))
 			continue
 		}
 		out, err := snap.sess.Run(monitor.CommandFor(withDisk))
 		latency := time.Since(start)
 		if err != nil {
 			// 偶发失败/超时保留上次数据，不打回未连接占位闪 1-2 秒。
-			show(t, snap, st.failView(t.host))
+			show(t, snap, st.failView(host))
 			continue
 		}
 		cur, err := monitor.Parse(out)
 		if err != nil {
-			show(t, snap, st.failView(t.host))
+			show(t, snap, st.failView(host))
 			continue
 		}
 		for _, h := range st.hists {
@@ -1056,7 +1064,7 @@ func (a *app) monitorLoop() {
 		}
 		st.latHist.Resize(histCap)
 		now := time.Now()
-		v := &monView{host: t.host, hasData: true, uptime: monitor.UptimeShort(cur.Uptime),
+		v := &monView{host: host, hasData: true, uptime: monitor.UptimeShort(cur.Uptime),
 			load: cur.Load}
 		memUsed := cur.MemTotalKB - cur.MemAvailKB
 		v.memPct = float64(memUsed) / float64(cur.MemTotalKB) * 100
@@ -1078,13 +1086,13 @@ func (a *app) monitorLoop() {
 			r := monitor.Rates(st.prev, cur, dt)
 			v.cpuPct, v.cpuKnown = r.CPUPercent, true
 			rates = monitor.IfaceRates(st.prev, cur, dt)
-			v.procs = monitor.TopProcsBy(st.prev, cur, dt, a.getSettings().MonitorProcRows, a.procSortCPU.Peek())
+			v.procs = monitor.TopProcsBy(st.prev, cur, dt, a.getSettings().MonitorProcRows, procSortCPU)
 		} else {
 			// 首轮没有差值，速率类先空着，进程 CPU 显示 —
 			for _, i := range cur.Ifaces {
 				rates = append(rates, monitor.IfaceRate{Name: i.Name})
 			}
-			v.procs = monitor.TopProcsBy(monitor.Sample{}, cur, 0, a.getSettings().MonitorProcRows, a.procSortCPU.Peek())
+			v.procs = monitor.TopProcsBy(monitor.Sample{}, cur, 0, a.getSettings().MonitorProcRows, procSortCPU)
 		}
 		v.iface = monitor.PickIface(rates, a.getSettings().MonitorIface)
 		v.ifaces = rates

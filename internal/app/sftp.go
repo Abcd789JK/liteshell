@@ -502,8 +502,8 @@ func (a *app) loadDir(t *tab, dir string) { a.loadDirMode(t, dir, navPush) }
 // loadDirMode 后台可调用：入口先回主线程读标签字段、处理缓存命中，
 // 列目录本身在后台跑，结果再回主线程。dir 为空表示当前目录（首次为 home）。
 func (a *app) loadDirMode(t *tab, dir string, mode navMode) {
-	if t.snapshot().sess == nil || t.exited.Peek() {
-		return
+	if t.snapshot().sess == nil {
+		return // exited 是 Signal，只在主线程闭包里判（loadDirModeMain）
 	}
 	runOnMain(func() { a.loadDirModeMain(t, dir, mode) })
 }

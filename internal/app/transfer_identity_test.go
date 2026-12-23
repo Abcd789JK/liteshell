@@ -20,9 +20,7 @@ var testMainMu sync.Mutex
 
 func transferTestApp(t *testing.T) (*app, *tab) {
 	t.Helper()
-	old := runOnMain
-	runOnMain = runSyncMain
-	t.Cleanup(func() { runOnMain = old })
+	syncMainForTest(t)
 	a := &app{
 		transfers:         transfers.New(),
 		transferJobs:      map[int64]*transferJob{},

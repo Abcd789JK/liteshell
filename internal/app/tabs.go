@@ -177,14 +177,14 @@ func (a *app) setActive(id string) {
 
 // disconnectedMonView 断开时显示什么：有旧数据保留但明确标注是
 // 断开前的，不让旧 CPU/内存/服务冒充实时；没数据只报已断开。
-func disconnectedMonView(t *tab, cache *monView) *monView {
+func disconnectedMonView(host string, cache *monView) *monView {
 	if cache != nil && cache.hasData {
 		v := *cache
 		v.status = "已断开，显示断开前数据"
 		v.stale = false
 		return &v
 	}
-	return &monView{host: t.host, status: "已断开"}
+	return &monView{host: host, status: "已断开"}
 }
 
 // showMonCache 把当前标签缓存的监控快照立刻上屏；没缓存显示对应占位。
@@ -196,7 +196,7 @@ func (a *app) showMonCache() {
 		a.monData.Set(&monView{})
 		a.monIfaces.Set(nil)
 	case t.exited.Peek():
-		v := disconnectedMonView(t, t.monCache)
+		v := disconnectedMonView(t.host, t.monCache)
 		if v.hasData {
 			v = applyIfaceToView(v, a.getSettings().MonitorIface)
 			a.monIfaces.Set(t.monIfaces)

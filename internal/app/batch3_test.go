@@ -137,7 +137,7 @@ func TestShowFilesErrorDoesNotAutoRetry(t *testing.T) {
 	old := buildFilesClient
 	buildFilesClient = func(snap sessSnap) (*files.Client, string, error) {
 		builds.Add(1)
-		tb.exited.Set(true) // 断开后不再重试，避免旧逻辑的重试循环拖住测试
+		runSyncMain(func() { tb.exited.Set(true) }) // 同上，且 Signal 只在主线程锁内写
 		return nil, "", fmt.Errorf("sftp down")
 	}
 	defer func() { buildFilesClient = old }()
@@ -388,6 +388,8 @@ func TestRefreshTransfersBadgeWithoutList(t *testing.T) {
 }
 
 // U6：容器键盘集成：聚焦目录树后方向键移游标；箭头上回车只展开不跳转。
+// 帧渲染/按键/读数都在主线程锁内（真机同在主线程），与展开触发的
+// 后台加载失败回写串行化；最后等回写收尾，不留 goroutine 给下个用例。
 func TestTreeKeyboardIntegration(t *testing.T) {
 	syncMainForTest(t)
 	a := fakeApp(t)
@@ -406,60 +408,65 @@ func TestTreeKeyboardIntegration(t *testing.T) {
 	}
 	defer func() { buildFilesClient = old }()
 	tt := ui.NewTester(a.treePane, 240, 400)
-	tt.Frame()
-	tt.Frame()
-	if err := tt.Focus("目录树"); err != nil {
-		t.Fatalf("目录树容器应可聚焦: %v", err)
-	}
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
-	if got := a.treeCursor.Peek(); got != "/home" {
-		t.Errorf("下键游标应从当前目录 /etc 移到 /home，实得 %q", got)
-	}
-	tt.Key(0, ui.KeyUp)
-	tt.Frame()
-	if got := a.treeCursor.Peek(); got != "/etc" {
-		t.Errorf("上键游标应回 /etc，实得 %q", got)
-	}
+	runSyncMain(func() {
+		tt.Frame()
+		tt.Frame()
+		if err := tt.Focus("目录树"); err != nil {
+			t.Fatalf("目录树容器应可聚焦: %v", err)
+		}
+		tt.Key(0, ui.KeyDown)
+		tt.Frame()
+		if got := a.treeCursor.Peek(); got != "/home" {
+			t.Errorf("下键游标应从当前目录 /etc 移到 /home，实得 %q", got)
+		}
+		tt.Key(0, ui.KeyUp)
+		tt.Frame()
+		if got := a.treeCursor.Peek(); got != "/etc" {
+			t.Errorf("上键游标应回 /etc，实得 %q", got)
+		}
+	})
 	// 箭头聚焦回车：只展开/收起，不触发跳转列目录。
-	if err := tt.Focus("展开/收起 /home"); err != nil {
-		t.Fatalf("箭头应可聚焦: %v", err)
-	}
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if got := a.treeCursor.Peek(); got != "/home" {
-		t.Errorf("箭头回车应展开 /home 而非跳转，游标实得 %q", got)
-	}
-	if tb.fileDir != "/etc" {
-		t.Errorf("箭头回车不应跳转，fileDir 实得 %q", tb.fileDir)
-	}
-	expanded := false
-	for _, r := range tb.tree.Rows() {
-		if r.Path == "/home" {
-			expanded = r.Expanded
+	runSyncMain(func() {
+		if err := tt.Focus("展开/收起 /home"); err != nil {
+			t.Fatalf("箭头应可聚焦: %v", err)
 		}
-	}
-	if !expanded {
-		t.Error("箭头回车应展开 /home")
-	}
-	if err := tt.Focus("展开/收起 /var"); err != nil {
-		t.Fatalf("箭头应可聚焦: %v", err)
-	}
-	tt.Key(0, ui.KeySpace)
-	tt.Frame()
-	expanded = false
-	for _, r := range tb.tree.Rows() {
-		if r.Path == "/var" {
-			expanded = r.Expanded
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if got := a.treeCursor.Peek(); got != "/home" {
+			t.Errorf("箭头回车应展开 /home 而非跳转，游标实得 %q", got)
 		}
-	}
-	if !expanded {
-		t.Error("箭头空格应展开 /var（且只展开一次）")
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for builds.Load() < 2 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+		if tb.fileDir != "/etc" {
+			t.Errorf("箭头回车不应跳转，fileDir 实得 %q", tb.fileDir)
+		}
+		expanded := false
+		for _, r := range tb.tree.Rows() {
+			if r.Path == "/home" {
+				expanded = r.Expanded
+			}
+		}
+		if !expanded {
+			t.Error("箭头回车应展开 /home")
+		}
+	})
+	runSyncMain(func() {
+		if err := tt.Focus("展开/收起 /var"); err != nil {
+			t.Fatalf("箭头应可聚焦: %v", err)
+		}
+		tt.Key(0, ui.KeySpace)
+		tt.Frame()
+		expanded := false
+		for _, r := range tb.tree.Rows() {
+			if r.Path == "/var" {
+				expanded = r.Expanded
+			}
+		}
+		if !expanded {
+			t.Error("箭头空格应展开 /var（且只展开一次）")
+		}
+	})
+	waitFor(t, "展开加载子目录并收尾", func() bool {
+		return builds.Load() >= 2 && len(a.treeLoading) == 0
+	})
 	if builds.Load() < 2 {
 		t.Errorf("展开应加载子目录，建 SFTP 实得 %d 次", builds.Load())
 	}

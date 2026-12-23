@@ -801,9 +801,6 @@ type dirItem struct {
 // maxTreeEntries 递归传输/改权限条目上限，超了报错不静默截断。
 var maxTreeEntries = 200000
 
-// isRegularMode 普通文件（链接由调用方先解析目标再判）。
-func isRegularMode(m os.FileMode) bool { return m.IsRegular() }
-
 // DownloadDir 把远程目录整个下到本地目录下（保留结构），同名覆盖由调用方先确认。
 func (c *Client) DownloadDir(remote, localBase string, progress DirProgress) error {
 	return c.downloadDir(context.Background(), remote, localBase, progress, nil)

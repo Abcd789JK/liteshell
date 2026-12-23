@@ -83,9 +83,7 @@ func TestPasteAfterDisconnectShowsError(t *testing.T) {
 	a := &app{alertsMain: newAlertCenter()}
 	old := currentApp.Swap(a)
 	t.Cleanup(func() { currentApp.Store(old) })
-	oldRun := runOnMain
-	runOnMain = func(fn func()) { fn() }
-	t.Cleanup(func() { runOnMain = oldRun })
+	syncMainForTest(t)
 	tb := &tab{id: "t1", exited: ui.NewSignal(true), files: &files.Client{}, filesGen: 1}
 	tb.storeSnap(sessSnap{gen: 2}) // 已断开作废，sess 为空、代数已变
 	a.fileClipTab, a.fileClipPath, a.fileClipName = tb, "/root/a.txt", "a.txt"
