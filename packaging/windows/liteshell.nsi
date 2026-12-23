@@ -72,6 +72,8 @@ Section "LiteShell（必选）" SecMain
   ; 覆盖升级只换程序文件，配置在安装目录同目录，不受影响
   File "${SRCDIR}\LiteShell.exe"
   File "${SRCDIR}\ghostty-vt.dll"
+  File "${SRCDIR}\LICENSE"
+  File "${SRCDIR}\THIRD_PARTY_LICENSES.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\LiteShell.lnk" "$INSTDIR\LiteShell.exe" "" "$INSTDIR\LiteShell.exe"
@@ -93,6 +95,8 @@ Section "Uninstall"
   !insertmacro CheckNotRunning uninstall
     Delete "$INSTDIR\LiteShell.exe"
   Delete "$INSTDIR\ghostty-vt.dll"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$SMPROGRAMS\${APPNAME}\LiteShell.lnk"
   RMDir "$SMPROGRAMS\${APPNAME}"

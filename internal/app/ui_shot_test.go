@@ -128,6 +128,15 @@ func fakeApp(t *testing.T) *app {
 	return a
 }
 
+// skipUIShot 截图/像素布局测试在 Windows/macOS CI 跳过（字体度量不同，
+// 像素断言只在 Linux 验）；核心逻辑测试三平台都跑。
+func skipUIShot(t *testing.T) {
+	t.Helper()
+	if os.Getenv("LITESHELL_SKIP_UI_SHOT") == "1" {
+		t.Skip("LITESHELL_SKIP_UI_SHOT=1，跳过截图/像素布局测试")
+	}
+}
+
 // shot 渲染一帧、断言非空并按需存图。
 func shot(t *testing.T, name string, view func(), w, h float32, wantTexts ...string) {
 	shotDark(t, name, view, w, h, false, wantTexts...)
@@ -208,6 +217,7 @@ func menuHas(t *testing.T, tt *ui.Tester, want ...string) {
 }
 
 func TestUIShots(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	// 五档窗口尺寸：三栏按默认比例公式摆，逐张看裁切/折行/遮挡。
 	for _, sz := range [][2]int{{900, 560}, {1280, 800}, {1440, 900}, {1920, 1080}, {2560, 1440}} {
@@ -501,7 +511,8 @@ func TestUIShots(t *testing.T) {
 	a.activeTab.Set("")
 	// 空连接列表：中间大号新增按钮；旧的底部行和双击提示不在了。
 	empty := fakeApp(t)
-	empty.conns.Set(nil)
+	empty.cfg.Connections = nil
+	empty.refreshConns()
 	empty.recent.Set(nil)
 	shot(t, "main-empty", empty.view, 1440, 900, "还没有连接", "＋ 新建连接", "连接管理", "设置")
 	// 有终端标签：连接管理缩成图标按钮，文字按钮不在场。
@@ -908,6 +919,7 @@ func TestUIShots(t *testing.T) {
 // TestMonitorDiskFillsHeight 磁盘表撑满剩余高度：高窗 16 行全在视口内；
 // 矮窗上面内容完整，滚动后能看到磁盘末行。
 func TestMonitorDiskFillsHeight(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	tt := ui.NewTester(a.monitorPane, 220, 1200)
 	defer tt.Close()
@@ -936,6 +948,7 @@ func TestMonitorDiskFillsHeight(t *testing.T) {
 // 地址框通栏顶最左（横跨目录树上方）、搜索框在其右、跟随 cd 与
 // 上一级同行且不超出右缘；工具栏无后退/新建等已精简图标；无状态栏计数。
 func TestFilesToolbarOneRow(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	a.fileSearch.Set(true)
 	for _, w := range []float32{1400, 1100, 900} {
@@ -978,6 +991,7 @@ func TestFilesToolbarOneRow(t *testing.T) {
 // TestFileTableCompact 文件表右松密度：表头 30（局部主题 Spacing 3.75）、
 // 行高 30（14px 字）；窄宽大小/修改时间列仍在画面内。
 func TestFileTableCompact(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	tt := ui.NewTester(a.filesPane, 900, 420)
 	defer tt.Close()
@@ -1004,6 +1018,7 @@ func TestFileTableCompact(t *testing.T) {
 
 // TestBottomTabBarAboveContent 页签条在内容区上方；收起只剩页签条贴底无空白。
 func TestBottomTabBarAboveContent(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	a.tabs.Set([]*tab{{id: "t1", title: "server-1", host: "192.0.2.10", exited: ui.NewSignal(false)}})
 	a.bottomHidden.Set(false)
@@ -1047,6 +1062,7 @@ func TestBottomTabBarAboveContent(t *testing.T) {
 // TestFileBlankMenu 空白处右键出未选中态菜单（作用于选中项的操作置灰，
 // 刷新/后退前进/复制当前目录路径/上传/打包传输/新建可用），行上右键是选中态。
 func TestFileBlankMenu(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	tt := ui.NewTester(a.filesPane, 900, 420)
 	defer tt.Close()
@@ -1070,6 +1086,7 @@ func TestFileBlankMenu(t *testing.T) {
 // TestMonitorTableHeadAlign 表头与列对齐：磁盘「已用/总量」右对齐压数字列、
 // 「挂载路径」左对齐；进程表头三列与表体同 x。
 func TestMonitorTableHeadAlign(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	tt := ui.NewTester(a.monitorPane, 180, 820)
 	defer tt.Close()
@@ -1129,6 +1146,7 @@ func TestMonitorTableHeadAlign(t *testing.T) {
 // （文字/图标/行分隔线）而不是纯背景；底栏拖高后两帧内同样填满。
 // 目录树同查（树行不提前截断）。
 func TestFileTableFillsHeight(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	dense := make([]files.Entry, 0, 40)
 	for i := 1; i <= 40; i++ {
@@ -1257,6 +1275,7 @@ func TestFileTableFillsHeight(t *testing.T) {
 // TestLayoutStableAcrossMinimize 最小化恢复布局不变：过渡小宽不钳
 // 分区，resize 序列前后列宽与分区尺寸一致，文件名列封顶 420。
 func TestLayoutStableAcrossMinimize(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	a.leftW.Set(244)
 	a.treeW.Set(200)
@@ -1327,6 +1346,7 @@ func thumbPixels(tt *ui.Tester) int {
 // （指针不在上面也画），不满一屏不画；有条时内容收拢让位、
 // 没条时贴边不留空。监控磁盘表与文件表各一例。
 func TestScrollbarOverflowOnly(t *testing.T) {
+	skipUIShot(t)
 	a := fakeApp(t)
 	// 监控 560 高：磁盘表溢出，滑块常显，内容收拢。
 	tt := ui.NewTester(a.monitorPane, 220, 560)

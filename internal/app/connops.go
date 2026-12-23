@@ -26,7 +26,7 @@ func (a *app) clickConn(c store.Connection) {
 
 // refreshConns 配置变了同步界面信号：连接列表、文件夹筛选、表单下拉。
 func (a *app) refreshConns() {
-	a.conns.Set(append([]store.Connection(nil), a.cfg.Connections...))
+	a.connsVer.Set(a.connsVer.Peek() + 1)
 	groups := a.cfg.GroupNames()
 	filterOpts := []string{"all", "none"}
 	for _, g := range groups {

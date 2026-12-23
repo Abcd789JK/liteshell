@@ -42,49 +42,22 @@ concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
 
+# 资产清单唯一定义：{v} 是版本号占位，每件另带同名 .sha256。
+# prepare 查已有 Release、publish 核对与远端核对都读它；
+# 与 internal/update 的 assetNames 对照（assets_workflow_test.go 校验）。
+env:
+  ASSET_NAMES: '["liteshell-{v}-windows-amd64.zip", "liteshell-{v}-windows-amd64-setup.exe", "liteshell-{v}-linux-amd64.tar.gz", "liteshell-{v}-macos-universal.dmg"]'
+
 jobs:
-  # 发版前置检查：go vet + go test，红了不发版
+  # 发版前置检查：与 CI 共用 verify.yml 同一份门槛，红了不发版
   verify:
     name: verify
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
     permissions:
       contents: read
-    outputs:
-      sha: ${{ steps.checked.outputs.sha }}
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event_name == 'push' && github.sha || (inputs.mode == 'backfill' && inputs.tag || 'main') }}
-
-      - name: 记录已验证提交
-        id: checked
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: 安装 Go（版本按 go.mod）
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      # 界面全中文，截图测试要中文字体；runner 默认没有，装 Noto CJK。
-      - name: 安装中文字体
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk && fc-cache -f
-
-      - name: go vet
-        run: go vet ./...
-
-      - name: go test
-        run: |
-          set +e
-          go test ./... > /tmp/gotest.log 2>&1
-          code=$?
-          cat /tmp/gotest.log
-          if [ $code -ne 0 ]; then
-            echo "::error::$(grep -E '^(--- FAIL|FAIL|.*_test.go:)' /tmp/gotest.log | head -20 | tr '\n' ';')"
-          fi
-          exit $code
+    uses: ./.github/workflows/verify.yml
+    with:
+      ref: ${{ github.event_name == 'push' && github.sha || (inputs.mode == 'backfill' && inputs.tag || 'main') }}
+      platform: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mode == 'backfill') }}
 
   # 解析版本、建 Tag、提取发布说明；构建与发布在后面两个 job
   prepare:
@@ -341,13 +314,10 @@ jobs:
             echo "Tag $TAG 尚无 Release，准备创建"
             exit 0
           fi
-          # 期望 8 个资产：4 个包 + 各自 .sha256，且大小非零
-          missing="$(printf '%s' "$rel" | jq -r --arg v "$VERSION" '
+          # 期望资产齐全：清单读顶层 env ASSET_NAMES，每件另带 .sha256 且大小非零
+          missing="$(printf '%s' "$rel" | jq -r --arg v "$VERSION" --argjson names "$ASSET_NAMES" '
             [.assets[] | select(.size > 0) | .name] as $have
-            | ["liteshell-\($v)-windows-amd64.zip",
-               "liteshell-\($v)-windows-amd64-setup.exe",
-               "liteshell-\($v)-linux-amd64.tar.gz",
-               "liteshell-\($v)-macos-universal.dmg"]
+            | $names | map(split("{v}") | join($v))
             | map(., . + ".sha256")
             | map(select(. as $n | $have | index($n) | not))
             | join(",")')"
@@ -832,8 +802,11 @@ jobs:
               go tool mygo build -platform windows/amd64 .
               test -f dist/windows-amd64/LiteShell.exe
               test -f dist/windows-amd64/ghostty-vt.dll
+              # 许可文件由 mygo.json resources 带到 exe 同目录，zip 与 NSIS 都带上
+              test -f dist/windows-amd64/LICENSE
+              test -f dist/windows-amd64/THIRD_PARTY_LICENSES.md
               zip="liteshell-$VERSION-windows-amd64.zip"
-              (cd dist/windows-amd64 && zip -r "$GITHUB_WORKSPACE/release-assets/$zip" LiteShell.exe ghostty-vt.dll)
+              (cd dist/windows-amd64 && zip -r "$GITHUB_WORKSPACE/release-assets/$zip" LiteShell.exe ghostty-vt.dll LICENSE THIRD_PARTY_LICENSES.md)
               # NSIS 用 runner apt 的版本，不钉：安装脚本只用 MUI2 基础功能。
               sudo apt-get update -qq && sudo apt-get install -y -qq nsis
               setup="liteshell-$VERSION-windows-amd64-setup.exe"
@@ -847,12 +820,18 @@ jobs:
               go tool mygo build -platform linux/amd64 .
               tar="liteshell-$VERSION-linux-amd64.tar.gz"
               test -f "dist/linux-amd64/$tar"
+              # 许可文件由 mygo.json resources 进 tar.gz，缺了不发
+              tar -tzf "dist/linux-amd64/$tar" | grep -E '(^|/)LICENSE$' >/dev/null
+              tar -tzf "dist/linux-amd64/$tar" | grep -E '(^|/)THIRD_PARTY_LICENSES\.md$' >/dev/null
               cp "dist/linux-amd64/$tar" release-assets/
               ;;
             macos)
               # dmg 与 ad hoc 签名需要 macOS，所以这一档跑 macos runner；未公证
               go tool mygo build -platform darwin/universal .
               dmg="liteshell-$VERSION-macos-universal.dmg"
+              # 许可文件由 mygo.json resources 进 .app/Contents/Resources
+              find dist/darwin-universal -path '*Contents/Resources/LICENSE' | grep . >/dev/null
+              find dist/darwin-universal -path '*Contents/Resources/THIRD_PARTY_LICENSES.md' | grep . >/dev/null
               src="$(ls dist/darwin-universal/*.dmg)"
               test -n "$src"
               cp "$src" "release-assets/$dmg"
@@ -901,13 +880,10 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh release-assets
-          for f in "liteshell-$VERSION-windows-amd64.zip" \
-                   "liteshell-$VERSION-windows-amd64-setup.exe" \
-                   "liteshell-$VERSION-linux-amd64.tar.gz" \
-                   "liteshell-$VERSION-macos-universal.dmg"; do
+          while IFS= read -r f; do
             test -s "release-assets/$f" || { echo "::error::资产缺失或为空 $f，不发布残缺 Release"; exit 1; }
             test -s "release-assets/$f.sha256" || { echo "::error::校验文件缺失或为空 $f.sha256"; exit 1; }
-          done
+          done < <(jq -rn --arg v "$VERSION" --argjson names "$ASSET_NAMES" '$names[] | split("{v}") | join($v)')
           (cd release-assets && sha256sum -c ./*.sha256)
 
       # 先 draft 上传、核对齐全再转正式；残缺/draft 下次补传自愈，不留残缺公开版
@@ -923,7 +899,8 @@ jobs:
         run: |
           set -euo pipefail
           files=(release-assets/liteshell-"$VERSION"-*)
-          test "${#files[@]}" -eq 8
+          expected="$(jq -n --argjson names "$ASSET_NAMES" '$names | length * 2')"
+          test "${#files[@]}" -eq "$expected"
           if [ "$STATE" = "none" ]; then
             gh release create "$TAG" --draft --title "LiteShell $TAG" \
               --notes-file notes/release-notes.md "${files[@]}"
@@ -935,15 +912,12 @@ jobs:
             fi
             gh release upload "$TAG" "${files[@]}" --clobber
           fi
-          # 发布前核对远端 8 个资产齐全且非空
+          # 发布前核对远端资产齐全且非空（清单读顶层 env ASSET_NAMES）
           rid="$(gh release view "$TAG" --json databaseId --jq .databaseId)"
           test -n "$rid" && test "$rid" != "null"
-          missing="$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid" | jq -r --arg v "$VERSION" '
+          missing="$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid" | jq -r --arg v "$VERSION" --argjson names "$ASSET_NAMES" '
             [.assets[] | select(.size > 0) | .name] as $have
-            | ["liteshell-\($v)-windows-amd64.zip",
-               "liteshell-\($v)-windows-amd64-setup.exe",
-               "liteshell-\($v)-linux-amd64.tar.gz",
-               "liteshell-\($v)-macos-universal.dmg"]
+            | $names | map(split("{v}") | join($v))
             | map(., . + ".sha256")
             | map(select(. as $n | $have | index($n) | not))
             | join(",")')"
@@ -951,11 +925,6 @@ jobs:
             echo "::error::远端资产仍不齐（缺 $missing），保持未发布，下次重试补传"
             exit 1
           fi
-          if [ "$STATE" = "incomplete" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" \
-              -F draft=false -f make_latest="$LATEST" > /dev/null
-          else
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" \
-              -F draft=false -f make_latest="$LATEST" > /dev/null
-          fi
-          echo "Release $TAG 已发布，8 个资产齐全"
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$rid" \
+            -F draft=false -f make_latest="$LATEST" > /dev/null
+          echo "Release $TAG 已发布，$expected 个资产齐全"

@@ -161,7 +161,7 @@ func (a *app) connWindowView() {
 		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
 			s.BorderWidth(1), s.BorderColor(cBorder), s.Radius(radiusPanel)).OnClick(a.deselectConn).Children(func() {
 			// 一条连接都没有时藏表头，和密钥管理一致；只是过滤无结果时留着。
-			ui.Show(func() bool { return len(a.conns.Get()) > 0 }, func() {
+			ui.Show(func() bool { a.connsVer.Get(); return len(a.cfg.Connections) > 0 }, func() {
 				// 内缩圆角表头；margin+padding 与行 padding 对齐，列不错位。
 				ui.Row().Style(s.Height(22), s.Margin(space2, space2, 0, space2),
 					s.Padding(0, 8, 0, 8), gutterRight(a.connScroll, 8), s.Gap(space4), s.Align(s.Center),
@@ -187,7 +187,8 @@ func (a *app) connWindowView() {
 			ui.Spacer()
 			ui.Text(func() string {
 				total, deleted := 0, 0
-				for _, c := range a.conns.Get() {
+				a.connsVer.Get()
+				for _, c := range a.cfg.Connections {
 					if c.Deleted {
 						deleted++
 					} else {
@@ -293,7 +294,7 @@ func (a *app) connFilter() store.Filter {
 // connRows 表格行：文件夹行可展开收起，连接行双击连接，右键菜单按状态给。
 func (a *app) connRows() {
 	a.expandedVer.Get()
-	a.conns.Get() // 配置变化靠它触发重画
+	a.connsVer.Get() // 配置变化靠它触发重画，数据读 cfg
 	rows := a.cfg.Rows(a.connFilter(), a.expandedGroups)
 	if len(rows) == 0 {
 		if strings.TrimSpace(a.connSearch.Peek()) != "" {
@@ -592,7 +593,8 @@ func (a *app) connPicker() {
 					ui.Dynamic(func() {
 						// 一条连接都没有：中间放大按钮引导首次新建；有连接只列列表。
 						has := false
-						for _, c := range a.conns.Get() {
+						a.connsVer.Get()
+						for _, c := range a.cfg.Connections {
 							if !c.Deleted {
 								has = true
 								break
@@ -641,7 +643,8 @@ func (a *app) quickConns() []store.Connection {
 	byID := map[string]store.Connection{}
 	valid := map[string]bool{}
 	var all []store.Connection
-	for _, c := range a.conns.Get() {
+	a.connsVer.Get()
+	for _, c := range a.cfg.Connections {
 		if c.Deleted {
 			continue
 		}

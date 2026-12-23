@@ -1,5 +1,5 @@
 # name   : .github/workflows/ci.yml
-# desc   : push/PR 跑 gofmt + vet（含跨平台）+ staticcheck + govulncheck + test（含 race）
+# desc   : push/PR 跑共用验证（verify.yml，与 Release 发版门槛同一份）
 # usage  : 自动触发；手动也可在 Actions 页运行
 
 name: CI
@@ -21,60 +21,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: vet + staticcheck + vuln + test
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: 安装 Go（版本按 go.mod）
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      # 界面全中文，截图测试要中文字体；runner 默认没有，装 Noto CJK。
-      - name: 安装中文字体
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk && fc-cache -f
-
-      - name: gofmt 检查
-        run: |
-          files="$(gofmt -l .)"
-          if [ -n "$files" ]; then
-            echo "::error::以下文件未 gofmt："
-            echo "$files"
-            exit 1
-          fi
-
-      - name: go vet
-        run: go vet ./...
-
-      # 平台相关 breakage 提前暴露，不等发版构建才红
-      - name: 跨平台 go vet（windows/darwin）
-        run: |
-          GOOS=windows go vet ./...
-          GOOS=darwin go vet ./...
-
-      - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-
-      - name: govulncheck（漏洞扫描）
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
-
-      - name: go test
-        run: |
-          set +e
-          go test ./... > /tmp/gotest.log 2>&1
-          code=$?
-          cat /tmp/gotest.log
-          if [ $code -ne 0 ]; then
-            echo "::error::$(grep -E '^(--- FAIL|FAIL|.*_test.go:)' /tmp/gotest.log | head -20 | tr '\n' ';')"
-          fi
-          exit $code
-
-      # 后台 goroutine/网络/UI 状态/并发文件操作多，竞态靠它抓。
-      - name: go test -race
-        run: go test -race ./...
+  verify:
+    name: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify.yml
+    with:
+      ref: ${{ github.sha }}

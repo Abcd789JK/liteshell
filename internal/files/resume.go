@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -338,11 +339,40 @@ func permOrDefault(m os.FileMode) os.FileMode {
 // downKey 下载锁键：同一目标的不同路径写法算同一把锁。
 // Windows 路径不分大小写、两种斜杠都认，弹窗选的与默认目录拼的
 // 可能写法不同，不归一就会绕过串行保护、共写同一 .part。
-func downKey(local string) string {
-	key := filepath.Clean(local)
-	if runtime.GOOS == "windows" {
-		key = strings.ToLower(strings.ReplaceAll(key, "/", `\`))
+func downKey(local string) string { return downKeyFor(runtime.GOOS, local) }
+
+// downKeyFor 同 downKey，GOOS 做参数方便在 Linux 上测 Windows 分支。
+// Windows 归一不用 filepath（在非 Windows 上不认反斜杠）：
+// 统一成正斜杠后 path.Clean，再小写换回反斜杠；UNC 前缀单独保留。
+func downKeyFor(goos, local string) string {
+	if goos != "windows" {
+		return "down:" + filepath.Clean(local)
 	}
+	key := strings.ReplaceAll(local, `\`, "/")
+	// 根单独保留再 Clean 其余：path.Clean 会让 .. 越过盘符/UNC 共享名。
+	root, rest := "", key
+	switch {
+	case strings.HasPrefix(key, "//"): // UNC \\server\share\...
+		parts := strings.SplitN(strings.TrimLeft(key, "/"), "/", 3)
+		if len(parts) >= 2 {
+			root, rest = `\\`+parts[0]+`\`+parts[1], "/"
+			if len(parts) == 3 {
+				rest += parts[2]
+			}
+		}
+	case len(key) >= 3 && key[1] == ':' && key[2] == '/': // 盘符绝对路径 C:/...
+		root, rest = key[:2], key[2:]
+	}
+	if root != "" {
+		rest = path.Clean(rest)
+		if rest == "/" {
+			rest = `\`
+		} else {
+			rest = strings.ReplaceAll(rest, "/", `\`)
+		}
+		return "down:" + strings.ToLower(root+rest)
+	}
+	key = strings.ToLower(strings.ReplaceAll(path.Clean(key), "/", `\`))
 	return "down:" + key
 }
 

@@ -348,14 +348,29 @@ func TestLockPartTargetSerializes(t *testing.T) {
 
 // 同一本地目标的不同写法（多余分隔符、Windows 下大小写与斜杠方向）
 // 必须算同一把锁，否则重复下载绕过串行保护。
+// GOOS 做参数，Windows 分支在 Linux CI 也能测。
 func TestDownKeyNormalizes(t *testing.T) {
 	if downKey("/tmp//a/x.bin") != downKey("/tmp/a/x.bin") {
 		t.Error("多余分隔符应归一")
 	}
-	if runtime.GOOS == "windows" {
-		if downKey(`C:\Users\A\Desktop\LiteShell\mihomo`) != downKey("c:/users/a/desktop/liteshell/mihomo") {
-			t.Error("Windows 大小写与斜杠方向应归一")
-		}
+	if downKeyFor("windows", `C:\Users\A\Desktop\LiteShell\mihomo`) !=
+		downKeyFor("windows", "c:/users/a/desktop/liteshell/mihomo") {
+		t.Error("Windows 大小写与斜杠方向应归一")
+	}
+	if downKeyFor("windows", `C:\Users\A\..\A\x.bin`) != downKeyFor("windows", `c:\users\a\x.bin`) {
+		t.Error("Windows .. 段应归一")
+	}
+	if downKeyFor("windows", `\\Server\Share\X.bin`) != downKeyFor("windows", "//server/share/x.bin") {
+		t.Error("Windows UNC 前缀与大小写应归一")
+	}
+	if downKeyFor("windows", `C:\..\x.bin`) != downKeyFor("windows", `c:\x.bin`) {
+		t.Error("Windows 盘符根 .. 不能越过根目录")
+	}
+	if downKeyFor("windows", `\\Server\Share\..\x.bin`) != downKeyFor("windows", `\\server\share\x.bin`) {
+		t.Error("Windows UNC .. 不能越过共享名")
+	}
+	if downKeyFor("linux", "/tmp/A/x.bin") == downKeyFor("linux", "/tmp/a/x.bin") {
+		t.Error("Linux 路径分大小写，不能归一成同一把锁")
 	}
 }
 

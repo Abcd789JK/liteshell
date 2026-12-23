@@ -812,18 +812,22 @@ func (a *app) transferRows(paneEl ui.Element) {
 	}
 }
 
-// revealLocal 打开本地文件所在文件夹并选中它（下载完成后定位用）。
+// revealCmd 组装定位本地文件的命令，GOOS 做参数方便跨平台测。
 // Windows 资源管理器 /select，macOS Finder -R，Linux 打开所在目录。
-func revealLocal(local string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
+func revealCmd(goos, local string) *exec.Cmd {
+	switch goos {
 	case "windows":
-		cmd = exec.Command("explorer.exe", "/select,"+local)
+		return exec.Command("explorer.exe", "/select,"+local)
 	case "darwin":
-		cmd = exec.Command("open", "-R", local)
+		return exec.Command("open", "-R", local)
 	default:
-		cmd = exec.Command("xdg-open", filepath.Dir(local))
+		return exec.Command("xdg-open", filepath.Dir(local))
 	}
+}
+
+// revealLocal 打开本地文件所在文件夹并选中它（下载完成后定位用）。
+func revealLocal(local string) {
+	cmd := revealCmd(runtime.GOOS, local)
 	if err := cmd.Start(); err != nil {
 		errorDialogRaw("打不开文件夹", "没能打开下载文件所在的文件夹。", err.Error())
 		return

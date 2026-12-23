@@ -124,6 +124,10 @@ func (a *app) currentForWriteback(t *tab, snap sessSnap) bool {
 
 // app 字段按功能域分组（嵌入结构体，访问仍是 a.字段）：
 // core 留主窗口/配置/标签，其余各域一份。
+//
+// 状态单一主人规矩：每份状态只有一个主人（cfg/settings/tab/transfers），
+// Signal 只做重画触发或控件绑定，不存第二份数据；新状态先定主人再加信号，
+// 镜像合并不了的（文件面板显示当前标签那份、设置控件绑定）只许单向同步。
 
 // settingsState 设置与窗口状态。
 type settingsState struct {
@@ -446,7 +450,7 @@ type app struct {
 	cfgStamp   fileStamp // 配置文件落盘戳，多实例改过就拒绝覆盖
 	cfg        *store.Config
 	known      *knownhosts.Store
-	conns      *ui.Signal[[]store.Connection]
+	connsVer   *ui.Signal[int] // 连接列表变化计数，数据只在 cfg.Connections
 	selected   *ui.Signal[string]
 	tabs       *ui.Signal[[]*tab]
 	activeTab  *ui.Signal[string]
@@ -488,7 +492,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		known:      known,
 		upd:        newUpdateState(),
 		termVer:    ui.NewSignal(0),
-		conns:      ui.NewSignalFunc(cfg.Connections, nil),
+		connsVer:   ui.NewSignal(0),
 		selected:   ui.NewSignal(""),
 		tabs:       ui.NewSignalFunc[[]*tab](nil, nil),
 		activeTab:  ui.NewSignal(""),

@@ -79,20 +79,32 @@ func Newer(current, latest string) bool {
 	return false
 }
 
+// assetSuffixes 各平台资产后缀，唯一定义：PickAssets 与降级拼名共用，
+// 与 release.yml 顶层 env ASSET_NAMES 对照（assets_workflow_test.go 校验）。
+var assetSuffixes = map[string][]string{
+	"windows": {"-windows-amd64.zip", "-windows-amd64-setup.exe"},
+	"darwin":  {"-macos-universal.dmg"},
+	"linux":   {"-linux-amd64.tar.gz"},
+}
+
+// assetNames 某版本全部资产名（不含 .sha256），顺序固定。
+func assetNames(ver string) []string {
+	var out []string
+	for _, goos := range []string{"windows", "linux", "darwin"} {
+		for _, suf := range assetSuffixes[goos] {
+			out = append(out, "liteshell-"+ver+suf)
+		}
+	}
+	return out
+}
+
 // PickAssets 按平台与目标版本精确挑包：名字必须是
 // liteshell-<版本>-<平台后缀>，同 Release 混入旧包/同后缀杂文件不挑，
 // 每种包只出一个。
 func PickAssets(goos, tag string, assets []Asset) []Asset {
 	ver := strings.TrimPrefix(tag, "v")
-	var suffixes []string
-	switch goos {
-	case "windows":
-		suffixes = []string{"-windows-amd64.zip", "-windows-amd64-setup.exe"}
-	case "darwin":
-		suffixes = []string{"-macos-universal.dmg"}
-	case "linux":
-		suffixes = []string{"-linux-amd64.tar.gz"}
-	default:
+	suffixes, ok := assetSuffixes[goos]
+	if !ok {
 		return nil
 	}
 	var out []Asset
@@ -297,12 +309,7 @@ func fetchLatestWeb(ctx context.Context, webURL string) (*Release, error) {
 	}
 	ver := strings.TrimPrefix(tag, "v")
 	base := strings.TrimSuffix(webURL, "/releases/latest")
-	names := []string{
-		"liteshell-" + ver + "-windows-amd64.zip",
-		"liteshell-" + ver + "-windows-amd64-setup.exe",
-		"liteshell-" + ver + "-macos-universal.dmg",
-		"liteshell-" + ver + "-linux-amd64.tar.gz",
-	}
+	names := assetNames(ver)
 	rel := &Release{Tag: tag, Name: tag, Body: ""}
 	for _, name := range names {
 		dl := base + "/releases/download/" + tag + "/" + name

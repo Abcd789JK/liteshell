@@ -1,0 +1,4 @@
+# ubuntu-26.04 是 GitHub 托管 runner，actionlint 1.7.12 的标签表还没收录
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
