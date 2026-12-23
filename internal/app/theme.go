@@ -21,6 +21,7 @@ var cAccent = theme.CAccent
 var cAccentBtn = theme.CAccentBtn
 var cBarAlert = theme.CBarAlert
 var cBarCPU = theme.CBarCPU
+var cBarMem = theme.CBarMem
 var cBarSwap = theme.CBarSwap
 var cBarTrack = theme.CBarTrack
 var cBorder = theme.CBorder

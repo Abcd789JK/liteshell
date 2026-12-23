@@ -230,10 +230,10 @@ func (a *app) monitorBody() {
 	a.usageBar("CPU", cBarCPU, func(v *monView) (float64, bool, string) {
 		return v.cpuPct, v.cpuKnown, ""
 	})
-	a.usageBar("内存", cBarCPU, func(v *monView) (float64, bool, string) {
+	a.usageBar("内存", cBarMem, func(v *monView) (float64, bool, string) {
 		return v.memPct, v.hasData, v.memText
 	})
-	a.usageBar("交换", cBarCPU, func(v *monView) (float64, bool, string) {
+	a.usageBar("交换", cBarSwap, func(v *monView) (float64, bool, string) {
 		return v.swapPct, v.hasData, v.swapText
 	})
 	// 端口转发状态：有规则才占位，失败红字一行一条。
@@ -573,8 +573,7 @@ func latencyColor(v *monView) s.Color {
 	}
 }
 
-// diskBarColor 磁盘用量细条色：平时与其它占用条同色，
-// 70–90 橙、≥90 红警告。
+// diskBarColor 磁盘用量细条色：平时绿，70–90 橙、≥90 红警告。
 func diskBarColor(pct float64) s.Color {
 	switch {
 	case pct >= 90:
@@ -582,7 +581,7 @@ func diskBarColor(pct float64) s.Color {
 	case pct >= 70:
 		return cBarSwap
 	default:
-		return cBarCPU
+		return cBarMem
 	}
 }
 

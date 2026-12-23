@@ -1435,18 +1435,21 @@ func TestTransferColsForWidth(t *testing.T) {
 	}
 }
 
-// 占用条每项固定一色，≥90 变红；磁盘条保持按等级分色。
+// 占用条定版三色：CPU 蓝、内存绿、交换橙，≥90 变红；磁盘条按等级绿/橙/红。
 func TestBarColorGrades(t *testing.T) {
+	if cBarCPU == cBarMem || cBarMem == cBarSwap || cBarCPU == cBarSwap {
+		t.Error("CPU/内存/交换三条应各用一色，不能同色")
+	}
 	if barColor(cBarCPU, 41) != cBarCPU || barColor(cBarCPU, 89) != cBarCPU {
 		t.Error("CPU 90 以下应保持蓝")
 	}
-	if barColor(cBarCPU, 75) != cBarCPU || barColor(cBarSwap, 75) != cBarSwap {
-		t.Error("内存/交换 90 以下应保持固定色")
+	if barColor(cBarMem, 75) != cBarMem || barColor(cBarSwap, 75) != cBarSwap {
+		t.Error("内存应保持绿、交换应保持橙")
 	}
-	if barColor(cBarCPU, 90) != cBarAlert || barColor(cBarCPU, 95) != cBarAlert {
+	if barColor(cBarCPU, 90) != cBarAlert || barColor(cBarMem, 95) != cBarAlert || barColor(cBarSwap, 90) != cBarAlert {
 		t.Error("90 以上应红")
 	}
-	if diskBarColor(41) != cBarCPU || diskBarColor(85) != cBarSwap || diskBarColor(95) != cBarAlert {
+	if diskBarColor(41) != cBarMem || diskBarColor(85) != cBarSwap || diskBarColor(95) != cBarAlert {
 		t.Error("磁盘条应按等级绿/橙/红")
 	}
 }

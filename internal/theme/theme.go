@@ -55,10 +55,12 @@ var (
 	CRedBtnHot     = s.LightDark(s.Hex("#A81F1F"), s.Hex("#A82A2A"))
 	CRedBtnPressed = s.LightDark(s.Hex("#8F1A1A"), s.Hex("#8F2222"))
 	CFolder        = s.LightDark(s.Hex("#A96F18"), s.Hex("#D9A94E"))
-	// 占用条统一淡蓝，≥90 红警告；磁盘 70 起橙。
-	CBarCPU   = s.LightDark(s.Hex("#93C5FD"), s.Hex("#2B4C7E"))
-	CBarSwap  = s.LightDark(s.Hex("#FDBA74"), s.Hex("#8A5A2B"))
-	CBarAlert = s.LightDark(s.Hex("#FCA5A5"), s.Hex("#8A3D3D"))
+	// 占用条定版三色：CPU 蓝、内存绿、交换橙，≥90 红警告；磁盘 70 起橙。
+	// 四色对轨道（浅 #DDE1E7 / 深 #3A3A3E）对比度均 ≥3:1。
+	CBarCPU   = s.LightDark(s.Hex("#2563EB"), s.Hex("#60A5FA"))
+	CBarMem   = s.LightDark(s.Hex("#178A4C"), s.Hex("#45B977"))
+	CBarSwap  = s.LightDark(s.Hex("#C2610A"), s.Hex("#F0A13C"))
+	CBarAlert = s.LightDark(s.Hex("#DC2626"), s.Hex("#F87171"))
 	// 历史图曲线色：上行蓝、下行灰蓝、延迟灰，无面积填充。
 	// 数值文字另用深一档 token 保 4.5:1。
 	CChartTx      = s.LightDark(s.Hex("#2563EB"), s.Hex("#60A5FA"))
