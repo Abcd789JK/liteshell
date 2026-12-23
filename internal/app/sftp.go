@@ -384,7 +384,7 @@ func (a *app) gotoPath() {
 }
 
 // onTermDir 终端 OSC 7 报告目录变化（reader goroutine），变化时才跟随。
-// bash 不发 OSC 7，由 monitorLoop 轮询 /proc 兜底（pollShellDir）。
+// bash 不发 OSC 7，由 monitorLoop 合并采样轮询 /proc 兜底。
 func (a *app) onTermDir(t *tab, snap sessSnap, dir string) {
 	// reader goroutine 回调：只投递目录，状态改动回主线程。
 	a.onMainIfCurrent(t, snap, func() {

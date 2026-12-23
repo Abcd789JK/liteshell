@@ -212,21 +212,10 @@ func (a *app) passwordPromptDialog() {
 	})
 }
 
-// pollShellDir 查终端 shell 的当前目录（不改服务器配置，靠 /proc 找兄弟进程），
-// 目录变了才让 SFTP 面板跟随，手动导航不会被立刻拽回去。
-func (a *app) pollShellDir(t *tab) {
-	// 后台只跑 exec，标签字段一律回主线程读写，免得和界面竞态。
-	var snap sessSnap
-	var shellPID int
-	runOnMain(func() { snap, shellPID = t.snapshot(), t.shellPID })
-	sess := snap.sess
-	if sess == nil {
-		return
-	}
-	out, err := sess.Run(shellcwd.Command)
-	if err != nil {
-		return
-	}
+// applyShellDir 用监控合并 exec 带回的 CWD 段更新终端 shell 当前目录
+// （不改服务器配置，靠 /proc 找兄弟进程），目录变了才让 SFTP 面板跟随，
+// 手动导航不会被立刻拽回去。监控 goroutine 调用，标签字段回主线程写。
+func (a *app) applyShellDir(t *tab, snap sessSnap, shellPID int, out string) {
 	dir, pid, ok := shellcwd.Pick(shellcwd.Parse(out), shellPID)
 	if !ok {
 		return

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Abcd789JK/liteshell/internal/monitor"
 	"github.com/Abcd789JK/liteshell/internal/settings"
+	"github.com/Abcd789JK/liteshell/internal/shellcwd"
 	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -939,8 +940,45 @@ func (st *monState) failView(host string) *monView {
 	return &v
 }
 
+// monBoostDelay 连接/切标签首轮后补采的延迟：CPU/网速要两次采样差值，
+// 补采一轮让它们约 1 秒内有数，不等满设置间隔；磁盘/服务也在这轮补。
+const monBoostDelay = 600 * time.Millisecond
+
+// monCommand 一轮采样的 exec 命令：跟随 cd 时把 shell 目录查询合并进来，
+// 一轮只开一个通道（SELF 仍是 exec shell 本身，找兄弟 shell 语义不变）。
+func monCommand(withDisk, followCd bool) string {
+	cmd := monitor.CommandFor(withDisk)
+	if followCd {
+		cmd += "; echo ===CWD===; " + shellcwd.Command
+	}
+	return cmd
+}
+
+// splitMonCwd 把合并输出拆回监控段与 CWD 段。
+func splitMonCwd(out string) (mon, cwd string) {
+	if i := strings.Index(out, "\n===CWD===\n"); i >= 0 {
+		return out[:i], out[i+len("\n===CWD===\n"):]
+	}
+	return out, ""
+}
+
+// monNextWait 下一轮等待多久：周期锚定，采样耗时从等待里扣除；
+// boost 为真表示下一轮是首轮后的补采轮，按 monBoostDelay 锚定。
+// wakeOnly 为真表示间隔关闭、只等唤醒（补采轮除外）。
+func monNextWait(intervalSec int, elapsed time.Duration, boost bool) (wait time.Duration, wakeOnly bool) {
+	if boost {
+		return max(monBoostDelay-elapsed, 0), false
+	}
+	if intervalSec <= 0 {
+		return 0, true
+	}
+	return max(time.Duration(intervalSec)*time.Second-elapsed, 0), false
+}
+
 // monitorLoop 按设置间隔采当前标签的监控，并查终端 shell 的当前目录跟随 SFTP。
 // 界面更新一律回主线程；延迟用监控 exec 的往返耗时。
+// 连接/切标签首轮只采快频段立即上屏，600ms 后补采一轮带磁盘/服务
+// 并补齐 CPU/网速；之后按设置间隔锚定周期（采样耗时算进周期）。
 func (a *app) monitorLoop() {
 	// 常驻循环 panic 不拖垮应用：记日志后重启循环。
 	defer func() {
@@ -968,37 +1006,49 @@ func (a *app) monitorLoop() {
 			}
 		})
 	}
+	// wait/wakeOnly/boost 是下一轮的调度：首轮立即采；连接/切标签的
+	// 全唤醒轮只采快频段，之后 boost 补采轮带磁盘/服务补齐差值类数据；
+	// 切网卡的轻唤醒不带 df、不查 shell 目录，只补一个速率点。
+	wait, wakeOnly, boost := time.Duration(0), false, false
 	for first := true; ; first = false {
-		// 切标签唤醒的这一轮全采（含磁盘），定时轮询按慢频决定带不带 df；
-		// 切网卡的轻唤醒不带 df、不查 shell 目录，只补一个速率点。
-		forceDisk := first
-		light := false
+		full, light := first, false
 		if !first {
-			// 等轮询间隔，或唤醒立即采；间隔为关闭时只等唤醒
-			if sec := a.getSettings().MonitorIntervalSec; sec > 0 {
-				timer := time.NewTimer(time.Duration(sec) * time.Second)
+			if wakeOnly {
+				full = <-a.monWake
+				light = !full
+			} else {
+				timer := time.NewTimer(wait)
 				select {
 				case <-timer.C:
-				case full := <-a.monWake:
+				case w := <-a.monWake:
 					timer.Stop()
-					forceDisk = full
-					light = !full
+					full, light = w, !w
 				}
-			} else {
-				full := <-a.monWake
-				forceDisk = full
-				light = !full
 			}
 		}
 		if a.closed.Load() {
 			return
 		}
+		roundStart := time.Now()
+		// finish 定下一轮调度：全唤醒采过一轮就排补采，补采轮过后
+		// 回设置间隔；轻唤醒插队不取消待补采。
+		finish := func(attempted bool) {
+			switch {
+			case full && attempted:
+				boost = true
+			case boost && !light:
+				boost = false
+			}
+			wait, wakeOnly = monNextWait(a.getSettings().MonitorIntervalSec,
+				time.Since(roundStart), boost)
+		}
 		// 主线程一次取齐本轮要读的界面状态：Signal 与标签字段只在
-		// 主线程碰，监控 goroutine 只用快照（同 pollShellDir 口径）。
+		// 主线程碰，监控 goroutine 只用快照。
 		var t *tab
 		var monCache *monView
 		var host string
 		var exited, followCd, procSortCPU bool
+		var shellPID int
 		alive := map[string]bool{}
 		runOnMain(func() {
 			t = a.active()
@@ -1011,6 +1061,7 @@ func (a *app) monitorLoop() {
 				monCache = t.monCache
 				host = t.host
 				exited = t.exited.Peek()
+				shellPID = t.shellPID
 			}
 		})
 		// 清理已关标签的历史
@@ -1023,13 +1074,12 @@ func (a *app) monitorLoop() {
 		switch {
 		case t == nil:
 			show(nil, sessSnap{}, &monView{})
+			finish(false)
 			continue
 		case exited:
 			show(t, snap, disconnectedMonView(host, monCache))
+			finish(false)
 			continue
-		}
-		if followCd && !light {
-			a.pollShellDir(t)
 		}
 		histCap := a.getSettings().HistoryPoints
 		st := states[t.id]
@@ -1038,23 +1088,32 @@ func (a *app) monitorLoop() {
 			states[t.id] = st
 		}
 		st.ensureGen(snap.gen, histCap)
-		// 磁盘慢频：首轮/切标签全采，之后 30 秒一轮，其余轮不跑 df。
-		withDisk := forceDisk || st.diskAt.IsZero() || time.Since(st.diskAt) >= diskInterval
+		// 磁盘慢频：补采轮带 df+服务，之后 30 秒一轮；全唤醒首轮
+		// 只采快频段先上屏，不被 df/systemctl 挡住。
+		withDisk := boost || (!full && !light &&
+			(st.diskAt.IsZero() || time.Since(st.diskAt) >= diskInterval))
 		start := time.Now()
 		if snap.sess == nil {
 			show(t, snap, disconnectedMonView(host, monCache))
+			finish(false)
 			continue
 		}
-		out, err := snap.sess.Run(monitor.CommandFor(withDisk))
+		out, err := snap.sess.Run(monCommand(withDisk, followCd && !light))
 		latency := time.Since(start)
 		if err != nil {
 			// 偶发失败/超时保留上次数据，不打回未连接占位闪 1-2 秒。
 			show(t, snap, st.failView(host))
+			finish(true)
 			continue
 		}
-		cur, err := monitor.Parse(out)
+		monOut, cwdOut := splitMonCwd(out)
+		if cwdOut != "" {
+			a.applyShellDir(t, snap, shellPID, cwdOut)
+		}
+		cur, err := monitor.Parse(monOut)
 		if err != nil {
 			show(t, snap, st.failView(host))
+			finish(true)
 			continue
 		}
 		for _, h := range st.hists {
@@ -1161,5 +1220,6 @@ func (a *app) monitorLoop() {
 				a.monIfaces.Set(ifaces)
 			}
 		})
+		finish(true)
 	}
 }
