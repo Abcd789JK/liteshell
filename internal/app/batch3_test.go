@@ -258,6 +258,76 @@ func TestTreePaneVirtualized(t *testing.T) {
 	tt.Close()
 }
 
+// 目录树鼠标滚轮能滚动（真机反馈滑不动）：精确滚动与滚轮刻度都验。
+func TestTreePaneWheelScrolls(t *testing.T) {
+	a := fakeApp(t)
+	tb := &tab{id: "t1", connID: "c1", exited: ui.NewSignal(false), fileDir: "/"}
+	tb.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
+	tb.tree = dirtree.New()
+	names := make([]string, 5000)
+	for i := range names {
+		names[i] = fmt.Sprintf("dir%04d", i)
+	}
+	tb.tree.SetChildren("/", names)
+	a.tabs.Set([]*tab{tb})
+	a.activeTab.Set(tb.id)
+	tt := ui.NewTester(a.treePane, 240, 400)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("dir0000") {
+		t.Fatalf("初始应显示首行，现有 %v", tt.Texts())
+	}
+	// 滚轮刻度（非精确）：向下滚数格。
+	for i := 0; i < 5; i++ {
+		tt.SendScroll(ui.Point{X: 120, Y: 200}, ui.ScrollEvent{DY: 100})
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+	}
+	if a.treeScroll.Y() <= 0 {
+		t.Errorf("滚轮后 treeScroll.Y 应 > 0，实得 %v，现有 %v", a.treeScroll.Y(), tt.Texts())
+	}
+	if tt.HasText("dir0000") {
+		t.Errorf("滚轮后首行应滚出视口，现有 %v", tt.Texts())
+	}
+	tt.Close()
+}
+
+// 目录树建树后不切标签就显示：先渲染时树未建（不能说未连接），
+// syncTree 建树后同一面板立即出树行。真机反馈：文件表已列出、树停在未连接。
+func TestTreePaneShowsAfterSyncTree(t *testing.T) {
+	syncMainForTest(t)
+	a := fakeApp(t)
+	tb := &tab{id: "t1", connID: "c1", exited: ui.NewSignal(false), fileDir: "/root"}
+	tb.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
+	a.tabs.Set([]*tab{tb})
+	a.activeTab.Set(tb.id)
+	old := buildFilesClient
+	buildFilesClient = func(snap sessSnap) (*files.Client, string, error) {
+		return nil, "", fmt.Errorf("stub")
+	}
+	defer func() { buildFilesClient = old }()
+	tt := ui.NewTester(a.treePane, 240, 400)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("未连接") {
+		t.Errorf("已连接只是树未建，不应显示未连接，现有 %v", tt.Texts())
+	}
+	runSyncMain(func() { a.syncTree(tb) })
+	tt.Frame()
+	tt.Frame()
+	if tb.tree == nil {
+		t.Fatal("syncTree 应建树")
+	}
+	if !tt.HasText("/") {
+		t.Errorf("建树后应显示树行，现有 %v", tt.Texts())
+	}
+	if tt.HasText("未连接") {
+		t.Errorf("建树后不应再显示未连接，现有 %v", tt.Texts())
+	}
+	waitFor(t, "树子目录加载收尾", func() bool { return len(a.treeLoading) == 0 })
+	tt.Close()
+}
+
 // U6：目录树键盘移动/展开/回父级/回车纯逻辑。
 func TestTreeKeyMove(t *testing.T) {
 	rows := []dirtree.Row{

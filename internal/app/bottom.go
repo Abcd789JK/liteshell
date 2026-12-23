@@ -234,16 +234,38 @@ func (a *app) treePane() {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).
 		Focusable().Label("目录树").OnKey(a.treeKey).Children(func() {
+		// key 订阅 treeVer：syncTree 建树、重连置 nil 都靠它通知重算；
+		// key 值只随标签与树有无变化，展开/加载 bump 不重建列表。
 		ui.DynamicOn(func() string {
+			a.treeVer.Get()
 			t := a.active()
-			if t == nil || t.snapshot().sess == nil || t.tree == nil {
+			if t == nil {
 				return ""
 			}
-			return t.id
+			if t.exited != nil {
+				t.exited.Get() // 断开/重连状态变化也要重算文案
+			}
+			switch {
+			case t.tree != nil && t.snapshot().sess != nil:
+				return "tab:" + t.id
+			case t.exited != nil && t.exited.Peek():
+				return "disc"
+			case t.snapshot().sess == nil:
+				return ""
+			default: // 已连接、树还没建（syncTree 马上建）
+				return "load"
+			}
 		}, func(id string) {
 			t := a.active()
-			if id == "" || t == nil {
-				ui.Text("未连接").Style(muted, s.FontSize(textCaption), s.Padding(space2, space4))
+			if t == nil || !strings.HasPrefix(id, "tab:") {
+				msg := "未连接"
+				switch id {
+				case "disc":
+					msg = "已断开"
+				case "load":
+					msg = "加载中…"
+				}
+				ui.Text(msg).Style(muted, s.FontSize(textCaption), s.Padding(space2, space4))
 				return
 			}
 			lst := ui.List(func() []dirtree.Row {
@@ -260,7 +282,10 @@ func (a *app) treePane() {
 			lst.ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.treeScroll)
 			lst.Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(space1, 0, 0, 0),
 				gutterRight(a.treeScroll, 2))
-			// 切标签/重连后树重建：把当前目录行滚入视口，不停在顶部。
+			// 切标签/重连后树重建、导航换目录：把当前目录行滚入视口。
+			// AfterFrame 每帧都跑，只在当前目录变化时滚一次；
+			// 每帧都 ScrollTo 会把滚轮滚走的位置立刻拉回来（滑不动）。
+			lastCur := ""
 			ui.AfterFrame(func() {
 				if a.treeList != lst || t.tree == nil {
 					return
@@ -269,6 +294,10 @@ func (a *app) treePane() {
 				if a.treeSel != "" {
 					cur = a.treeSel
 				}
+				if cur == lastCur {
+					return
+				}
+				lastCur = cur
 				for i, r := range t.tree.Rows() {
 					if r.Path == cur {
 						lst.ScrollTo(i, 0)
