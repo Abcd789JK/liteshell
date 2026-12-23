@@ -148,10 +148,10 @@ func (a *app) filesPane() {
 		if t == nil || t.filesClient() == nil || len(paths) == 0 {
 			return
 		}
-		dir := t.fileDir
+		dir, snap := t.fileDir, t.snapshot() // 意图产生时捕获代数，确认弹窗后不变
 		go func() {
 			defer recoverPanic("上传")
-			a.uploadPaths(t, dir, paths)
+			a.uploadPaths(t, snap, dir, paths)
 		}()
 	})
 	pane.Children(func() {
@@ -260,10 +260,16 @@ func (a *app) syncTree(t *tab) {
 	}
 }
 
+// treeLoadingKey 在飞键带会话代数：旧代数加载在飞不挡新代数同目录加载。
+func treeLoadingKey(t *tab, gen int64, dir string) string {
+	return fmt.Sprintf("%s %d %s", t.id, gen, dir)
+}
+
 // loadTreeChildren 后台列一层子目录填进树，失败提示不崩。主线程调用。
 func (a *app) loadTreeChildren(t *tab, dir string) {
+	snap := t.snapshot()
 	// 缓存里有就直接填，不发请求（和文件表共用同一份结果）。
-	if fc := t.filesClient(); fc != nil && t.tree != nil {
+	if fc := t.filesClientFor(snap); fc != nil && t.tree != nil {
 		if entries, ok := fc.Cached(dir); ok {
 			var names []string
 			for _, e := range entries {
@@ -278,14 +284,20 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 			return
 		}
 	}
-	key := t.id + " " + dir
+	key := treeLoadingKey(t, snap.gen, dir)
 	if a.treeLoading[key] {
 		return
 	}
+	if a.treeLoading == nil {
+		a.treeLoading = map[string]bool{}
+	}
 	a.treeLoading[key] = true
-	snap := t.snapshot()
 	go func() {
 		defer recoverPanic("目录树")
+		// panic 也删在飞键，不让这一层永远加载不了。
+		defer panicCleanup(func() {
+			runOnMain(func() { delete(a.treeLoading, key) })
+		})
 		fc, home, err := a.ensureFiles(t, snap)
 		if err != nil {
 			a.treeLoadFailed(t, snap, dir, err)
@@ -309,7 +321,7 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 				names = append(names, e.Name)
 			}
 		}
-		mygo.RunOnMain(func() {
+		runOnMain(func() {
 			delete(a.treeLoading, key)
 			if !a.currentForWriteback(t, snap) {
 				return // 已关标签/重连，旧会话的树数据不回写
@@ -325,8 +337,8 @@ func (a *app) loadTreeChildren(t *tab, dir string) {
 }
 
 func (a *app) treeLoadFailed(t *tab, snap sessSnap, dir string, err error) {
-	mygo.RunOnMain(func() {
-		delete(a.treeLoading, t.id+" "+dir)
+	runOnMain(func() {
+		delete(a.treeLoading, treeLoadingKey(t, snap.gen, dir))
 		if !a.currentForWriteback(t, snap) {
 			return // 已关标签/重连，旧会话的失败不回写
 		}
@@ -823,12 +835,17 @@ type transferJob struct {
 
 // queueTransfer 登记排队并在后台等槽运行，done 在收尾后调用（可空）。
 // 并行上限读设置，失败不堵队列；可取消，失败/取消后可重试续传。
-// run 在真正执行时拿到当前会话的 fc/sess：排队期间重连的旧任务
-// 按已取消收尾，重试则用新会话的客户端。
-func (a *app) queueTransfer(t *tab, dir transfers.Direction, name, local, remote string, size int64,
+// expectGen 是意图产生时（确认弹窗前）捕获的会话代数，>0 时执行前
+// 代数变了按已取消收尾并由 done 提示，不落到新会话；<=0 时入队时
+// 捕获当前代数（重试用，重试意图产生在点击重试时）。
+// run 在真正执行时拿到当前会话的 fc/sess。
+func (a *app) queueTransfer(t *tab, expectGen int64, dir transfers.Direction, name, local, remote string, size int64,
 	run func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error, done func(err error)) {
 	a.clearTransferUndo()
 	snap := t.snapshot()
+	if expectGen > 0 {
+		snap.gen = expectGen
+	}
 	id := a.transfers.StartQueued(dir, name, local, remote, size)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.transferJobsMu.Lock()
@@ -836,7 +853,7 @@ func (a *app) queueTransfer(t *tab, dir transfers.Direction, name, local, remote
 		a.transferJobs = map[int64]*transferJob{}
 	}
 	a.transferJobs[id] = &transferJob{tab: t, gen: snap.gen, cancel: cancel, retry: func() {
-		a.queueTransfer(t, dir, name, local, remote, size, run, nil)
+		a.queueTransfer(t, 0, dir, name, local, remote, size, run, nil)
 	}}
 	a.transferJobsMu.Unlock()
 	a.refreshTransfers()
@@ -854,6 +871,15 @@ func (a *app) queueTransfer(t *tab, dir transfers.Direction, name, local, remote
 				panic(r)
 			}
 		}()
+		// 意图已过期（确认弹窗期间断开/重连）：不占门与槽，直接取消收尾。
+		if cur := t.snapshot(); a.closed.Load() || cur.closed || cur.gen != snap.gen || cur.sess == nil {
+			err := staleErr()
+			a.finishTransfer(id, err)
+			if done != nil {
+				done(err)
+			}
+			return
+		}
 		// 同一目标的传输在队列层先串行：下载按本地路径、上传按远程
 		// 路径认目标（跨标签同服务器也串行，宁可多等不共写 .part）。
 		gateKey := ""
@@ -875,10 +901,10 @@ func (a *app) queueTransfer(t *tab, dir transfers.Direction, name, local, remote
 		}
 		err := a.transferQueue.RunContext(ctx, func() error {
 			cur := t.snapshot()
-			if cur.closed || cur.gen != snap.gen || cur.sess == nil {
-				return context.Canceled // 已关标签/断开/重连，旧任务不执行
+			if a.closed.Load() || cur.closed || cur.gen != snap.gen || cur.sess == nil {
+				return staleErr() // 已关标签/断开/重连，旧任务不执行
 			}
-			fc, home, err := a.ensureFiles(t, cur)
+			fc, home, err := a.ensureFilesCtx(ctx, t, cur)
 			if err != nil {
 				return err
 			}
@@ -892,6 +918,11 @@ func (a *app) queueTransfer(t *tab, dir transfers.Direction, name, local, remote
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if cur2 := t.snapshot(); cur2.closed || cur2.gen != snap.gen {
+				return staleErr()
+			}
+			release := t.acquireFilesUse(fc) // 列目录超时毒化时等传输用完才关客户端
+			defer release()
 			a.transfers.MarkRunning(id)
 			a.refreshTransfers()
 			return run(ctx, id, fc, cur.sess)
@@ -906,12 +937,26 @@ func (a *app) queueTransfer(t *tab, dir transfers.Direction, name, local, remote
 // cancelTabTransfers 取消某标签全部排队/进行中的传输（关标签、
 // 断开、重连时调用），记录按已取消收尾，不留假失败。
 func (a *app) cancelTabTransfers(t *tab) {
+	a.cancelOneOffs(t)
 	a.transferJobsMu.Lock()
 	var cancels []context.CancelFunc
 	for _, job := range a.transferJobs {
 		if job.tab == t {
 			cancels = append(cancels, job.cancel)
 		}
+	}
+	a.transferJobsMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+// cancelAllTransfers 关窗时取消全部标签的传输。
+func (a *app) cancelAllTransfers() {
+	a.transferJobsMu.Lock()
+	var cancels []context.CancelFunc
+	for _, job := range a.transferJobs {
+		cancels = append(cancels, job.cancel)
 	}
 	a.transferJobsMu.Unlock()
 	for _, cancel := range cancels {

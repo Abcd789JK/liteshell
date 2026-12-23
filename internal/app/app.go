@@ -43,30 +43,33 @@ type tab struct {
 	// SFTP 状态，每标签一份，懒创建。files 指针只在 filesMu 内
 	// 创建/关闭/读取；后台操作先经 filesClient 捕获指针再用，
 	// 捕获后被关闭只会让操作报错，不会空指针。
-	filesMu       sync.Mutex
-	files         *files.Client
-	filesGen      int64           // 已安装客户端所属会话代数
-	filesBuild    *filesBuildCall // 进行中的构建任务，同代数只一个
-	fileDir       string
-	fileHome      string
-	fileEntries   []files.Entry
-	fileSel       string
-	fileErr       string // 目录打开失败的人话提示，空为无
-	fileErrDetail string // 原始错误，只进提示条 tooltip
-	fileLoading   bool
-	fileHist      files.History
-	fileSeq       atomic.Int64
-	tree          *dirtree.Tree           // 左侧目录树，懒创建
-	termDir       string                  // 终端 OSC 7 报告的当前目录
-	shellDir      string                  // /proc 查到的终端 shell 当前目录
-	shellPID      int                     // 认准的终端 shell 进程号
-	reconnects    int                     // 自动重连已试次数
-	forwards      []sshconn.ForwardStatus // 转发启动状态，监控列显示
-	reconnecting  *ui.Signal[bool]        // 正在重连（切换按钮禁用）
-	autoAttempt   *ui.Signal[int]         // 自动重连第几次，0 为无
-	reconnectErr  *ui.Signal[string]      // 上次重连失败原因，弹窗与标签提示用
-	manualDisc    *ui.Signal[bool]        // 主动断开，不触发自动重连
-	autoGen       int                     // 自动重连计时作废计数
+	filesMu        sync.Mutex
+	files          *files.Client
+	filesGen       int64                  // 已安装客户端所属会话代数
+	filesBuild     *filesBuildCall        // 进行中的构建任务，同代数只一个
+	filesUse       map[*files.Client]int  // 在途使用计数，毒化客户端等用完再关
+	filesPoisoned  map[*files.Client]bool // 列目录超时毒化、已摘下等在途用完关闭的客户端
+	fileDir        string
+	fileHome       string
+	fileEntries    []files.Entry
+	fileSel        string
+	fileErr        string // 目录打开失败的人话提示，空为无
+	fileErrDetail  string // 原始错误，只进提示条 tooltip
+	fileLoading    bool
+	fileLoadingSeq int64 // 当前加载态属于哪次列目录，作废时只清自己的
+	fileHist       files.History
+	fileSeq        atomic.Int64
+	tree           *dirtree.Tree           // 左侧目录树，懒创建
+	termDir        string                  // 终端 OSC 7 报告的当前目录
+	shellDir       string                  // /proc 查到的终端 shell 当前目录
+	shellPID       int                     // 认准的终端 shell 进程号
+	reconnects     int                     // 自动重连已试次数
+	forwards       []sshconn.ForwardStatus // 转发启动状态，监控列显示
+	reconnecting   *ui.Signal[bool]        // 正在重连（切换按钮禁用）
+	autoAttempt    *ui.Signal[int]         // 自动重连第几次，0 为无
+	reconnectErr   *ui.Signal[string]      // 上次重连失败原因，弹窗与标签提示用
+	manualDisc     *ui.Signal[bool]        // 主动断开，不触发自动重连
+	autoGen        int                     // 自动重连计时作废计数
 }
 
 // sessSnap 不可变会话快照：sess 与代数整体原子替换，
@@ -221,6 +224,9 @@ type bottomState struct {
 	transferUndoJobs  map[int64]*transferJob // 清空撤销期间暂存的重试入口
 	transferGate      *targetGate            // 同一本地目标下载串行门
 	treeLoading       map[string]bool        // 目录树在飞的层，主线程访问
+	oneOffMu          sync.Mutex
+	oneOffSeq         int64
+	oneOffJobs        map[int64]*oneOffJob // 粘贴/快速删除等一次性远程命令，断开时取消
 }
 
 // formState 连接表单与手输密码状态。
@@ -276,6 +282,8 @@ type formState struct {
 	pwPromptBody      string                // 弹窗说明，主线程写
 	pwPromptResult    chan string           // 手输结果，空为取消
 	pwPromptMu        sync.Mutex            // 同时只弹一个手输框
+	pwCancel          chan struct{}         // 关窗时关闭，唤醒等手输的 goroutine
+	pwCancelOnce      sync.Once
 
 	deleteOpen *ui.Signal[bool]
 	deleteID   string
@@ -307,18 +315,27 @@ type filePaneState struct {
 	nameMode        string // mkdir 或 rename
 	nameTarget      string
 	nameDir         string // 操作所在目录，空为当前目录（目录树右键用）
+	nameTab         *tab   // 弹窗打开时绑定的标签与代数，执行时校验同一会话
+	nameGen         int64
 	delFileOpen     *ui.Signal[bool]
 	delTarget       files.Entry
 	delDir          string // 删除目标所在目录，空为当前目录
+	delTab          *tab
+	delGen          int64
 	rmOpen          *ui.Signal[bool]
 	rmPath          string // 快速删除目标完整路径
+	rmTab           *tab
+	rmGen           int64
 	fileClipTab     *tab   // 复制来源标签，跨标签不粘贴
+	fileClipGen     int64  // 复制时会话代数，重连后不粘贴旧机器路径
 	fileClipPath    string // 复制的远程完整路径，空为没复制
 	fileClipName    string
 	fileClipIsDir   bool
 	chmodOpen       *ui.Signal[bool]
 	chmodTarget     files.Entry
-	chmodDir        string              // 改权限目标所在目录，空为当前目录
+	chmodDir        string // 改权限目标所在目录，空为当前目录
+	chmodTab        *tab
+	chmodGen        int64
 	chmodBits       [9]*ui.Signal[bool] // rwxrwxrwx，特殊位不显示、保存时保留原值
 	chmodCount      *ui.Signal[int]     // 递归项数，-1 未知/统计中
 	chmodConfirm    *ui.Signal[bool]
@@ -412,6 +429,7 @@ type scrollState struct {
 }
 
 type app struct {
+	closed     atomic.Bool // 主窗口已关闭：完成回调不再装回、弹窗统一取消
 	win        *mygo.Window
 	alertsMain *alertCenter
 	alertsConn *alertCenter
@@ -600,6 +618,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 			formErr:          ui.NewSignal(""),
 			formEls:          map[string]ui.Element{},
 			pwPromptOpen:     ui.NewSignal(false),
+			pwCancel:         make(chan struct{}),
 			pwPromptText:     ui.NewSignal(""), pwPromptSave: ui.NewSignal(false),
 			deleteOpen: ui.NewSignal(false),
 		},
@@ -789,16 +808,7 @@ func Run(iconPNG []byte) {
 			}
 			a.saveWindowState()
 		})
-		a.win.OnClosed(func() {
-			for _, t := range a.tabs.Peek() {
-				old := t.invalidateSnap(true)
-				t.closeFiles()
-				t.term.Close()
-				if old.sess != nil {
-					old.sess.Close()
-				}
-			}
-		})
+		a.win.OnClosed(func() { a.shutdown() })
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

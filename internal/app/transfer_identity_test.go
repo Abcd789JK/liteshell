@@ -21,11 +21,7 @@ var testMainMu sync.Mutex
 func transferTestApp(t *testing.T) (*app, *tab) {
 	t.Helper()
 	old := runOnMain
-	runOnMain = func(fn func()) {
-		testMainMu.Lock()
-		defer testMainMu.Unlock()
-		fn()
-	}
+	runOnMain = runSyncMain
 	t.Cleanup(func() { runOnMain = old })
 	a := &app{
 		transfers:         transfers.New(),
@@ -67,7 +63,7 @@ func TestQueuedTransferOldGenCancelled(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
 	done1 := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Download, "first", "/tmp/first", "/first", 0,
+	a.queueTransfer(tb, 0, transfers.Download, "first", "/tmp/first", "/first", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			close(started)
 			<-release
@@ -76,7 +72,7 @@ func TestQueuedTransferOldGenCancelled(t *testing.T) {
 	<-started
 	ran2 := make(chan struct{}, 1)
 	done2 := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Download, "second", "/tmp/second", "/second", 0,
+	a.queueTransfer(tb, 0, transfers.Download, "second", "/tmp/second", "/second", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			ran2 <- struct{}{}
 			return nil
@@ -114,7 +110,7 @@ func TestRetryAfterReconnectUsesNewClient(t *testing.T) {
 	var gotFC *files.Client
 	attempts := 0
 	done := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Upload, "up", "/tmp/up", "/up", 0,
+	a.queueTransfer(tb, 0, transfers.Upload, "up", "/tmp/up", "/up", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -176,7 +172,7 @@ func TestCancelTabTransfersQueuedAndRunning(t *testing.T) {
 	a, tb := transferTestApp(t)
 	started := make(chan struct{})
 	done1 := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Download, "run", "/tmp/run", "/run", 0,
+	a.queueTransfer(tb, 0, transfers.Download, "run", "/tmp/run", "/run", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			close(started)
 			<-ctx.Done()
@@ -184,7 +180,7 @@ func TestCancelTabTransfersQueuedAndRunning(t *testing.T) {
 		}, func(err error) { done1 <- err })
 	<-started
 	done2 := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Download, "wait", "/tmp/wait", "/wait", 0,
+	a.queueTransfer(tb, 0, transfers.Download, "wait", "/tmp/wait", "/wait", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			return nil
 		}, func(err error) { done2 <- err })
@@ -212,7 +208,7 @@ func TestStartTransferUncancellable(t *testing.T) {
 		t.Fatal("编辑器保存不应可取消")
 	}
 	done := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Download, "dl", "/tmp/dl", "/dl", 0,
+	a.queueTransfer(tb, 0, transfers.Download, "dl", "/tmp/dl", "/dl", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error { return nil },
 		func(err error) { done <- err })
 	if err := waitDone(t, done); err != nil {
@@ -230,7 +226,7 @@ func TestClearFinishedUndoRestoresRetry(t *testing.T) {
 	attempts := 0
 	var mu sync.Mutex
 	done := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Upload, "up", "/tmp/up", "/up", 0,
+	a.queueTransfer(tb, 0, transfers.Upload, "up", "/tmp/up", "/up", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -292,7 +288,7 @@ func TestMarkExitedCancelsTransfers(t *testing.T) {
 	tb.exited.Set(false)
 	started := make(chan struct{})
 	done1 := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Download, "run", "/tmp/run", "/run", 0,
+	a.queueTransfer(tb, 0, transfers.Download, "run", "/tmp/run", "/run", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			close(started)
 			<-ctx.Done()
@@ -300,7 +296,7 @@ func TestMarkExitedCancelsTransfers(t *testing.T) {
 		}, func(err error) { done1 <- err })
 	<-started
 	done2 := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Download, "wait", "/tmp/wait", "/wait", 0,
+	a.queueTransfer(tb, 0, transfers.Download, "wait", "/tmp/wait", "/wait", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			return nil
 		}, func(err error) { done2 <- err })
@@ -330,7 +326,7 @@ func TestTransferBuildWritesHome(t *testing.T) {
 	close(f.release)
 	installFakeBuilder(t, f)
 	done := make(chan error, 1)
-	a.queueTransfer(tb, transfers.Download, "dl", "/tmp/dl", "/dl", 0,
+	a.queueTransfer(tb, 0, transfers.Download, "dl", "/tmp/dl", "/dl", 0,
 		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 			return nil
 		}, func(err error) { done <- err })

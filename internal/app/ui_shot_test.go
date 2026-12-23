@@ -811,7 +811,7 @@ func TestUIShots(t *testing.T) {
 	shot(t, "sysinfo", a.view, 900, 700, "系统信息", "2 天", "硬盘", "nvme0n1  232.9 GB  EXAMPLE NVMe 250GB")
 	a.sysInfoOpen.Set(false)
 	// 修改权限弹窗：简洁版三组勾选，文件夹默认递归，无八进制/特殊位/递归勾选。
-	a.openChmodIn(files.Entry{Name: "app", IsDir: true, Mode: 0o755 | os.ModeDir}, "/root")
+	a.openChmodIn(a.active(), files.Entry{Name: "app", IsDir: true, Mode: 0o755 | os.ModeDir}, "/root")
 	a.chmodCount.Set(12)
 	shot(t, "chmod", a.view, 900, 700, "修改文件权限", "app", "所有者", "组", "其他", "读取", "写入", "执行", "应用权限", "取消")
 	a.chmodOpen.Set(false)

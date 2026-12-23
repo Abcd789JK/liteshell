@@ -152,10 +152,16 @@ func (a *app) cycleFocus(dir int) {
 // 后台 goroutine 调用，阻塞等用户输入；取消返回空。
 // 第二个返回值是用户是否勾了保存（保存动作由调用方做）。
 func (a *app) promptPassword(title, body string) (string, bool) {
+	if a.closed.Load() {
+		return "", false
+	}
 	a.pwPromptMu.Lock()
 	defer a.pwPromptMu.Unlock()
+	if a.closed.Load() {
+		return "", false
+	}
 	result := make(chan string, 1)
-	mygo.RunOnMain(func() {
+	runOnMain(func() {
 		a.pwPromptTitle, a.pwPromptBody = title, body
 		a.pwPromptText.Set("")
 		a.pwPromptSave.Set(false)
@@ -163,10 +169,14 @@ func (a *app) promptPassword(title, body string) (string, bool) {
 		focusWindow(a.win)
 		a.pwPromptOpen.Set(true)
 	})
-	pw := <-result
-	save := false
-	mygo.RunOnMain(func() { save = a.pwPromptSave.Peek() })
-	return pw, pw != "" && save
+	select {
+	case pw := <-result:
+		save := false
+		runOnMain(func() { save = a.pwPromptSave.Peek() })
+		return pw, pw != "" && save
+	case <-a.pwCancel: // 关窗统一唤醒回取消，不占住 pwPromptMu
+		return "", false
+	}
 }
 
 // passwordPromptDialog 手输密码弹窗，只在主窗口挂一份。
@@ -208,7 +218,7 @@ func (a *app) pollShellDir(t *tab) {
 	// 后台只跑 exec，标签字段一律回主线程读写，免得和界面竞态。
 	var snap sessSnap
 	var shellPID int
-	mygo.RunOnMain(func() { snap, shellPID = t.snapshot(), t.shellPID })
+	runOnMain(func() { snap, shellPID = t.snapshot(), t.shellPID })
 	sess := snap.sess
 	if sess == nil {
 		return

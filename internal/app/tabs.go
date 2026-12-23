@@ -3,7 +3,6 @@ package app
 
 import (
 	"github.com/Abcd789JK/liteshell/internal/commands"
-	"github.com/egoist/mygo"
 )
 
 func (a *app) sendQuick(c commands.Command) {
@@ -35,10 +34,41 @@ func (a *app) tabByID(id string) *tab {
 	return nil
 }
 
+// appendTab/removeTab 拷贝新切片再换：监控 goroutine 并发读旧切片时
+// 不写共享 backing（原地 append/过滤会与后台遍历竞态）。
+func appendTab(tabs []*tab, t *tab) []*tab {
+	out := make([]*tab, len(tabs)+1)
+	copy(out, tabs)
+	out[len(tabs)] = t
+	return out
+}
+
+func removeTab(tabs []*tab, t *tab) []*tab {
+	out := make([]*tab, 0, len(tabs))
+	for _, x := range tabs {
+		if x != t {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 // addTab 可能从拨号 goroutine 调用，界面状态一律回主线程改。
+// 关窗后拨号才完成：不装回，直接关掉新会话。
 func (a *app) addTab(t *tab) {
-	mygo.RunOnMain(func() {
-		a.tabs.Set(append(a.tabs.Peek(), t))
+	runOnMain(func() {
+		if a.closed.Load() {
+			old := t.invalidateSnap(true)
+			t.closeFiles()
+			if t.term != nil {
+				t.term.Close()
+			}
+			if old.sess != nil {
+				old.sess.Close()
+			}
+			return
+		}
+		a.tabs.Set(appendTab(a.tabs.Peek(), t))
 		// 自动选中关掉时新标签后台连接，留在当前标签；没标签时必须选中。
 		if a.getSettings().AutoSelectTab || a.activeTab.Peek() == "" {
 			a.setActive(t.id)
@@ -48,6 +78,9 @@ func (a *app) addTab(t *tab) {
 
 // markExitedGen 终端的 OnExit 在它自己的 goroutine 里跑，同样回主线程。
 // gen 对不上是重连前旧终端的退出，不误报断线。
+// 自然断线与手动断开对齐：作废快照、关 SFTP 与旧会话（含转发），
+// 不留半死会话给编辑器/目录树继续用。自动重连随后走 beginReconnect，
+// 旧会话已关不影响拨号（begin 拿到的 old.sess 为空）。
 func (a *app) markExitedGen(t *tab, gen int64) {
 	runOnMain(func() {
 		if t.snapshot().gen != gen || t.reconnectingNow() {
@@ -55,6 +88,11 @@ func (a *app) markExitedGen(t *tab, gen int64) {
 		}
 		t.exited.Set(true)
 		a.cancelTabTransfers(t) // 自然断线同手动断开：传输按已取消收尾
+		old := t.invalidateSnap(false)
+		t.closeFiles()
+		if old.sess != nil {
+			go old.sess.Close() // 关连接可能触发终端退出回调，代数已变会被挡下
+		}
 		if a.activeTab.Peek() == t.id {
 			a.showFiles()
 			a.showMonCache()
@@ -125,17 +163,13 @@ func (a *app) closeTab(t *tab) {
 	a.cancelTabTransfers(t)
 	old := t.invalidateSnap(true)
 	t.closeFiles()
-	t.term.Close()
+	if t.term != nil {
+		t.term.Close()
+	}
 	if old.sess != nil {
 		old.sess.Close()
 	}
-	tabs := a.tabs.Peek()
-	out := tabs[:0]
-	for _, x := range tabs {
-		if x != t {
-			out = append(out, x)
-		}
-	}
+	out := removeTab(a.tabs.Peek(), t)
 	a.tabs.Set(out)
 	if a.activeTab.Peek() == t.id {
 		next := ""

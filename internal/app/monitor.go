@@ -75,6 +75,7 @@ type ifaceHistState struct {
 }
 
 type monState struct {
+	gen      int64 // 所属会话代数，变了整份重置，不拿旧机器数据算速率
 	prev     monitor.Sample
 	prevAt   time.Time
 	hasPrev  bool
@@ -86,6 +87,19 @@ type monState struct {
 	diskAt   time.Time         // 上次采磁盘的时间，零值为还没采过
 	fails    int               // 连续采集失败次数，成功清零
 	lastGood *monView          // 上次成功快照，失败时继续显示不闪断开态
+}
+
+// ensureGen 代数变了整份重置采样状态（prev/历史/磁盘/服务/上次快照），
+// 重连后首轮不与旧会话算假尖峰，失败不显示旧机器数据。
+func (st *monState) ensureGen(gen int64, histCap int) {
+	if st.gen == gen && st.hists != nil && st.latHist != nil {
+		return
+	}
+	*st = monState{
+		gen:     gen,
+		hists:   map[string]*ifaceHistState{},
+		latHist: monitor.NewHistory(histCap),
+	}
 }
 
 // diskInterval 磁盘慢频间隔：变化慢，30 秒采一轮够了。
@@ -934,7 +948,7 @@ func (a *app) monitorLoop() {
 	states := map[string]*monState{}
 	show := func(t *tab, snap sessSnap, v *monView) {
 		if t == nil {
-			mygo.RunOnMain(func() {
+			runOnMain(func() {
 				if a.active() == nil {
 					a.monData.Set(v)
 				}
@@ -972,8 +986,11 @@ func (a *app) monitorLoop() {
 				light = !full
 			}
 		}
+		if a.closed.Load() {
+			return
+		}
 		var t *tab
-		mygo.RunOnMain(func() { t = a.active() })
+		runOnMain(func() { t = a.active() })
 		// 清理已关标签的历史
 		alive := map[string]bool{}
 		for _, x := range a.tabs.Peek() {
@@ -999,12 +1016,10 @@ func (a *app) monitorLoop() {
 		histCap := a.getSettings().HistoryPoints
 		st := states[t.id]
 		if st == nil {
-			st = &monState{
-				hists:   map[string]*ifaceHistState{},
-				latHist: monitor.NewHistory(histCap),
-			}
+			st = &monState{}
 			states[t.id] = st
 		}
+		st.ensureGen(snap.gen, histCap)
 		// 磁盘慢频：首轮/切标签全采，之后 30 秒一轮，其余轮不跑 df。
 		withDisk := forceDisk || st.diskAt.IsZero() || time.Since(st.diskAt) >= diskInterval
 		start := time.Now()

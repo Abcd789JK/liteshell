@@ -15,7 +15,6 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/settings"
 	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/store"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
@@ -50,7 +49,7 @@ func (a *app) connectN(c store.Connection, reconnects int) {
 	snap := a.cfg.Clone() // 主线程深拷贝，后台查跳板/密钥不碰正在改的配置
 	go func() {
 		defer recoverPanic("连接")
-		defer mygo.RunOnMain(func() { a.doneConnecting(c.Name) })
+		defer runOnMain(func() { a.doneConnecting(c.Name) })
 		dial, err := a.resolveDialFrom(snap, c, true)
 		if err != nil {
 			var de *dialError
@@ -199,6 +198,9 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 // dialAndOpen 拨号并开标签，连接列表和环境变量直连共用。
 func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, title, detail string) {
 	defer recoverPanic("连接")
+	if a.closed.Load() {
+		return
+	}
 	sess, err := a.dialSession(dial)
 	if err != nil {
 		if errors.Is(err, knownhosts.ErrRejected) || errors.Is(err, knownhosts.ErrMismatch) {
@@ -215,8 +217,12 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		reconnectErr: ui.NewSignal("")}
 	// 终端创建和开标签都在主线程做，拨号 goroutine 只负责网络。
 	t.storeSnap(sessSnap{sess: sess, gen: 1})
+	if a.closed.Load() { // 关窗后拨号才完成：关新会话，不开标签
+		sess.Close()
+		return
+	}
 	var termErr error
-	mygo.RunOnMain(func() {
+	runOnMain(func() {
 		var term *terminal.Terminal
 		opts := a.termOptions()
 		opts.ShellIntegration = true
@@ -227,6 +233,10 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 			a.onTermDir(t, sessSnap{sess: sess, gen: 1}, dir)
 		}
 		a.wireTermKeys(t, &opts)
+		if a.closed.Load() {
+			termErr = errSessionChanged
+			return
+		}
 		term, termErr = terminal.New(opts)
 		if termErr == nil {
 			t.term = term
@@ -239,7 +249,9 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 	})
 	if termErr != nil {
 		sess.Close()
-		errorDialogRaw("终端起不来", errHuman, termErr.Error())
+		if !a.closed.Load() {
+			errorDialogRaw("终端起不来", errHuman, termErr.Error())
+		}
 		return
 	}
 	// 转发启动失败不拖垮连接，弹窗提醒一次，状态在监控列常驻可见。

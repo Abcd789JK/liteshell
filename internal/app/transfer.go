@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +34,18 @@ func (a *app) confirm(title, msg, ok string) bool {
 		buttons: []alertButton{{label: "取消"}, {label: ok, danger: true}}}) == 1
 }
 
+// transferDoneDialog 传输收尾弹窗：意图过期提示重新操作，
+// 用户取消不弹窗，其余失败报原始错误。
+func transferDoneDialog(title string, err error) {
+	switch {
+	case err == nil:
+	case isStaleErr(err):
+		errorDialog("操作已取消", staleIntentMsg)
+	case !isCancelErr(err):
+		errorDialogRaw(title, errHuman, err.Error())
+	}
+}
+
 // uploadFiles 选本地文件（可多选）传到当前远程目录，进并行队列。
 func (a *app) uploadFiles() {
 	if t := a.active(); t != nil {
@@ -46,6 +59,7 @@ func (a *app) uploadFilesTo(dir string) {
 	if t == nil || t.filesClient() == nil {
 		return
 	}
+	snap := t.snapshot() // 意图产生时捕获，选文件弹窗期间重连不落到新会话
 	go func() {
 		defer recoverPanic("上传")
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -54,7 +68,7 @@ func (a *app) uploadFilesTo(dir string) {
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		a.uploadPaths(t, dir, paths)
+		a.uploadPaths(t, snap, dir, paths)
 	}()
 }
 
@@ -64,6 +78,7 @@ func (a *app) uploadDirTo(dir string) {
 	if t == nil || t.filesClient() == nil {
 		return
 	}
+	snap := t.snapshot() // 意图产生时捕获，选文件弹窗期间重连不落到新会话
 	go func() {
 		defer recoverPanic("上传")
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -72,7 +87,7 @@ func (a *app) uploadDirTo(dir string) {
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		a.uploadPaths(t, dir, paths)
+		a.uploadPaths(t, snap, dir, paths)
 	}()
 }
 
@@ -93,15 +108,23 @@ func dupUploadIndex(jobs []uploadJob, remote string) int {
 }
 
 // uploadPaths 上传一批本地文件/文件夹到远程目录（按钮选与拖拽共用）。
-// 先逐个确认覆盖，同批重名目标让用户选留哪份，再全部进并行队列；
-// 都传完刷新一次列表。后台调用。
-func (a *app) uploadPaths(t *tab, dir string, paths []string) {
-	fc := t.filesClient()
+// snap 是意图产生时捕获的会话快照：先逐个确认覆盖，同批重名目标让
+// 用户选留哪份，再全部进并行队列；确认期间断开/重连整批取消并提示，
+// 不把旧会话确认的覆盖落到新会话。都传完刷新一次列表。后台调用。
+func (a *app) uploadPaths(t *tab, snap sessSnap, dir string, paths []string) {
+	fc := t.filesClientFor(snap)
 	if fc == nil {
+		if !a.intentCurrent(t, snap.gen) {
+			errorDialog("操作已取消", staleIntentMsg)
+		}
 		return
 	}
 	var jobs []uploadJob
 	for _, local := range paths {
+		if !a.intentCurrent(t, snap.gen) {
+			errorDialog("操作已取消", staleIntentMsg)
+			return
+		}
 		info, err := os.Stat(local)
 		if err != nil {
 			errorDialogRaw("读不到本地文件", local+" 读不到。", err.Error())
@@ -121,9 +144,9 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 			}
 			continue
 		}
-		exists, exErr := fc.ExistsErr(remote)
-		if exErr != nil {
-			errorDialogRaw("检查远程文件失败", remote+" 是否存在没查清，为防误覆盖已跳过。", exErr.Error())
+		exists, clear := existsTimeout(context.Background(), fc, remote, 10*time.Second)
+		if !clear {
+			errorDialog("检查远程文件失败", remote+" 是否存在没查清，为防误覆盖已跳过。")
 			continue
 		}
 		if exists {
@@ -141,12 +164,16 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 	if len(jobs) == 0 {
 		return
 	}
+	if !a.intentCurrent(t, snap.gen) {
+		errorDialog("操作已取消", staleIntentMsg)
+		return
+	}
 	var left atomic.Int64
 	left.Store(int64(len(jobs)))
-	// fc 入队前已捕获，排队期间断开不解引用已置 nil 的 t.files。
+	var staleOnce sync.Once
 	for _, j := range jobs {
 		j := j
-		a.queueTransfer(t, transfers.Upload, j.name, j.local, j.remote, j.size,
+		a.queueTransfer(t, snap.gen, transfers.Upload, j.name, j.local, j.remote, j.size,
 			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 				if j.isDir {
 					return fc.UploadDirCtx(ctx, j.local, dir, a.dirProgress(t, "上传", id), a.transferNote(id))
@@ -154,11 +181,13 @@ func (a *app) uploadPaths(t *tab, dir string, paths []string) {
 				return fc.UploadCtx(ctx, j.local, j.remote, a.progress(t, "上传 "+j.name, id), a.transferNote(id))
 			},
 			func(err error) {
-				if err != nil && !isCancelErr(err) {
-					errorDialogRaw("上传失败 "+j.name, errHuman, err.Error())
+				if isStaleErr(err) {
+					staleOnce.Do(func() { errorDialog("操作已取消", staleIntentMsg) })
+				} else {
+					transferDoneDialog("上传失败 "+j.name, err)
 				}
 				if left.Add(-1) == 0 {
-					a.loadDir(t, dir)
+					a.onMainIfCurrent(t, snap, func() { a.loadDir(t, dir) })
 				}
 			})
 	}
@@ -175,16 +204,13 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 	if t.filesClient() == nil {
 		return
 	}
+	snap := t.snapshot() // 意图产生时捕获，选保存位置/确认期间重连不落到新会话
 	e := files.Entry{Name: name, IsDir: isDir, Size: size}
 	go func() {
 		defer recoverPanic("下载")
-		done := func(err error) {
-			if err != nil && !isCancelErr(err) {
-				errorDialogRaw("下载失败 "+e.Name, errHuman, err.Error())
-			}
-		}
-		fc := t.filesClient()
-		if fc == nil {
+		done := func(err error) { transferDoneDialog("下载失败 "+e.Name, err) }
+		if t.filesClientFor(snap) == nil && !a.intentCurrent(t, snap.gen) {
+			errorDialog("操作已取消", staleIntentMsg)
 			return
 		}
 		if e.IsDir {
@@ -205,7 +231,7 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 				return
 			}
 			base := bases[0]
-			a.queueTransfer(t, transfers.Download, e.Name, target, remote, 0,
+			a.queueTransfer(t, snap.gen, transfers.Download, e.Name, target, remote, 0,
 				func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 					return fc.DownloadDirCtx(ctx, remote, base, a.dirProgress(t, "下载", id), a.transferNote(id))
 				}, done)
@@ -230,7 +256,7 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 				!a.confirm("覆盖本地文件？", local+" 已存在，覆盖它？", "覆盖") {
 				return
 			}
-			a.queueTransfer(t, transfers.Download, e.Name, local, remote, e.Size,
+			a.queueTransfer(t, snap.gen, transfers.Download, e.Name, local, remote, e.Size,
 				func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 					return fc.DownloadCtx(ctx, remote, local, a.progress(t, "下载 "+e.Name, id), a.transferNote(id))
 				}, done)

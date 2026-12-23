@@ -9,7 +9,6 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/knownhosts"
 	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/store"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -92,6 +91,7 @@ func (a *app) beginReconnect(t *tab, attempt int) (sessSnap, int64, bool) {
 	}
 	a.cancelTabTransfers(t)        // 旧会话传输按已取消收尾
 	old := t.invalidateSnap(false) // 先作废旧代数，旧任务回写全被挡下
+	t.closeFiles()                 // 旧 SFTP 立刻关，断开态不再走旧会话
 	t.autoGen++
 	t.ensureReconnectSignals()
 	t.manualDisc.Set(false)
@@ -115,6 +115,16 @@ func (a *app) finishReconnectFailure(t *tab, errText string, attempt int) int {
 	return 0
 }
 
+// disposeOldReconnect 本次重连 attempt 拥有旧会话：失败/早退/标签已关时
+// 关掉旧 sess（含转发）与残留 SFTP，不留无人关闭的旧连接。
+// 成功路径由 finishReconnectSuccess 关，不走这里（会误关新客户端）。
+func (a *app) disposeOldReconnect(t *tab, old sessSnap) {
+	t.closeFiles()
+	if old.sess != nil {
+		old.sess.Close()
+	}
+}
+
 // reconnectTab 手动重连入口（切换按钮/标签右键菜单），主线程调用。
 func (a *app) reconnectTab(t *tab) { a.reconnectTabAttempt(t, 0) }
 
@@ -125,11 +135,13 @@ func (a *app) reconnectTabAttempt(t *tab, attempt int) {
 	}
 	conn := a.cfg.Find(t.connID)
 	if conn == nil || conn.Deleted {
+		a.disposeOldReconnect(t, old)
 		a.finishReconnectFailure(t, "连接找不到了，编辑连接检查后重试。", 0)
 		errorDialog("重新连接失败", "连接找不到了，编辑连接检查后重试。")
 		return
 	}
 	if err := a.cfg.ValidateJump(conn.ID, conn.JumpID); err != nil {
+		a.disposeOldReconnect(t, old)
 		a.finishReconnectFailure(t, err.Error()+"。", 0)
 		errorDialog("重新连接失败", err.Error()+"。")
 		return
@@ -142,14 +154,16 @@ func (a *app) reconnectTabAttempt(t *tab, attempt int) {
 	go func() {
 		defer recoverPanic("重连")
 		sess, dial, err := a.dialReconnect(snap, c)
-		mygo.RunOnMain(func() {
-			if !a.tabAlive(t) {
+		runOnMain(func() {
+			if !a.tabAlive(t) { // 关标签/关窗后完成：新旧会话都关，不装回
 				if sess != nil {
 					sess.Close()
 				}
+				a.disposeOldReconnect(t, old)
 				return
 			}
 			if err != nil {
+				a.disposeOldReconnect(t, old) // 拨号失败旧会话也关，重试不再引用丢失
 				errText := reconnectErrorText(err, t.detail)
 				next := a.finishReconnectFailure(t, errText, attempt)
 				if next > 0 {
@@ -166,6 +180,9 @@ func (a *app) reconnectTabAttempt(t *tab, attempt int) {
 }
 
 func (a *app) tabAlive(t *tab) bool {
+	if a.closed.Load() {
+		return false // 关窗后一切完成回写/装回都挡下
+	}
 	for _, x := range a.tabs.Peek() {
 		if x == t {
 			return true
@@ -229,6 +246,7 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 	term, err := terminal.New(opts)
 	if err != nil {
 		sess.Close()
+		a.disposeOldReconnect(t, old)
 		next := a.finishReconnectFailure(t, "终端起不来，详情在配置目录的 crash.log 里。", attempt)
 		if next > 0 {
 			a.scheduleAutoReconnect(t, next)
@@ -289,7 +307,7 @@ func (a *app) scheduleAutoReconnect(t *tab, attempt int) {
 	gen := t.autoGen
 	go func() {
 		time.Sleep(autoReconnectDelay)
-		mygo.RunOnMain(func() {
+		runOnMain(func() {
 			if !a.autoReconnectValid(t, gen) {
 				if a.tabAlive(t) && t.autoGen == gen {
 					t.autoAttempt.Set(0)
@@ -309,7 +327,8 @@ func (a *app) autoReconnectValid(t *tab, gen int) bool {
 // maybeReconnect 断线自动重连入口：开启才排第 1 次（已试次数接着数）。
 func (a *app) maybeReconnect(t *tab) {
 	cur := a.getSettings()
-	if !cur.AutoReconnect || t.manualDiscNow() || t.connID == "" || t.snapshot().sess == nil || t.reconnects >= maxAutoReconnects {
+	// 自然断线已作废快照并关旧会话，sess 为空是常态，不再拿它当判据。
+	if a.closed.Load() || !cur.AutoReconnect || t.manualDiscNow() || t.connID == "" || t.reconnects >= maxAutoReconnects {
 		return
 	}
 	conn := a.cfg.Find(t.connID)

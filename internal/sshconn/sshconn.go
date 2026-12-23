@@ -225,57 +225,86 @@ func (s *Session) Run(cmd string) (string, error) {
 }
 
 // RunTimeout 同 Run，超时自定（打包/复制/快速删除这类慢命令用）。
-// timeout<=0 不设超时，等命令自己结束。
+// timeout<=0 不设超时，等命令自己结束。超时覆盖 NewSession：
+// 半死连接开通道卡住也按时返回，不拖死监控循环。
 func (s *Session) RunTimeout(cmd string, timeout time.Duration) (string, error) {
-	sess, err := s.client.NewSession()
-	if err != nil {
-		return "", err
-	}
-	defer sess.Close()
-	type result struct {
-		out []byte
-		err error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		out, err := runLimited(sess, cmd)
-		ch <- result{out, err}
-	}()
-	if timeout <= 0 {
-		r := <-ch
-		return string(r.out), r.err
-	}
-	select {
-	case r := <-ch:
-		return string(r.out), r.err
-	case <-time.After(timeout):
-		sess.Close()
-		return "", fmt.Errorf("命令超时")
-	}
+	return runCmdCore(context.Background(), timeout, s.cmdWork(cmd))
 }
 
 // RunCtx 跑远程命令，ctx 取消时关 SSH 会话通道，服务器随之终止命令
-// （打包/解压取消不再让远程 tar 继续跑）。
+// （打包/解压取消不再让远程 tar 继续跑）。取消同样覆盖 NewSession。
 func (s *Session) RunCtx(ctx context.Context, cmd string) (string, error) {
-	sess, err := s.client.NewSession()
-	if err != nil {
-		return "", err
+	return runCmdCore(ctx, 0, s.cmdWork(cmd))
+}
+
+// cmdWork 组装一次远程命令的执行体：开通道后先登记 closer，
+// 登记时已被放弃（超时/取消）就自己关通道、不跑命令。
+func (s *Session) cmdWork(cmd string) func(reg func(io.Closer) bool) (string, error) {
+	return func(reg func(io.Closer) bool) (string, error) {
+		sess, err := s.client.NewSession()
+		if err != nil {
+			return "", err
+		}
+		if !reg(sess) {
+			sess.Close()
+			return "", fmt.Errorf("命令已取消")
+		}
+		defer sess.Close()
+		out, err := runLimited(sess, cmd)
+		return string(out), err
 	}
-	defer sess.Close()
+}
+
+// runCmdCore 整体 goroutine + 超时/取消返回：NewSession 卡住时
+// 调用方先返回，迟到的通道由执行体登记失败后自行关闭。
+// 卡在 NewSession 本身的 goroutine 只能等连接被关或服务器回复
+// （与 files.NewTimeout 同一限制），但不再阻塞调用方。
+func runCmdCore(ctx context.Context, timeout time.Duration,
+	work func(reg func(io.Closer) bool) (string, error)) (string, error) {
 	type result struct {
-		out []byte
+		out string
 		err error
 	}
 	ch := make(chan result, 1)
+	var mu sync.Mutex
+	var closer io.Closer
+	abandoned := false
+	reg := func(c io.Closer) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if abandoned {
+			return false
+		}
+		closer = c
+		return true
+	}
+	abandon := func() {
+		mu.Lock()
+		abandoned = true
+		c := closer
+		mu.Unlock()
+		if c != nil {
+			c.Close()
+		}
+	}
 	go func() {
-		out, err := runLimited(sess, cmd)
+		out, err := work(reg)
 		ch <- result{out, err}
 	}()
+	var timer <-chan time.Time
+	if timeout > 0 {
+		t := time.NewTimer(timeout)
+		defer t.Stop()
+		timer = t.C
+	}
 	select {
 	case r := <-ch:
-		return string(r.out), r.err
+		return r.out, r.err
+	case <-timer:
+		abandon()
+		return "", fmt.Errorf("命令超时")
 	case <-ctx.Done():
-		sess.Close()
+		abandon()
 		return "", ctx.Err()
 	}
 }

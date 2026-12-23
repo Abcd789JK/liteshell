@@ -24,7 +24,8 @@ import (
 
 // openEditor 双击/右键编辑远程文本文件。
 func (a *app) openEditor(t *tab, e files.Entry) {
-	fc := t.filesClient()
+	snap := t.snapshot()
+	fc := t.filesClientFor(snap)
 	if fc == nil || e.IsDir {
 		return
 	}
@@ -37,20 +38,23 @@ func (a *app) openEditor(t *tab, e files.Entry) {
 	}
 	go func() {
 		defer recoverPanic("编辑")
+		defer t.acquireFilesUse(fc)()
 		data, err := fc.ReadFile(remote, textfile.MaxSize)
 		if err != nil {
-			errorDialogRaw("打开失败 "+e.Name, errHuman, err.Error())
+			a.onMainIfCurrent(t, snap, func() {
+				errorDialogRaw("打开失败 "+e.Name, errHuman, err.Error())
+			})
 			return
 		}
 		if err := textfile.Check(data); err != nil {
-			errorDialogRaw("不能编辑 "+e.Name, errHuman, err.Error())
+			a.onMainIfCurrent(t, snap, func() {
+				errorDialogRaw("不能编辑 "+e.Name, errHuman, err.Error())
+			})
 			return
 		}
 		ending := textfile.Ending(data)
-		mygo.RunOnMain(func() {
-			if t.filesClient() == fc { // 读取期间重连/断开，旧会话内容不再开窗
-				a.showEditor(t, e.Name, remote, string(data), ending)
-			}
+		a.onMainIfCurrent(t, snap, func() {
+			a.showEditor(t, e.Name, remote, string(data), ending)
 		})
 	}()
 }
@@ -66,7 +70,7 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 		Theme: vscodeEditorTheme(), RenderFindBar: vscodeFindBar, NoStickyScroll: true}
 	status := ui.NewSignal("已打开")
 	closed := &atomic.Bool{}
-	ed := &editorWin{alerts: newAlertCenter(), app: a, tab: t, name: name, remote: remote, ending: ending,
+	ed := &editorWin{alerts: newAlertCenter(), app: a, tab: t, gen: t.snapshot().gen, name: name, remote: remote, ending: ending,
 		buf: buf, st: st, lang: lang, status: status, closed: closed,
 		baseline: files.ContentHash(textfile.Restore(content, ending))}
 	st.ContextMenu = ed.contextMenu
@@ -172,6 +176,7 @@ type editorWin struct {
 	lastH    int
 	app      *app
 	tab      *tab
+	gen      int64 // 打开时会话代数，保存时不一致不写新会话
 	win      *mygo.Window
 	name     string
 	remote   string
@@ -198,21 +203,33 @@ func (ed *editorWin) save(closeAfter bool) {
 	go func() {
 		defer recoverPanic("保存")
 		defer ed.saving.Store(false)
-		fc := ed.tab.filesClient()
-		if fc == nil {
-			ed.alerts.error("保存失败", "连接已断开，内容还在编辑器里，复制出来再处理。")
-			mygo.RunOnMain(func() { ed.status.Set("保存失败：连接已断开") })
+		snap := ed.tab.snapshot()
+		if ed.app.closed.Load() || snap.closed || snap.sess == nil || snap.gen != ed.gen {
+			ed.alerts.error("保存失败", "连接已切换，内容还在编辑器里，复制出来再处理。")
+			runOnMain(func() { ed.status.Set("保存失败：连接已切换") })
 			return
 		}
+		fc := ed.tab.filesClientFor(snap)
+		if fc == nil {
+			ed.alerts.error("保存失败", "连接已断开，内容还在编辑器里，复制出来再处理。")
+			runOnMain(func() { ed.status.Set("保存失败：连接已断开") })
+			return
+		}
+		defer ed.tab.acquireFilesUse(fc)()
 		id := ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
 		err := fc.WriteFileChecked(ed.remote, data, ed.baseline)
 		if errors.Is(err, files.ErrRemoteChanged) {
 			// 远程已被改：不静默覆盖，问用户强制覆盖还是取消保留。
 			ed.app.finishTransfer(id, err)
-			mygo.RunOnMain(func() { ed.status.Set("远程文件已被修改，未保存") })
+			runOnMain(func() { ed.status.Set("远程文件已被修改，未保存") })
 			if ed.alerts.ask(&alertReq{kind: alertConfirm, title: "远程文件已被修改",
 				body:    ed.name + " 在你打开后被其他人或程序改过。强制覆盖会丢掉那边的修改。",
 				buttons: []alertButton{{label: "取消"}, {label: "强制覆盖", danger: true}}}) != 1 {
+				return
+			}
+			if cur := ed.tab.snapshot(); ed.app.closed.Load() || cur.gen != ed.gen || cur.sess == nil {
+				ed.alerts.error("保存失败", "连接已切换，内容还在编辑器里，复制出来再处理。")
+				runOnMain(func() { ed.status.Set("保存失败：连接已切换") })
 				return
 			}
 			id = ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
@@ -221,11 +238,11 @@ func (ed *editorWin) save(closeAfter bool) {
 		ed.app.finishTransfer(id, err)
 		if err != nil {
 			ed.alerts.errorRaw("保存失败 "+ed.name, "内容还在编辑器里，没有丢。", err.Error())
-			mygo.RunOnMain(func() { ed.status.Set("保存失败") })
+			runOnMain(func() { ed.status.Set("保存失败") })
 			return
 		}
 		ed.baseline = files.ContentHash(data)
-		mygo.RunOnMain(func() {
+		runOnMain(func() {
 			if ed.buf.String() != snapshot {
 				// 保存期间又打了字：那部分没传上去，不标已保存、不关窗口。
 				ed.status.Set("已保存，之后的新改动未保存")
@@ -238,8 +255,10 @@ func (ed *editorWin) save(closeAfter bool) {
 				ed.win.Destroy()
 			}
 		})
-		// 刷新 SFTP 列表里的大小/时间。
-		ed.app.loadDirMode(ed.tab, "", navFresh)
+		// 刷新 SFTP 列表里的大小/时间（仍是同一会话才刷）。
+		ed.app.onMainIfCurrent(ed.tab, snap, func() {
+			ed.app.loadDirMode(ed.tab, "", navFresh)
+		})
 	}()
 }
 

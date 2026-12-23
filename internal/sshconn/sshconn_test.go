@@ -2,6 +2,7 @@ package sshconn
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -273,3 +274,58 @@ func TestSocksConnectRejectsNoNoAuthMethod(t *testing.T) {
 		t.Fatal("协商失败应返回错误")
 	}
 }
+
+// C11：NewSession 卡住（执行体迟迟不登记通道）时超时先返回，
+// 迟到登记被拒，执行体自行关通道不跑命令。
+func TestRunCmdCoreTimeoutCoversNewSession(t *testing.T) {
+	release := make(chan struct{})
+	regResult := make(chan bool, 1)
+	start := time.Now()
+	_, err := runCmdCore(context.Background(), 50*time.Millisecond,
+		func(reg func(io.Closer) bool) (string, error) {
+			<-release // 模拟 NewSession 卡住
+			regResult <- reg(io.NopCloser(strings.NewReader("")))
+			return "ran", nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("应超时返回，got %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("超时返回太慢")
+	}
+	close(release)
+	if ok := <-regResult; ok {
+		t.Fatal("超时后迟到登记应被拒")
+	}
+}
+
+// C11：ctx 取消关掉已登记的通道。
+func TestRunCmdCoreCancelClosesChannel(t *testing.T) {
+	closed := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := runCmdCore(ctx, 0, func(reg func(io.Closer) bool) (string, error) {
+			if !reg(closeFunc(func() error { close(closed); return nil })) {
+				return "", errors.New("登记被拒")
+			}
+			<-closed // 通道被关后命令才结束
+			return "", errors.New("通道已关")
+		})
+		done <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("取消应回 context.Canceled，got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("取消后仍阻塞")
+	}
+}
+
+type closeFunc func() error
+
+func (f closeFunc) Close() error { return f() }

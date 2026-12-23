@@ -111,14 +111,14 @@ func (a *app) fileOpsMenu(m *ui.Menu, ft *fileTarget) {
 		pack.Disabled(true)
 	}
 	m.Separator()
-	menuAddIcon(m, "新建文件", miNewFile, ready, func() { a.openNameIn("newfile", "", dir) })
-	menuAddIcon(m, "新建文件夹", miNewDir, ready, func() { a.openNameIn("mkdir", "", dir) })
+	menuAddIcon(m, "新建文件", miNewFile, ready, func() { a.openNameIn(t, "newfile", "", dir) })
+	menuAddIcon(m, "新建文件夹", miNewDir, ready, func() { a.openNameIn(t, "mkdir", "", dir) })
 	m.Separator()
-	menuAddIcon(m, "重命名", miEdit, sel, func() { a.openNameIn("rename", ft.e.Name, ft.dir) })
-	menuAddIcon(m, "删除", miTrash, sel, func() { a.askDelete(ft.e, ft.dir) }).Danger()
-	menuAddIcon(m, "快速删除（rm 命令）", miTrash, sel, func() { a.askRm(ft.path()) }).Danger()
+	menuAddIcon(m, "重命名", miEdit, sel, func() { a.openNameIn(t, "rename", ft.e.Name, ft.dir) })
+	menuAddIcon(m, "删除", miTrash, sel, func() { a.askDelete(t, ft.e, ft.dir) }).Danger()
+	menuAddIcon(m, "快速删除（rm 命令）", miTrash, sel, func() { a.askRm(t, ft.path()) }).Danger()
 	m.Separator()
-	menuAddIcon(m, "修改权限", miLock, sel, func() { a.openChmodIn(ft.e, ft.dir) })
+	menuAddIcon(m, "修改权限", miLock, sel, func() { a.openChmodIn(t, ft.e, ft.dir) })
 }
 
 // treeMenu 目录树右键：作用于右键的目录，右键同时选中它（高亮，
@@ -144,12 +144,12 @@ func (a *app) treeMenu(m *ui.Menu, t *tab, dir string) {
 		}
 	})
 	m.Separator()
-	menuAddIcon(m, "新建文件夹", miNewDir, ready, func() { a.openNameIn("mkdir", "", dir) })
-	menuAddIcon(m, "重命名", miEdit, ready && !root, func() { a.openNameIn("rename", name, parent) })
+	menuAddIcon(m, "新建文件夹", miNewDir, ready, func() { a.openNameIn(t, "mkdir", "", dir) })
+	menuAddIcon(m, "重命名", miEdit, ready && !root, func() { a.openNameIn(t, "rename", name, parent) })
 	menuAddIcon(m, "删除", miTrash, ready && !root, func() {
-		a.askDelete(files.Entry{Name: name, IsDir: true}, parent)
+		a.askDelete(t, files.Entry{Name: name, IsDir: true}, parent)
 	}).Danger()
-	menuAddIcon(m, "快速删除（rm 命令）", miTrash, ready && !root, func() { a.askRm(dir) }).Danger()
+	menuAddIcon(m, "快速删除（rm 命令）", miTrash, ready && !root, func() { a.askRm(t, dir) }).Danger()
 	m.Separator()
 	menuAddIcon(m, "复制路径", miCopy, ready, func() { a.copyPath(dir) })
 	m.Separator()
@@ -169,8 +169,10 @@ func (a *app) treeMenu(m *ui.Menu, t *tab, dir string) {
 }
 
 // askDelete 普通删除确认，dir 为目标所在目录。
-func (a *app) askDelete(e files.Entry, dir string) {
+// 弹窗绑定打开时的标签与代数，确认时切了标签/重连不删错会话。
+func (a *app) askDelete(t *tab, e files.Entry, dir string) {
 	a.delTarget, a.delDir = e, dir
+	a.delTab, a.delGen = t, t.snapshot().gen
 	a.delFileOpen.Set(true)
 }
 
@@ -189,13 +191,15 @@ func (a *app) afterRemove(t *tab, removed string) {
 }
 
 // askRm 快速删除入口：系统关键目录直接拒绝，其余弹确认。
-func (a *app) askRm(p string) {
+// 弹窗绑定打开时的标签与代数。
+func (a *app) askRm(t *tab, p string) {
 	if files.IsProtectedPath(p) {
 		errorDialog("不能快速删除 "+p,
 			p+" 是系统关键目录，快速删除拒绝执行。要删里面的东西，进目录里选具体的删。")
 		return
 	}
 	a.rmPath = p
+	a.rmTab, a.rmGen = t, t.snapshot().gen
 	a.rmOpen.Set(true)
 }
 
@@ -210,19 +214,23 @@ func (a *app) rmDialog() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.rmOpen.Set(false) })
 			ui.Button("快速删除").Style(dlgBtnDanger).OnClick(func() {
 				a.rmOpen.Set(false)
-				t := a.active()
-				snap := t.snapshot()
-				if t == nil || snap.sess == nil {
+				t, gen, p := a.rmTab, a.rmGen, a.rmPath
+				if !a.intentCurrent(t, gen) {
+					errorDialog("操作已取消", staleIntentMsg)
 					return
 				}
-				p := a.rmPath
+				snap := t.snapshot()
+				ctx, done := a.startOneOff(t, gen) // 断开/关标签/关窗可取消，不再无上限挂住
 				go func() {
 					defer recoverPanic("快速删除")
-					out, err := snap.sess.RunTimeout(files.RmCmd(p), 30*time.Minute)
-					if err != nil {
-						errorDialogRaw("快速删除失败", errHuman, strings.TrimSpace(out+"\n"+err.Error()))
-					}
-					a.onMainIfCurrent(t, snap, func() { a.afterRemove(t, p) })
+					defer done()
+					out, err := snap.sess.RunCtx(ctx, files.RmCmd(p))
+					a.onMainIfCurrent(t, snap, func() {
+						if err != nil && !isCancelErr(err) {
+							errorDialogRaw("快速删除失败", errHuman, strings.TrimSpace(out+"\n"+err.Error()))
+						}
+						a.afterRemove(t, p)
+					})
 				}()
 			})
 		})
@@ -231,7 +239,7 @@ func (a *app) rmDialog() {
 
 // copyEntry 记住要复制的远程路径，粘贴时服务器内 cp。
 func (a *app) copyEntry(t *tab, ft fileTarget) {
-	a.fileClipTab, a.fileClipPath = t, ft.path()
+	a.fileClipTab, a.fileClipGen, a.fileClipPath = t, t.snapshot().gen, ft.path()
 	a.fileClipName, a.fileClipIsDir = ft.e.Name, ft.e.IsDir
 	mygo.NewNotification(mygo.NotificationOptions{
 		Title: "已复制 " + ft.e.Name, Body: "到目标目录右键粘贴",
@@ -239,13 +247,18 @@ func (a *app) copyEntry(t *tab, ft fileTarget) {
 }
 
 func (a *app) canPaste(t *tab) bool {
-	return t != nil && a.fileClipTab == t && a.fileClipPath != ""
+	return t != nil && a.fileClipTab == t && a.fileClipPath != "" &&
+		a.fileClipGen == t.snapshot().gen // 重连后不把旧机器路径粘到新会话
 }
 
 // pasteEntry 把复制的项粘到 dir，重名自动加「副本」。
 func (a *app) pasteEntry(t *tab, dir string) {
 	snap := t.snapshot()
 	fc, sess := t.filesClientFor(snap), snap.sess
+	if a.fileClipTab == t && a.fileClipPath != "" && a.fileClipGen != snap.gen {
+		errorDialog("不能粘贴", staleIntentMsg)
+		return
+	}
 	if !a.canPaste(t) {
 		return
 	}
@@ -258,38 +271,63 @@ func (a *app) pasteEntry(t *tab, dir string) {
 		errorDialog("不能粘贴", "不能把文件夹粘贴到它自己里面。")
 		return
 	}
+	ctx, done := a.startOneOff(t, snap.gen) // 断开/关标签/关窗可取消
 	go func() {
 		defer recoverPanic("粘贴")
+		defer done()
+		defer t.acquireFilesUse(fc)()
+		fail := func(title, body string) {
+			a.onMainIfCurrent(t, snap, func() { errorDialog(title, body) })
+		}
 		// 经符号链接别名把目录粘进自身：先解析真实路径再比前缀。
 		if isDir && sess != nil {
-			out, err := sess.RunTimeout("readlink -f -- "+files.ShellQuote(src)+
-				"; readlink -f -- "+files.ShellQuote(dir), 30*time.Second)
+			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			out, err := sess.RunCtx(rctx, "readlink -f -- "+files.ShellQuote(src)+
+				"; readlink -f -- "+files.ShellQuote(dir))
+			cancel()
 			if err == nil {
 				lines := strings.Split(strings.TrimSpace(out), "\n")
 				if len(lines) == 2 {
 					rs, rd := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
 					if rd == rs || strings.HasPrefix(rd, rs+"/") {
-						errorDialog("不能粘贴", "不能把文件夹粘贴到它自己里面。")
+						fail("不能粘贴", "不能把文件夹粘贴到它自己里面。")
 						return
 					}
 				}
 			}
 		}
+		if ctx.Err() != nil {
+			return
+		}
+		clear := true
 		dstName := files.PasteName(name, func(n string) bool {
-			return fc.Exists(files.Join(dir, n))
+			ok, c := existsTimeout(ctx, fc, files.Join(dir, n), 10*time.Second)
+			if !c {
+				clear = false
+			}
+			return ok
 		})
 		dst := files.Join(dir, dstName)
-		if fc.Exists(dst) {
-			errorDialog("不能粘贴", dst+" 已存在，刷新后再粘贴。")
+		exists, c := existsTimeout(ctx, fc, dst, 10*time.Second)
+		if !clear || !c {
+			fail("不能粘贴", "目标是否存在没查清，刷新后再粘贴。")
 			return
 		}
-		out, err := sess.RunTimeout(files.CopyCmd(src, dst), 30*time.Minute)
+		if exists {
+			fail("不能粘贴", dst+" 已存在，刷新后再粘贴。")
+			return
+		}
+		out, err := sess.RunCtx(ctx, files.CopyCmd(src, dst))
 		fc.Invalidate(dir)
-		if err != nil {
-			errorDialogRaw("粘贴失败 "+name, errHuman, strings.TrimSpace(out+"\n"+err.Error()))
-			return
-		}
-		a.loadDirMode(t, "", navFresh)
+		a.onMainIfCurrent(t, snap, func() {
+			if err != nil {
+				if !isCancelErr(err) {
+					errorDialogRaw("粘贴失败 "+name, errHuman, strings.TrimSpace(out+"\n"+err.Error()))
+				}
+				return
+			}
+			a.loadDirMode(t, "", navFresh)
+		})
 	}()
 }
 
@@ -302,9 +340,9 @@ func (a *app) fileKey(ev ui.KeyEvent) bool {
 	}
 	switch {
 	case ev.Key == ui.KeyF2 && ev.Mods == 0 && ok:
-		a.openNameIn("rename", e.Name, t.fileDir)
+		a.openNameIn(t, "rename", e.Name, t.fileDir)
 	case ev.Key == ui.KeyDelete && ev.Mods == 0 && ok:
-		a.askDelete(e, t.fileDir)
+		a.askDelete(t, e, t.fileDir)
 	case ev.Key == ui.KeyC && ev.Mods&ui.Ctrl != 0 && ok:
 		a.copyEntry(t, fileTarget{e: e, dir: t.fileDir})
 	case ev.Key == ui.KeyV && ev.Mods&ui.Ctrl != 0 && a.canPaste(t):
@@ -336,7 +374,8 @@ func packError(verb, out string, err error) error {
 
 // packDownload 服务器打包成 tar.gz 后下载，传完清理临时包。
 func (a *app) packDownload(t *tab, ft fileTarget) {
-	if t.filesClient() == nil || t.snapshot().sess == nil {
+	snap := t.snapshot() // 意图产生时捕获，弹窗期间重连不落到新会话
+	if t.filesClientFor(snap) == nil || snap.sess == nil {
 		return
 	}
 	name := files.SafeLocalName(ft.e.Name) + ".tar.gz"
@@ -363,31 +402,28 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 			return
 		}
 		tmp := remoteTmp()
-		a.queueTransfer(t, transfers.Download, name, local, ft.path(), 0,
+		a.queueTransfer(t, snap.gen, transfers.Download, name, local, ft.path(), 0,
 			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 				out, err := sess.RunCtx(ctx, files.TarPackCmd(ft.dir, ft.e.Name, tmp))
 				if err != nil {
 					if ctx.Err() != nil {
-						_ = fc.RemoveAll(tmp)
+						removeTmpTimeout(fc, tmp)
 						return ctx.Err()
 					}
-					_ = fc.RemoveAll(tmp)
+					removeTmpTimeout(fc, tmp)
 					return packError("打包下载", out, err)
 				}
-				defer fc.RemoveAll(tmp)
+				defer removeTmpTimeout(fc, tmp)
 				return fc.DownloadCtx(ctx, tmp, local, a.progress(t, "打包下载 "+name, id), a.transferNote(id))
 			},
-			func(err error) {
-				if err != nil && !isCancelErr(err) {
-					errorDialogRaw("打包下载失败 "+ft.e.Name, errHuman, err.Error())
-				}
-			})
+			func(err error) { transferDoneDialog("打包下载失败 "+ft.e.Name, err) })
 	}()
 }
 
 // packUploadDir 本地文件夹先打成 tar.gz，上传后服务器解压到 dir。
 func (a *app) packUploadDir(t *tab, dir string) {
-	if t.filesClient() == nil || t.snapshot().sess == nil {
+	snap := t.snapshot() // 意图产生时捕获，选文件夹/确认期间重连不落到新会话
+	if t.filesClientFor(snap) == nil || snap.sess == nil {
 		return
 	}
 	go func() {
@@ -400,19 +436,24 @@ func (a *app) packUploadDir(t *tab, dir string) {
 		}
 		local := paths[0]
 		name := filepath.Base(local)
-		snap := t.snapshot()
-		fc, sess := t.filesClientFor(snap), snap.sess
-		if fc == nil || sess == nil {
+		fc := t.filesClientFor(snap)
+		if fc == nil || !a.intentCurrent(t, snap.gen) {
+			errorDialog("操作已取消", staleIntentMsg)
 			return
 		}
-		if fc.Exists(files.Join(dir, name)) &&
+		exists, clear := existsTimeout(context.Background(), fc, files.Join(dir, name), 10*time.Second)
+		if !clear {
+			errorDialog("检查远程文件夹失败", files.Join(dir, name)+" 是否存在没查清，为防误覆盖已取消。")
+			return
+		}
+		if exists &&
 			!a.confirm("覆盖远程文件夹？",
 				files.Join(dir, name)+" 已存在，解压会覆盖同名文件，继续？", "覆盖") {
 			return
 		}
-		a.queueTransfer(t, transfers.Upload, name+".tar.gz", local, dir, 0,
+		a.queueTransfer(t, snap.gen, transfers.Upload, name+".tar.gz", local, dir, 0,
 			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
-				archive, err := tarLocalDir(local)
+				archive, err := tarLocalDirCtx(ctx, local)
 				if err != nil {
 					return err
 				}
@@ -420,17 +461,16 @@ func (a *app) packUploadDir(t *tab, dir string) {
 				return a.uploadAndExtract(ctx, t, fc, sess, archive, dir, id)
 			},
 			func(err error) {
-				if err != nil && !isCancelErr(err) {
-					errorDialogRaw("打包上传失败 "+name, errHuman, err.Error())
-				}
-				a.loadDirMode(t, "", navFresh)
+				transferDoneDialog("打包上传失败 "+name, err)
+				a.onMainIfCurrent(t, snap, func() { a.loadDirMode(t, "", navFresh) })
 			})
 	}()
 }
 
 // packUploadArchive 本地选现成压缩包，上传后服务器解压到 dir。
 func (a *app) packUploadArchive(t *tab, dir string) {
-	if t.filesClient() == nil || t.snapshot().sess == nil {
+	snap := t.snapshot() // 意图产生时捕获，选包/确认期间重连不落到新会话
+	if t.filesClientFor(snap) == nil || snap.sess == nil {
 		return
 	}
 	go func() {
@@ -458,15 +498,13 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 		if info, err := os.Stat(local); err == nil {
 			size = info.Size()
 		}
-		a.queueTransfer(t, transfers.Upload, name, local, dir, size,
+		a.queueTransfer(t, snap.gen, transfers.Upload, name, local, dir, size,
 			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
 				return a.uploadAndExtract(ctx, t, fc, sess, local, dir, id)
 			},
 			func(err error) {
-				if err != nil && !isCancelErr(err) {
-					errorDialogRaw("打包上传失败 "+name, errHuman, err.Error())
-				}
-				a.loadDirMode(t, "", navFresh)
+				transferDoneDialog("打包上传失败 "+name, err)
+				a.onMainIfCurrent(t, snap, func() { a.loadDirMode(t, "", navFresh) })
 			})
 	}()
 }
@@ -479,20 +517,20 @@ func (a *app) uploadAndExtract(ctx context.Context, t *tab, fc *files.Client, se
 	}
 	tmp := remoteTmp()
 	if err := fc.UploadCtx(ctx, archive, tmp, a.progress(t, "打包上传", id), a.transferNote(id)); err != nil {
-		_ = fc.RemoveAll(tmp)
+		removeTmpTimeout(fc, tmp)
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		_ = fc.RemoveAll(tmp)
+		removeTmpTimeout(fc, tmp)
 		return err
 	}
 	out, err := sess.RunCtx(ctx, files.TarExtractCmd(dir, tmp))
 	if ctx.Err() != nil {
-		_ = fc.RemoveAll(tmp)
+		removeTmpTimeout(fc, tmp)
 		fc.Invalidate(dir)
 		return ctx.Err()
 	}
-	defer fc.RemoveAll(tmp)
+	defer removeTmpTimeout(fc, tmp)
 	fc.Invalidate(dir)
 	if err != nil {
 		return packError("打包上传", out, err)
@@ -502,6 +540,14 @@ func (a *app) uploadAndExtract(ctx context.Context, t *tab, fc *files.Client, se
 
 // tarLocalDir 把本地文件夹打成临时 tar.gz，返回路径（调用方删）。
 func tarLocalDir(local string) (string, error) {
+	return tarLocalDirCtx(context.Background(), local)
+}
+
+// tarLocalDirCtx 同 tarLocalDir，ctx 取消时在遍历与拷贝途中停下并删临时包。
+func tarLocalDirCtx(ctx context.Context, local string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	f, err := os.CreateTemp("", "liteshell-*.tar.gz")
 	if err != nil {
 		return "", err
@@ -511,6 +557,9 @@ func tarLocalDir(local string) (string, error) {
 	tw := tar.NewWriter(gz)
 	base := filepath.Dir(local)
 	err = filepath.WalkDir(local, func(p string, d os.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -544,7 +593,7 @@ func tarLocalDir(local string) (string, error) {
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(tw, src)
+		_, err = io.Copy(tw, &ctxReader{ctx: ctx, r: src})
 		src.Close()
 		return err
 	})
@@ -563,6 +612,19 @@ func tarLocalDir(local string) (string, error) {
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+// ctxReader 拷贝大文件时每块查取消，不等整文件拷完。
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // unsafeArchivePath 路径是不是绝对路径或含 .. 段。
@@ -634,7 +696,7 @@ func checkArchiveEntries(archive string) error {
 // openChmodPath 目录树右键改权限：先查当前权限位再开弹窗。
 func (a *app) openChmodPath(t *tab, dir string) {
 	snap := t.snapshot()
-	fc := t.filesClient()
+	fc := t.filesClientFor(snap)
 	if fc == nil {
 		return
 	}
@@ -649,6 +711,6 @@ func (a *app) openChmodPath(t *tab, dir string) {
 		if dir == "/" {
 			e.Name = "/"
 		}
-		a.onMainIfCurrent(t, snap, func() { a.openChmodIn(e, files.Parent(dir)) })
+		a.onMainIfCurrent(t, snap, func() { a.openChmodIn(t, e, files.Parent(dir)) })
 	}()
 }

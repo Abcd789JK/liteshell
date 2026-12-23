@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -496,7 +497,7 @@ func (a *app) loadDirMode(t *tab, dir string, mode navMode) {
 	if t.snapshot().sess == nil || t.exited.Peek() {
 		return
 	}
-	mygo.RunOnMain(func() { a.loadDirModeMain(t, dir, mode) })
+	runOnMain(func() { a.loadDirModeMain(t, dir, mode) })
 }
 
 func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
@@ -507,9 +508,10 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 		dir = t.fileDir
 	}
 	seq := t.fileSeq.Add(1)
+	snap0 := t.snapshot()
 	// 同目录重列（增删改/上传后）也真列，不吃缓存。
 	fresh := mode == navFresh || (dir != "" && dir == t.fileDir)
-	if fc := t.filesClient(); !fresh && dir != "" && fc != nil {
+	if fc := t.filesClientFor(snap0); !fresh && dir != "" && fc != nil {
 		if entries, ok := fc.Cached(dir); ok {
 			// 缓存命中秒开，不闪加载态。
 			a.applyLoadDir(t, dir, t.fileHome, entries, nil, mode, seq)
@@ -519,9 +521,21 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 	snap, termDir, home := t.snapshot(), t.termDir, t.fileHome
 	go func() {
 		defer recoverPanic("SFTP")
+		// panic 也清掉自己的加载态，不让 fileLoading 永真。
+		defer panicCleanup(func() {
+			a.onMainIfCurrent(t, snap, func() {
+				if t.fileLoadingSeq == seq {
+					t.fileLoading = false
+					if a.active() == t {
+						a.showFiles()
+					}
+				}
+			})
+		})
 		a.onMainIfCurrent(t, snap, func() {
 			if t.fileSeq.Load() == seq {
 				t.fileLoading = true
+				t.fileLoadingSeq = seq
 				if a.active() == t {
 					a.fileMsg.Set("加载中…")
 				}
@@ -553,7 +567,15 @@ func resolveLoadDir(dir, termDir, home string) string {
 // applyLoadDir 把列目录结果落到标签上，主线程调用。
 func (a *app) applyLoadDir(t *tab, dir, home string, entries []files.Entry, err error, mode navMode, seq int64) {
 	if t.fileSeq.Load() != seq {
-		return // 已有更新的跳转或已断开/重连，这次结果作废
+		// 结果作废，但自己的加载态要清（列目录超时毒化会递增 fileSeq，
+		// 不清就一直转圈）；更新一轮的加载态不碰。
+		if t.fileLoadingSeq == seq {
+			t.fileLoading = false
+			if a.active() == t {
+				a.showFiles()
+			}
+		}
+		return
 	}
 	t.fileLoading = false
 	if home != "" {
@@ -596,8 +618,12 @@ func (a *app) applyLoadDir(t *tab, dir, home string, entries []files.Entry, err 
 	}
 }
 
-// listWithTimeout 列目录带 30 秒超时：服务器假死不无限挂起，
-// 超时关掉该标签 SFTP 客户端，下次操作自动重建。
+// listTimeout 列目录超时上限，单测可调小。
+var listTimeout = 30 * time.Second
+
+// listWithTimeout 列目录带超时：服务器假死不无限挂起。
+// 超时毒化该客户端：摘下让新操作重建，在途传输用完才真关，
+// 不误伤共用同一客户端的传输/编辑器保存。
 func listWithTimeout(t *tab, fc *files.Client, dir string, fresh bool) ([]files.Entry, error) {
 	if fc == nil {
 		return nil, fmt.Errorf("连接已断开")
@@ -610,26 +636,37 @@ func listWithTimeout(t *tab, fc *files.Client, dir string, fresh bool) ([]files.
 	go func() {
 		var entries []files.Entry
 		var err error
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("列目录出错：%v", r)
+			}
+			ch <- result{entries, err}
+		}()
 		if fresh {
 			entries, err = fc.ListFresh(dir)
 		} else {
 			entries, err = fc.List(dir)
 		}
-		ch <- result{entries, err}
 	}()
+	timer := time.NewTimer(listTimeout)
+	defer timer.Stop()
 	select {
 	case r := <-ch:
 		return r.entries, r.err
-	case <-time.After(30 * time.Second):
-		t.closeFilesIf(fc)
-		return nil, fmt.Errorf("列目录超时（30 秒），已重置文件连接，请重试")
+	case <-timer.C:
+		t.poisonFiles(fc)
+		return nil, fmt.Errorf("列目录超时（%s），已重置文件连接，请重试", listTimeout)
 	}
 }
 
 // filesClient 取当前 SFTP 客户端（可能为 nil），并发安全。
+// 毒化客户端已摘下，不会从这里拿到。
 func (t *tab) filesClient() *files.Client {
 	t.filesMu.Lock()
 	defer t.filesMu.Unlock()
+	if t.filesPoisoned[t.files] {
+		return nil
+	}
 	return t.files
 }
 
@@ -637,10 +674,71 @@ func (t *tab) filesClient() *files.Client {
 func (t *tab) filesClientFor(snap sessSnap) *files.Client {
 	t.filesMu.Lock()
 	defer t.filesMu.Unlock()
-	if t.filesGen != snap.gen {
+	if t.filesGen != snap.gen || t.filesPoisoned[t.files] {
 		return nil
 	}
 	return t.files
+}
+
+// acquireFilesUse 登记在途使用（传输/编辑器保存/一次性文件操作），
+// 返回释放函数。毒化客户端等计数归零才真关。
+func (t *tab) acquireFilesUse(fc *files.Client) func() {
+	if fc == nil {
+		return func() {}
+	}
+	t.filesMu.Lock()
+	if t.filesUse == nil {
+		t.filesUse = map[*files.Client]int{}
+	}
+	t.filesUse[fc]++
+	t.filesMu.Unlock()
+	return func() {
+		t.filesMu.Lock()
+		t.filesUse[fc]--
+		last := t.filesUse[fc] <= 0
+		if last {
+			delete(t.filesUse, fc)
+		}
+		closeIt := last && t.filesPoisoned[fc]
+		if closeIt {
+			delete(t.filesPoisoned, fc)
+		}
+		t.filesMu.Unlock()
+		if closeIt {
+			fc.Close()
+		}
+	}
+}
+
+// poisonFiles 列目录超时毒化客户端：从标签摘下（新操作走 ensureFiles
+// 重建），递增 fileSeq 作废在途列目录；无在途使用立即关，
+// 有传输在跑等它自己结束释放后关，不误伤。
+func (t *tab) poisonFiles(fc *files.Client) {
+	if fc == nil {
+		return
+	}
+	t.filesMu.Lock()
+	current := t.files == fc
+	if current {
+		t.files, t.filesGen = nil, 0
+	}
+	if t.filesUse[fc] > 0 {
+		if t.filesPoisoned == nil {
+			t.filesPoisoned = map[*files.Client]bool{}
+		}
+		t.filesPoisoned[fc] = true
+		t.filesMu.Unlock()
+		if current {
+			t.fileSeq.Add(1) // 只作废当前会话在途列目录，不误伤新会话
+		}
+		return
+	}
+	delete(t.filesPoisoned, fc)
+	t.filesMu.Unlock()
+	if current {
+		t.fileSeq.Add(1)
+	}
+	fc.Close()
 }
 
 // closeFiles 关闭并清掉 SFTP 客户端（断开/重连时），并发安全。
@@ -648,22 +746,35 @@ func (t *tab) filesClientFor(snap sessSnap) *files.Client {
 func (t *tab) closeFiles() {
 	t.fileSeq.Add(1)
 	t.filesMu.Lock()
-	defer t.filesMu.Unlock()
-	if t.files != nil {
-		t.files.Close()
-		t.files = nil
-		t.filesGen = 0
+	fc, poisoned := t.files, t.filesPoisoned
+	t.files, t.filesGen, t.filesPoisoned = nil, 0, nil
+	t.filesMu.Unlock()
+	if fc != nil {
+		fc.Close()
+	}
+	for p := range poisoned {
+		if p != fc {
+			p.Close()
+		}
 	}
 }
 
-// closeFilesIf 只关指定的那个客户端（超时重置用，不误关重连后的新客户端）。
+// closeFilesIf 只关指定的那个客户端（不误关重连后的新客户端），
+// 同时递增 fileSeq 作废在途列目录结果。
 func (t *tab) closeFilesIf(fc *files.Client) {
+	if fc == nil {
+		return
+	}
 	t.filesMu.Lock()
-	defer t.filesMu.Unlock()
-	if t.files == fc && fc != nil {
+	hit := t.files == fc || t.filesPoisoned[fc]
+	if t.files == fc {
+		t.files, t.filesGen = nil, 0
+	}
+	delete(t.filesPoisoned, fc)
+	t.filesMu.Unlock()
+	if hit {
+		t.fileSeq.Add(1)
 		fc.Close()
-		t.files = nil
-		t.filesGen = 0
 	}
 }
 
@@ -690,6 +801,12 @@ var buildFilesClient = func(snap sessSnap) (*files.Client, string, error) {
 // 捕获传入。锁外构建、锁内安装，安装时查标签未关、代数未变、
 // 无同代数已装客户端；不满足就关掉新建的。已有客户端时 home 为空。
 func (a *app) ensureFiles(t *tab, snap sessSnap) (*files.Client, string, error) {
+	return a.ensureFilesCtx(context.Background(), t, snap)
+}
+
+// ensureFilesCtx 同 ensureFiles，等待构建可被 ctx 取消（传输取消
+// 不再等满构建超时占槽）；构建登记保留，后续调用加入同一次构建。
+func (a *app) ensureFilesCtx(ctx context.Context, t *tab, snap sessSnap) (*files.Client, string, error) {
 	if snap.sess == nil || snap.closed {
 		return nil, "", fmt.Errorf("连接已断开")
 	}
@@ -698,7 +815,7 @@ func (a *app) ensureFiles(t *tab, snap sessSnap) (*files.Client, string, error) 
 		t.filesMu.Unlock()
 		return nil, "", fmt.Errorf("连接已断开") // 旧代数迟到，不碰新客户端与登记
 	}
-	if t.files != nil && t.filesGen == snap.gen {
+	if t.files != nil && t.filesGen == snap.gen && !t.filesPoisoned[t.files] {
 		fc := t.files
 		t.filesMu.Unlock()
 		return fc, "", nil
@@ -719,6 +836,8 @@ func (a *app) ensureFiles(t *tab, snap sessSnap) (*files.Client, string, error) 
 	select {
 	case <-call.done:
 		return call.fc, call.home, call.err
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
 	case <-timer.C:
 		// 构建还在跑（可能卡在 NewSession），登记保留，后续调用
 		// 加入同一次构建，不另起 goroutine。
@@ -727,38 +846,61 @@ func (a *app) ensureFiles(t *tab, snap sessSnap) (*files.Client, string, error) 
 }
 
 // runFilesBuild 构建 goroutine：建好后锁内三重检查安装，
-// 结果写入 call 后关 done 唤醒等待者。
+// 结果写入 call 后关 done 唤醒等待者。panic 也清登记并唤醒，
+// 不让之后每次 ensureFiles 都等满超时。
 func (a *app) runFilesBuild(t *tab, snap sessSnap, call *filesBuildCall) {
+	completed := false
+	// 注册顺序：panic 时先 recoverPanic 记日志弹窗，再清理登记唤醒等待者，
+	// 等待者醒来时构建 goroutine 已收尾完。
+	defer func() {
+		if completed {
+			return
+		}
+		t.filesMu.Lock()
+		if call.err == nil {
+			call.err = fmt.Errorf("连接 SFTP 出错，请重试")
+		}
+		call.fc, call.home = nil, ""
+		if t.filesBuild == call {
+			t.filesBuild = nil
+		}
+		t.filesMu.Unlock()
+		close(call.done)
+	}()
 	defer recoverPanic("SFTP 连接")
 	fc, home, err := buildFilesClient(snap)
-	t.filesMu.Lock()
-	if err == nil {
-		cur := t.snapshot()
-		switch {
-		case cur.closed || cur.gen != snap.gen:
-			fc.Close() // 已换会话/关标签，迟到客户端不安装
-			fc, home, err = nil, "", fmt.Errorf("连接已断开")
-		case t.files != nil && t.filesGen == snap.gen:
-			fc.Close() // 已有同代数客户端，用现成的
-			fc, home = t.files, ""
-		default:
-			if t.files != nil {
-				t.files.Close()
+	func() {
+		t.filesMu.Lock()
+		defer t.filesMu.Unlock()
+		if err == nil {
+			cur := t.snapshot()
+			switch {
+			case cur.closed || cur.gen != snap.gen:
+				fc.Close() // 已换会话/关标签，迟到客户端不安装
+				fc, home, err = nil, "", fmt.Errorf("连接已断开")
+			case t.files != nil && t.filesGen == snap.gen && !t.filesPoisoned[t.files]:
+				fc.Close() // 已有同代数客户端，用现成的
+				fc, home = t.files, ""
+			default:
+				if t.files != nil && !t.filesPoisoned[t.files] {
+					t.files.Close()
+				}
+				t.files, t.filesGen = fc, snap.gen
 			}
-			t.files, t.filesGen = fc, snap.gen
 		}
-	}
-	call.fc, call.home, call.err = fc, home, err
-	if t.filesBuild == call {
-		t.filesBuild = nil
-	}
-	t.filesMu.Unlock()
+		call.fc, call.home, call.err = fc, home, err
+		if t.filesBuild == call {
+			t.filesBuild = nil
+		}
+	}()
 	close(call.done)
+	completed = true
 }
 
 // 传树节点目录，文件菜单传当前目录）。
-func (a *app) openNameIn(mode, target, dir string) {
+func (a *app) openNameIn(t *tab, mode, target, dir string) {
 	a.nameMode, a.nameTarget, a.nameDir = mode, target, dir
+	a.nameTab, a.nameGen = t, t.snapshot().gen // 绑定打开时标签与代数
 	if mode == "rename" {
 		a.nameInput.Set(target)
 	} else {
@@ -793,15 +935,24 @@ func (a *app) nameDialog() {
 
 func (a *app) submitName() {
 	name := strings.TrimSpace(a.nameInput.Peek())
-	t := a.active()
-	fc := (*files.Client)(nil)
-	if t != nil {
-		fc = t.filesClient()
+	t, gen := a.nameTab, a.nameGen
+	if name != "" && strings.Contains(name, "/") {
+		errorDialog("名称不合法", "名称里不能有 /，换个名字。")
+		return
 	}
-	if t == nil || fc == nil || name == "" || strings.Contains(name, "/") {
-		if name != "" && strings.Contains(name, "/") {
-			errorDialog("名称不合法", "名称里不能有 /，换个名字。")
-		}
+	if name == "" {
+		return
+	}
+	if !a.intentCurrent(t, gen) {
+		a.nameOpen.Set(false)
+		errorDialog("操作已取消", staleIntentMsg)
+		return
+	}
+	snap := t.snapshot()
+	fc := t.filesClientFor(snap)
+	if fc == nil {
+		a.nameOpen.Set(false)
+		errorDialog("操作已取消", staleIntentMsg)
 		return
 	}
 	a.nameOpen.Set(false)
@@ -811,29 +962,37 @@ func (a *app) submitName() {
 	}
 	go func() {
 		defer recoverPanic("SFTP")
+		defer t.acquireFilesUse(fc)()
 		var err error
 		switch mode {
 		case "rename":
 			err = fc.Rename(files.Join(dir, target), files.Join(dir, name))
 		case "newfile":
-			if fc.Exists(files.Join(dir, name)) {
-				errorDialog("已存在", name+" 已存在，换个名字。")
+			exists, clear := existsTimeout(context.Background(), fc, files.Join(dir, name), 10*time.Second)
+			if !clear {
+				err = fmt.Errorf("目标是否存在没查清")
+				break
+			}
+			if exists {
+				a.onMainIfCurrent(t, snap, func() {
+					errorDialog("已存在", name+" 已存在，换个名字。")
+				})
 				return
 			}
 			err = fc.CreateFile(files.Join(dir, name))
 		default:
 			err = fc.Mkdir(files.Join(dir, name))
 		}
-		if err != nil && t.filesClient() == fc {
-			errorDialogRaw("操作失败", errHuman, err.Error())
-		}
-		mygo.RunOnMain(func() {
-			if t.tree != nil && t.filesClient() == fc {
+		a.onMainIfCurrent(t, snap, func() {
+			if err != nil {
+				errorDialogRaw("操作失败", errHuman, err.Error())
+			}
+			if t.tree != nil {
 				t.tree.Invalidate(dir)
 				a.loadTreeChildren(t, dir)
 			}
+			a.loadDirMode(t, "", navFresh)
 		})
-		a.loadDirMode(t, "", navFresh)
 	}()
 }
 
@@ -843,8 +1002,8 @@ func (a *app) deleteFileDialog() {
 		ui.Text(func() string { return "删除 " + a.delTarget.Name + "？" }).Style(dlgTitle)
 		ui.Text(func() string {
 			dir := a.delDir
-			if t := a.active(); dir == "" && t != nil {
-				dir = t.fileDir
+			if dir == "" && a.delTab != nil {
+				dir = a.delTab.fileDir
 			}
 			full := files.Join(dir, a.delTarget.Name)
 			if a.delTarget.IsDir {
@@ -856,11 +1015,17 @@ func (a *app) deleteFileDialog() {
 			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.delFileOpen.Set(false) })
 			ui.Button("删除").Style(dlgBtnDanger).OnClick(func() {
 				a.delFileOpen.Set(false)
-				t := a.active()
-				if t == nil || t.filesClient() == nil {
+				t, gen := a.delTab, a.delGen
+				if !a.intentCurrent(t, gen) {
+					errorDialog("操作已取消", staleIntentMsg)
 					return
 				}
-				fc := t.filesClient()
+				snap := t.snapshot()
+				fc := t.filesClientFor(snap)
+				if fc == nil {
+					errorDialog("操作已取消", staleIntentMsg)
+					return
+				}
 				target, dir := a.delTarget, a.delDir
 				if dir == "" {
 					dir = t.fileDir
@@ -872,13 +1037,13 @@ func (a *app) deleteFileDialog() {
 				}
 				go func() {
 					defer recoverPanic("删除")
-					if err := fc.RemoveAll(removed); err != nil && t.filesClient() == fc {
-						errorDialogRaw("删除失败 "+target.Name, errHuman, err.Error())
-					}
-					mygo.RunOnMain(func() {
-						if t.filesClient() == fc {
-							a.afterRemove(t, removed)
+					defer t.acquireFilesUse(fc)()
+					err := fc.RemoveAll(removed)
+					a.onMainIfCurrent(t, snap, func() {
+						if err != nil {
+							errorDialogRaw("删除失败 "+target.Name, errHuman, err.Error())
 						}
+						a.afterRemove(t, removed)
 					})
 				}()
 			})
@@ -911,16 +1076,17 @@ func (a *app) setChmodBits(p uint32) {
 
 // openChmodIn 打开修改权限弹窗，勾选按当前权限初始化；
 // 文件夹后台统计递归项数供确认提示。dir 为目标所在目录。
-func (a *app) openChmodIn(e files.Entry, dir string) {
+func (a *app) openChmodIn(t *tab, e files.Entry, dir string) {
 	a.chmodTarget, a.chmodDir = e, dir
+	a.chmodTab, a.chmodGen = t, t.snapshot().gen // 绑定打开时标签与代数
 	a.setChmodBits(files.PermBits(e.Mode))
 	a.chmodCount.Set(-1)
 	a.chmodOpen.Set(true)
-	t := a.active()
 	if !e.IsDir || t == nil {
 		return
 	}
-	fc := t.filesClient()
+	snap := t.snapshot()
+	fc := t.filesClientFor(snap)
 	if fc == nil {
 		return
 	}
@@ -928,8 +1094,8 @@ func (a *app) openChmodIn(e files.Entry, dir string) {
 	go func() {
 		defer recoverPanic("修改权限")
 		n, err := fc.CountRecursive(files.Join(dir, name))
-		mygo.RunOnMain(func() {
-			if err == nil && a.chmodTarget.Name == name && t.filesClient() == fc {
+		a.onMainIfCurrent(t, snap, func() {
+			if err == nil && a.chmodTarget.Name == name && a.chmodTab == t && a.chmodGen == snap.gen {
 				a.chmodCount.Set(n)
 			}
 		})
@@ -989,12 +1155,15 @@ func (a *app) submitChmod() {
 
 func (a *app) doChmod() {
 	a.chmodOpen.Set(false)
-	t := a.active()
-	if t == nil {
+	t, gen := a.chmodTab, a.chmodGen
+	if !a.intentCurrent(t, gen) {
+		errorDialog("操作已取消", staleIntentMsg)
 		return
 	}
-	fc := t.filesClient()
+	snap := t.snapshot()
+	fc := t.filesClientFor(snap)
 	if fc == nil {
+		errorDialog("操作已取消", staleIntentMsg)
 		return
 	}
 	target, dir := a.chmodTarget, a.chmodDir
@@ -1005,15 +1174,18 @@ func (a *app) doChmod() {
 	recursive := target.IsDir
 	go func() {
 		defer recoverPanic("修改权限")
+		defer t.acquireFilesUse(fc)()
 		var err error
 		if recursive {
 			_, err = fc.ChmodRecursive(files.Join(dir, target.Name), perm)
 		} else {
 			err = fc.Chmod(files.Join(dir, target.Name), perm)
 		}
-		if err != nil && t.filesClient() == fc {
-			errorDialogRaw("修改权限失败 "+target.Name, errHuman, err.Error())
-		}
-		a.loadDirMode(t, "", navFresh)
+		a.onMainIfCurrent(t, snap, func() {
+			if err != nil {
+				errorDialogRaw("修改权限失败 "+target.Name, errHuman, err.Error())
+			}
+			a.loadDirMode(t, "", navFresh)
+		})
 	}()
 }

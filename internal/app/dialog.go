@@ -44,6 +44,7 @@ type alertCenter struct {
 	mu      sync.Mutex
 	queue   []*alertReq
 	current *alertReq
+	closed  bool // 窗口已关：ask 立即回取消，错误弹窗直接丢弃
 	open    *ui.Signal[bool]
 	ver     *ui.Signal[int]
 	onShow  func() // 弹窗显示前把所属窗口提到前面，免得被其他窗口挡住
@@ -90,14 +91,59 @@ func (c *alertCenter) errorRaw(title, body, raw string) {
 }
 
 // ask 阻塞等用户点按钮，返回按钮下标；Esc/点外关闭返回 0。
+// 窗口已关（cancelAll）立即回 0，不挂住调用 goroutine。
 func (c *alertCenter) ask(req *alertReq) int {
 	req.result = make(chan int, 1)
-	c.enqueue(req)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0
+	}
+	c.queue = append(c.queue, req)
+	c.mu.Unlock()
+	runOnMain(c.pump)
 	return <-req.result
+}
+
+// cancelAll 关窗收尾：当前与排队的弹窗全部回取消值（按钮 0），
+// 之后 ask 立即回 0、错误弹窗丢弃，阻塞 goroutine 不再挂住。
+func (c *alertCenter) cancelAll() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	var reqs []*alertReq
+	if c.current != nil && !c.current.done {
+		c.current.done = true
+		reqs = append(reqs, c.current)
+	}
+	for _, req := range c.queue {
+		if !req.done {
+			req.done = true
+			reqs = append(reqs, req)
+		}
+	}
+	c.current, c.queue = nil, nil
+	c.mu.Unlock()
+	c.open.Set(false)
+	for _, req := range reqs {
+		if req.result != nil {
+			req.result <- 0
+		}
+	}
 }
 
 func (c *alertCenter) enqueue(req *alertReq) {
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		if req.result != nil {
+			req.result <- 0
+		}
+		return
+	}
 	c.queue = append(c.queue, req)
 	c.mu.Unlock()
 	runOnMain(c.pump)
@@ -106,7 +152,7 @@ func (c *alertCenter) enqueue(req *alertReq) {
 // pump 主线程：没在显示的就取队首显示。
 func (c *alertCenter) pump() {
 	c.mu.Lock()
-	if c.current != nil || len(c.queue) == 0 {
+	if c.closed || c.current != nil || len(c.queue) == 0 {
 		c.mu.Unlock()
 		return
 	}

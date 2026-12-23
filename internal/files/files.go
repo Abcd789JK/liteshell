@@ -491,26 +491,54 @@ func (c *Client) Cached(dir string) ([]Entry, bool) {
 func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 	dir = path.Clean(dir)
 	c.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			c.mu.Unlock() // panic 也不把锁带走 wedged 住后续列目录
+		}
+	}()
 	if !fresh {
 		if e, ok := c.cache[dir]; ok && c.now().Sub(e.at) < dirCacheTTL {
 			out := slices.Clone(e.entries)
 			c.mu.Unlock()
+			locked = false
 			return out, nil
 		}
 	}
 	gen := c.gen[dir]
 	if call, ok := c.inflight[dir]; ok && call.gen == gen {
 		c.mu.Unlock()
+		locked = false
 		<-call.done
 		return slices.Clone(call.entries), call.err
 	}
 	call := &dirCall{done: make(chan struct{}), gen: gen}
 	c.inflight[dir] = call
 	c.mu.Unlock()
+	locked = false
 
+	// listRemote panic 时也要唤醒合并等待者并清登记，再原样抛出。
+	doneClosed := false
+	defer func() {
+		if r := recover(); r != nil {
+			if !locked {
+				c.mu.Lock()
+				locked = true
+			}
+			call.err = fmt.Errorf("列目录出错：%v", r)
+			if c.inflight[dir] == call {
+				delete(c.inflight, dir)
+			}
+			if !doneClosed {
+				close(call.done)
+			}
+			panic(r)
+		}
+	}()
 	entries, err := c.listRemote(dir)
 
 	c.mu.Lock()
+	locked = true
 	call.entries, call.err = entries, err
 	if c.inflight[dir] == call {
 		delete(c.inflight, dir)
@@ -526,7 +554,9 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 		}
 	}
 	close(call.done)
+	doneClosed = true
 	c.mu.Unlock()
+	locked = false
 	return slices.Clone(entries), err
 }
 
