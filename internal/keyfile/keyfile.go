@@ -4,6 +4,7 @@ package keyfile
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	"golang.org/x/crypto/ssh"
@@ -20,7 +21,15 @@ var ErrPassphraseNeeded = errors.New("这把私钥有口令，填上口令再登
 
 // Parse 读私钥文件并解析；口令不对或文件不是私钥都报错说明。
 func Parse(path, passphrase string) (Info, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return Info{}, fmt.Errorf("读私钥文件: %w", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err == nil && len(data) > 1<<20 {
+		err = fmt.Errorf("私钥文件太大")
+	}
 	if err != nil {
 		return Info{}, fmt.Errorf("读私钥文件: %w", err)
 	}

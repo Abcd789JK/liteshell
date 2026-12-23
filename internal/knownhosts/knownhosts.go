@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"sync"
 
 	"github.com/Abcd789JK/liteshell/internal/configfile"
@@ -45,7 +44,7 @@ func New(path string) *Store {
 
 // Load 读指纹；不存在不算错，坏了备份再报错，非字符串条目只保留原文不核对。
 func (s *Store) Load() error {
-	data, err := os.ReadFile(s.path)
+	data, err := configfile.ReadLimited(s.path, 4<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		s.mu.Lock()
 		s.broken = false
@@ -55,12 +54,23 @@ func (s *Store) Load() error {
 	if err != nil {
 		return err
 	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	keys, extra, err := parseKeys(data)
+	if err != nil {
 		s.mu.Lock()
 		s.broken = true
 		s.mu.Unlock()
 		return configfile.WithBrokenBackup(s.path, data, fmt.Errorf("known_hosts 文件坏了: %w", err))
+	}
+	s.mu.Lock()
+	s.keys, s.extra, s.broken = keys, extra, false
+	s.mu.Unlock()
+	return nil
+}
+
+func parseKeys(data []byte) (map[string]string, map[string]json.RawMessage, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, nil, err
 	}
 	keys := map[string]string{}
 	extra := map[string]json.RawMessage{}
@@ -72,10 +82,7 @@ func (s *Store) Load() error {
 			extra[host] = v
 		}
 	}
-	s.mu.Lock()
-	s.keys, s.extra, s.broken = keys, extra, false
-	s.mu.Unlock()
-	return nil
+	return keys, extra, nil
 }
 
 // Check 核对指纹，不写文件。
@@ -101,33 +108,57 @@ func (s *Store) Saved(hostport string) (string, bool) {
 	return fp, ok
 }
 
-// Record 保存指纹并原子落盘；写失败不算已记录，坏文件未修好前拒绝覆盖。
+// Record 保存指纹并原子落盘。CAS 语义：磁盘上已有不同指纹返回
+// ErrMismatch 不覆写（两连接同未知主机后确认者被拒）；写前重读磁盘
+// 合并，多实例各写不同主机不互相丢。confirm 弹窗期间不持锁。
 func (s *Store) Record(hostport, fingerprint string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.broken {
 		return errors.New("known_hosts 文件是坏的，修好或删掉它再连接（原文件未覆盖）")
 	}
-	merged := make(map[string]json.RawMessage, len(s.extra)+len(s.keys)+1)
-	for host, v := range s.extra {
+	keys := map[string]string{}
+	extra := map[string]json.RawMessage{}
+	data, err := configfile.ReadLimited(s.path, 4<<20)
+	switch {
+	case err == nil:
+		var perr error
+		keys, extra, perr = parseKeys(data)
+		if perr != nil {
+			s.broken = true
+			return configfile.WithBrokenBackup(s.path, data, fmt.Errorf("known_hosts 文件坏了: %w", perr))
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		// 文件被外部删：以磁盘为准，不复活内存里的旧条目。
+	default:
+		return err
+	}
+	if saved, ok := keys[hostport]; ok {
+		if saved != fingerprint {
+			s.keys, s.extra = keys, extra
+			return ErrMismatch
+		}
+		s.keys, s.extra = keys, extra
+		return nil
+	}
+	merged := make(map[string]json.RawMessage, len(extra)+len(keys)+1)
+	for host, v := range extra {
 		merged[host] = v
 	}
-	for host, fp := range s.keys {
+	for host, fp := range keys {
 		merged[host], _ = json.Marshal(fp)
 	}
 	merged[hostport], _ = json.Marshal(fingerprint)
-	data, err := json.MarshalIndent(merged, "", "  ")
+	out, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := configfile.WriteAtomic(s.path, append(data, '\n')); err != nil {
+	if err := configfile.WriteAtomic(s.path, append(out, '\n')); err != nil {
 		return err
 	}
-	if s.keys == nil {
-		s.keys = map[string]string{}
-	}
-	s.keys[hostport] = fingerprint
-	delete(s.extra, hostport)
+	keys[hostport] = fingerprint
+	delete(extra, hostport)
+	s.keys, s.extra = keys, extra
 	return nil
 }
 

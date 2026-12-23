@@ -50,7 +50,7 @@ func (a *app) connectN(c store.Connection, reconnects int) {
 	go func() {
 		defer recoverPanic("连接")
 		defer runOnMain(func() { a.doneConnecting(c.Name) })
-		dial, err := a.resolveDialFrom(snap, c, true)
+		dial, pending, err := a.resolveDialPending(snap, c, true)
 		if err != nil {
 			var de *dialError
 			if errors.As(err, &de) {
@@ -64,7 +64,7 @@ func (a *app) connectN(c store.Connection, reconnects int) {
 			errorDialog("连接参数有问题", err.Error()+"，编辑连接改好再连。")
 			return
 		}
-		a.dialAndOpen(dial, c.ID, reconnects, c.Name,
+		a.dialAndOpen(dial, c.ID, reconnects, c.Name, pending,
 			fmt.Sprintf("%s@%s:%d", c.User, c.Host, c.Port))
 	}()
 }
@@ -74,68 +74,89 @@ type dialError struct{ title, body, raw string }
 
 func (e *dialError) Error() string { return e.title + "：" + e.body }
 
+// pendingCredSave 手输且勾选保存的凭据：连接成功后才写凭据库，
+// 输错不覆盖旧的好密码。
+type pendingCredSave struct {
+	label string
+	save  func() error
+}
+
+func flushPendingCredSaves(pending []pendingCredSave) {
+	for _, p := range pending {
+		if err := p.save(); err != nil {
+			errorDialogRaw(p.label+"没保存上", "本次已连接成功，下次还要再输。", err.Error())
+		}
+	}
+}
+
 // resolveDialFrom 按配置快照组装拨号参数：目标凭据现取，带跳板时
 // 跳板凭据按其连接现取，不复制不落盘。后台 goroutine 调用。
 // allowPrompt 为真时没存密码/凭据库不可用就弹框手输（手动连接）。
 func (a *app) resolveDialFrom(snap *store.Config, c store.Connection, allowPrompt bool) (sshconn.Config, error) {
-	dial, err := a.resolveOne(snap, c, allowPrompt)
+	dial, _, err := a.resolveDialPending(snap, c, allowPrompt)
+	return dial, err
+}
+
+func (a *app) resolveDialPending(snap *store.Config, c store.Connection, allowPrompt bool) (sshconn.Config, []pendingCredSave, error) {
+	dial, pending, err := a.resolveOne(snap, c, allowPrompt)
 	if err != nil {
-		return dial, err
+		return dial, nil, err
 	}
 	if c.JumpID != "" {
 		jump := snap.Find(c.JumpID)
 		if jump == nil {
-			return dial, &dialError{title: "跳板机不对", body: "跳板机连接找不到了，编辑连接重新选。"}
+			return dial, nil, &dialError{title: "跳板机不对", body: "跳板机连接找不到了，编辑连接重新选。"}
 		}
-		jd, err := a.resolveOne(snap, *jump, allowPrompt)
+		jd, jpending, err := a.resolveOne(snap, *jump, allowPrompt)
 		if err != nil {
 			var de *dialError
 			if errors.As(err, &de) {
-				return dial, &dialError{
+				return dial, nil, &dialError{
 					title: "跳板机「" + jump.Name + "」" + de.title,
 					body:  de.body, raw: de.raw,
 				}
 			}
-			return dial, err
+			return dial, nil, err
 		}
 		jd.Forwards = nil // 跳板只作通道，不启它自己的转发
 		dial.Jump = &jd
+		pending = append(pending, jpending...)
 	}
-	return dial, nil
+	return dial, pending, nil
 }
 
 // resolveOne 解析一条连接的凭据成拨号参数，登记密钥查快照。
-func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt bool) (sshconn.Config, error) {
+func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt bool) (sshconn.Config, []pendingCredSave, error) {
 	keyPath, keyID := c.KeyPath, ""
 	if c.Auth == store.AuthKey && c.KeyID != "" {
 		entry := snap.FindKey(c.KeyID)
 		if entry == nil {
-			return sshconn.Config{}, &dialError{title: "密钥找不到了",
+			return sshconn.Config{}, nil, &dialError{title: "密钥找不到了",
 				body: "这个连接用的私钥登记已被删除。去密钥管理重新登记，或编辑连接重新选密钥。"}
 		}
 		keyPath, keyID = entry.Path, entry.ID
 	}
 	password, passphrase := "", ""
+	var pending []pendingCredSave
 	if c.Auth == store.AuthPassword {
 		pw, err := credstore.Get(c.ID)
 		if err != nil {
 			if !allowPrompt {
 				if errors.Is(err, credstore.ErrNotFound) {
-					return sshconn.Config{}, &dialError{title: "还没有保存密码", body: "编辑这个连接，把密码填上保存。"}
+					return sshconn.Config{}, nil, &dialError{title: "还没有保存密码", body: "编辑这个连接，把密码填上保存。"}
 				}
-				return sshconn.Config{}, &dialError{title: "系统凭据库不可用", body: "密码不会改存到文件里。", raw: err.Error()}
+				return sshconn.Config{}, nil, &dialError{title: "系统凭据库不可用", body: "密码不会改存到文件里。", raw: err.Error()}
 			}
 			// 没存密码或凭据库不可用（Linux 无 Secret Service）就手输，不落盘。
 			var save bool
 			pw, save = a.promptPassword("输入密码",
 				"「"+c.Name+"」没有保存的密码，输入后直接连接。")
 			if pw == "" {
-				return sshconn.Config{}, &dialError{title: "已取消连接", body: "没有输入密码。"}
+				return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入密码。"}
 			}
 			if save {
-				if err := credstore.Set(c.ID, pw); err != nil {
-					errorDialogRaw("密码没保存上", "本次照常连接，下次还要再输。", err.Error())
-				}
+				id, v := c.ID, pw
+				pending = append(pending, pendingCredSave{"密码", func() error { return credstore.Set(id, v) }})
 			}
 		}
 		password = pw
@@ -146,19 +167,18 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 			// 口令没存/取不到且私钥确实加密，才弹框手输。
 			if _, perr := keyfile.Parse(keyPath, ""); errors.Is(perr, keyfile.ErrPassphraseNeeded) {
 				if !allowPrompt {
-					return sshconn.Config{}, &dialError{title: "还没有保存私钥口令",
+					return sshconn.Config{}, nil, &dialError{title: "还没有保存私钥口令",
 						body: "去密钥管理重新登记并填口令，或手动连接时输入。"}
 				}
 				var save bool
 				pw, save = a.promptPassword("输入私钥口令",
 					"「"+c.Name+"」的私钥有口令，输入后直接连接。")
 				if pw == "" {
-					return sshconn.Config{}, &dialError{title: "已取消连接", body: "没有输入私钥口令。"}
+					return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入私钥口令。"}
 				}
 				if save {
-					if err := credstore.SetKeyPassphrase(keyID, pw); err != nil {
-						errorDialogRaw("口令没保存上", "本次照常连接，下次还要再输。", err.Error())
-					}
+					id, v := keyID, pw
+					pending = append(pending, pendingCredSave{"私钥口令", func() error { return credstore.SetKeyPassphrase(id, v) }})
 				}
 			}
 			// 私钥没加密或读不了：口令用不上，拨号时自然会报私钥的问题。
@@ -171,10 +191,10 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 		if err != nil {
 			if !allowPrompt {
 				if errors.Is(err, credstore.ErrNotFound) {
-					return sshconn.Config{}, &dialError{title: "还没有保存代理密码",
+					return sshconn.Config{}, nil, &dialError{title: "还没有保存代理密码",
 						body: "编辑这个连接，把代理密码填上保存，或手动连接时输入。"}
 				}
-				return sshconn.Config{}, &dialError{title: "读代理密码失败",
+				return sshconn.Config{}, nil, &dialError{title: "读代理密码失败",
 					body: "系统凭据库读不了，去连接表单重填代理密码。", raw: err.Error()}
 			}
 			// 没存代理密码或凭据库不可用就手输，和登录密码一致，不拿空密码硬连。
@@ -182,21 +202,21 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 			pw, save = a.promptPassword("输入代理密码",
 				"「"+c.Name+"」没有保存的代理密码，输入后直接连接。")
 			if pw == "" {
-				return sshconn.Config{}, &dialError{title: "已取消连接", body: "没有输入代理密码。"}
+				return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入代理密码。"}
 			}
 			if save {
-				if err := credstore.SetProxyPassword(c.ID, pw); err != nil {
-					errorDialogRaw("代理密码没保存上", "本次照常连接，下次还要再输。", err.Error())
-				}
+				id, v := c.ID, pw
+				pending = append(pending, pendingCredSave{"代理密码", func() error { return credstore.SetProxyPassword(id, v) }})
 			}
 		}
 		proxyPassword = pw
 	}
-	return c.DialConfig(password, keyPath, passphrase, proxyPassword)
+	dial, err := c.DialConfig(password, keyPath, passphrase, proxyPassword)
+	return dial, pending, err
 }
 
 // dialAndOpen 拨号并开标签，连接列表和环境变量直连共用。
-func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, title, detail string) {
+func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, title string, pending []pendingCredSave, detail string) {
 	defer recoverPanic("连接")
 	if a.closed.Load() {
 		return
@@ -210,6 +230,7 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		errorDialogRaw(title, human, err.Error())
 		return
 	}
+	flushPendingCredSaves(pending) // 连接成功才保存手输凭据
 	t := &tab{id: a.nextTabID(), connID: connID, title: title, detail: detail, host: dial.Host,
 		exited: ui.NewSignal(false), reconnects: reconnects,
 		forwards:     sess.ForwardStatus(),
@@ -255,9 +276,14 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		return
 	}
 	// 转发启动失败不拖垮连接，弹窗提醒一次，状态在监控列常驻可见。
+	// 非回环监听（手改 config 绕过保存警告）连接成功也提示一次，
+	// 监控列常驻红字标注，不重复弹窗轰炸。
 	for _, st := range sess.ForwardStatus() {
 		if !st.Active && !st.Rule.Disabled {
 			errorDialogRaw("端口转发没起来", st.Rule.Describe()+" 没启动，SSH 连接不受影响。", st.Err)
+		}
+		if st.Active && !sshconn.IsLoopbackListen(st.Rule.ListenAddr) {
+			errorDialog("转发监听在非本机地址", st.Rule.Describe()+" 局域网里其他设备能连进来（动态 SOCKS 无认证）。不需要就编辑连接改回 127.0.0.1。")
 		}
 	}
 }

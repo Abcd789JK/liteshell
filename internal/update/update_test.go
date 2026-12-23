@@ -9,8 +9,19 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// allowTestServer 放行 TLS 测试服务器 host 并注入其 client。
+func allowTestServer(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	host := strings.TrimPrefix(srv.URL, "https://")
+	oldHosts, oldClient := downloadAllowedHosts, httpClient
+	downloadAllowedHosts = append(append([]string(nil), oldHosts...), host)
+	httpClient = srv.Client()
+	t.Cleanup(func() { downloadAllowedHosts, httpClient = oldHosts, oldClient })
+}
 
 func TestNewer(t *testing.T) {
 	cases := []struct {
@@ -160,10 +171,11 @@ func TestVerifyAssetOK(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(data)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(hex.EncodeToString(sum[:]) + "  pkg.zip\n"))
 	}))
 	defer srv.Close()
+	allowTestServer(t, srv)
 	assets := []Asset{
 		{Name: "pkg.zip", URL: srv.URL + "/pkg.zip"},
 		{Name: "pkg.zip.sha256", URL: srv.URL + "/pkg.zip.sha256"},
@@ -177,10 +189,11 @@ func TestDownloadSizeLimit(t *testing.T) {
 	old := maxDownloadBytes
 	maxDownloadBytes = 4
 	defer func() { maxDownloadBytes = old }()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("0123456789"))
 	}))
 	defer srv.Close()
+	allowTestServer(t, srv)
 	dir := t.TempDir()
 	if _, err := Download(context.Background(), srv.URL+"/pkg.zip", dir, "pkg.zip", nil); err == nil {
 		t.Fatal("oversized download accepted")
@@ -188,8 +201,8 @@ func TestDownloadSizeLimit(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "pkg.zip")); !os.IsNotExist(err) {
 		t.Fatalf("oversized file left behind: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "pkg.zip.part")); !os.IsNotExist(err) {
-		t.Fatalf("oversized .part left behind: %v", err)
+	if parts, _ := filepath.Glob(filepath.Join(dir, "pkg.zip.part-*")); len(parts) > 0 {
+		t.Fatalf("oversized .part left behind: %v", parts)
 	}
 }
 
@@ -210,10 +223,11 @@ func TestPickAssetsBindsVersion(t *testing.T) {
 }
 
 func TestDownloadSuccessAndDirPerm(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("hello-update"))
 	}))
 	defer srv.Close()
+	allowTestServer(t, srv)
 	dir := filepath.Join(t.TempDir(), "update")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -226,7 +240,7 @@ func TestDownloadSuccessAndDirPerm(t *testing.T) {
 	if err != nil || string(data) != "hello-update" {
 		t.Fatalf("下载内容不对：%q err=%v", data, err)
 	}
-	if _, err := os.Stat(path + ".part"); !os.IsNotExist(err) {
+	if parts, _ := filepath.Glob(path + ".part-*"); len(parts) > 0 {
 		t.Error("成功后不应残留 .part")
 	}
 	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm() != 0o700 {
@@ -238,10 +252,11 @@ func TestDownloadSuccessAndDirPerm(t *testing.T) {
 }
 
 func TestFetchTextAndParseVersion(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("abc123  file.zip\n"))
 	}))
 	defer srv.Close()
+	allowTestServer(t, srv)
 	got, err := FetchText(context.Background(), srv.URL)
 	if err != nil || got != "abc123  file.zip\n" {
 		t.Fatalf("FetchText = %q err=%v", got, err)

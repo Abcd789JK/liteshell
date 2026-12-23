@@ -118,7 +118,7 @@ func (a *app) fileOpsMenu(m *ui.Menu, ft *fileTarget) {
 	menuAddIcon(m, "删除", miTrash, sel, func() { a.askDelete(t, ft.e, ft.dir) }).Danger()
 	menuAddIcon(m, "快速删除（rm 命令）", miTrash, sel, func() { a.askRm(t, ft.path()) }).Danger()
 	m.Separator()
-	menuAddIcon(m, "修改权限", miLock, sel, func() { a.openChmodIn(t, ft.e, ft.dir) })
+	menuAddIcon(m, "修改权限", miLock, sel && ft.e.Mode&os.ModeSymlink == 0, func() { a.openChmodIn(t, ft.e, ft.dir) })
 }
 
 // treeMenu 目录树右键：作用于右键的目录，右键同时选中它（高亮，
@@ -285,15 +285,17 @@ func (a *app) pasteEntry(t *tab, dir string) {
 			out, err := sess.RunCtx(rctx, "readlink -f -- "+files.ShellQuote(src)+
 				"; readlink -f -- "+files.ShellQuote(dir))
 			cancel()
-			if err == nil {
-				lines := strings.Split(strings.TrimSpace(out), "\n")
-				if len(lines) == 2 {
-					rs, rd := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
-					if rd == rs || strings.HasPrefix(rd, rs+"/") {
-						fail("不能粘贴", "不能把文件夹粘贴到它自己里面。")
-						return
-					}
+			// 查不清真实路径就拒绝（fail-closed），不放行粘进自身。
+			rs, rd, ok := parseReadlinkPair(out)
+			if err != nil || !ok {
+				if ctx.Err() == nil {
+					fail("不能粘贴", "源和目标的真实路径没查清，为防把文件夹粘进它自己里面已取消。刷新后再试。")
 				}
+				return
+			}
+			if rd == rs || strings.HasPrefix(rd, rs+"/") {
+				fail("不能粘贴", "不能把文件夹粘贴到它自己里面。")
+				return
 			}
 		}
 		if ctx.Err() != nil {
@@ -329,6 +331,20 @@ func (a *app) pasteEntry(t *tab, dir string) {
 			a.loadDirMode(t, "", navFresh)
 		})
 	}()
+}
+
+// parseReadlinkPair 解析两行 readlink 输出；行数不是 2（路径含换行等）
+// 一律不认，调用方 fail-closed。
+func parseReadlinkPair(out string) (string, string, bool) {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) != 2 {
+		return "", "", false
+	}
+	rs, rd := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
+	if rs == "" || rd == "" {
+		return "", "", false
+	}
+	return rs, rd, true
 }
 
 // fileKey 文件列表快捷键：F2 重命名、Delete 删除、Ctrl+C/V 复制粘贴。
@@ -397,8 +413,16 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 				return
 			}
 		}
-		if _, err := os.Stat(local); err == nil &&
-			!a.confirm("覆盖本地文件？", local+" 已存在，覆盖它？", "覆盖") {
+		if li, err := os.Lstat(local); err == nil {
+			if li.IsDir() || (!li.Mode().IsRegular() && li.Mode()&os.ModeSymlink == 0) {
+				errorDialog("不能覆盖", local+" 不是普通文件，拒绝覆盖。")
+				return
+			}
+			if !a.confirm("覆盖本地文件？", local+" 已存在，覆盖它？", "覆盖") {
+				return
+			}
+		} else if !os.IsNotExist(err) {
+			errorDialogRaw("检查本地目标失败", local+" 是否存在没查清，为防误覆盖已取消。", err.Error())
 			return
 		}
 		tmp := remoteTmp()
@@ -500,13 +524,54 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 		}
 		a.queueTransfer(t, snap.gen, transfers.Upload, name, local, dir, size,
 			func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
-				return a.uploadAndExtract(ctx, t, fc, sess, local, dir, id)
+				// 排队期间原包可能被换：执行时先复制快照再检查快照，
+				// 上传的正是检查过的那份（重试也重新快照+检查）。
+				snapshot, err := snapshotArchive(ctx, local)
+				if err != nil {
+					return err
+				}
+				defer os.Remove(snapshot)
+				if err := checkArchiveEntries(snapshot); err != nil {
+					return err
+				}
+				return a.uploadAndExtract(ctx, t, fc, sess, snapshot, dir, id)
 			},
 			func(err error) {
 				transferDoneDialog("打包上传失败 "+name, err)
 				a.onMainIfCurrent(t, snap, func() { a.loadDirMode(t, "", navFresh) })
 			})
 	}()
+}
+
+// snapshotArchive 把压缩包复制成 0600 临时快照，防检查后被换。
+func snapshotArchive(ctx context.Context, local string) (string, error) {
+	if li, err := os.Lstat(local); err != nil {
+		return "", err
+	} else if li.Mode()&os.ModeSymlink == 0 && !li.Mode().IsRegular() {
+		return "", fmt.Errorf("%s 不是普通文件", local)
+	}
+	src, err := os.Open(local)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	if fi, err := src.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s 不是普通文件", local)
+	}
+	f, err := os.CreateTemp("", "liteshell-archive-*.tar.gz")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if err := f.Chmod(0o600); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	if _, err := io.Copy(f, &ctxReader{ctx: ctx, r: src}); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // uploadAndExtract 上传压缩包到服务器临时路径并解压，临时包必清理。
@@ -524,8 +589,16 @@ func (a *app) uploadAndExtract(ctx context.Context, t *tab, fc *files.Client, se
 		removeTmpTimeout(fc, tmp)
 		return err
 	}
-	out, err := sess.RunCtx(ctx, files.TarExtractCmd(dir, tmp))
+	var tb [6]byte
+	_, _ = rand.Read(tb[:])
+	token := hex.EncodeToString(tb[:])
+	out, err := sess.RunCtx(ctx, files.TarExtractCmdToken(dir, tmp, token))
 	if ctx.Err() != nil {
+		// 尽量清远程 staging/merge/临时包（关通道可能已杀 tar，
+		// 清理命令再兜底；会话已死则清不掉，staging 是随机名目录）。
+		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = sess.RunCtx(cctx, files.TarCleanupCmd(dir, tmp, token))
+		cancel()
 		removeTmpTimeout(fc, tmp)
 		fc.Invalidate(dir)
 		return ctx.Err()
@@ -553,10 +626,19 @@ func tarLocalDirCtx(ctx context.Context, local string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	if err := f.Chmod(0o600); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
 	base := filepath.Dir(local)
+	count := 0
 	err = filepath.WalkDir(local, func(p string, d os.DirEntry, err error) error {
+		count++
+		if count > maxArchiveEntries {
+			return fmt.Errorf("文件夹条目太多（超过 %d 项），拒绝打包", maxArchiveEntries)
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -573,7 +655,16 @@ func tarLocalDirCtx(ctx context.Context, local string) (string, error) {
 		}
 		linkname := ""
 		if info.Mode()&os.ModeSymlink != 0 {
-			linkname, _ = os.Readlink(p)
+			linkname, err = os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			// 与现成包同一口径：绝对/越界链接拒绝，不打进包。
+			if unsafeArchivePath(linkname) {
+				return fmt.Errorf("%s 是指向包外的链接，拒绝打包", p)
+			}
+		} else if !d.IsDir() && !info.Mode().IsRegular() {
+			return fmt.Errorf("%s 是特殊文件，拒绝打包", p)
 		}
 		hdr, err := tar.FileInfoHeader(info, linkname)
 		if err != nil {
@@ -611,6 +702,11 @@ func tarLocalDirCtx(ctx context.Context, local string) (string, error) {
 		os.Remove(f.Name())
 		return "", err
 	}
+	// 生成包也过同一套检查再上传解压。
+	if err := checkArchiveEntries(f.Name()); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
 	return f.Name(), nil
 }
 
@@ -640,6 +736,12 @@ func unsafeArchivePath(p string) bool {
 	return false
 }
 
+// 归档扫描上限：条目数与解压后总大小，超了报错（防 gzip 炸弹撑爆）。
+var (
+	maxArchiveEntries = 200000
+	maxArchiveBytes   = int64(16 << 30)
+)
+
 // checkArchiveEntries 解压前扫一遍包内路径：越界路径、指向包外的链接、
 // 链接名之下的条目、设备文件一律拒绝，防写到目标目录外。
 func checkArchiveEntries(archive string) error {
@@ -648,6 +750,9 @@ func checkArchiveEntries(archive string) error {
 		return err
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s 不是普通文件", archive)
+	}
 	var r io.Reader = f
 	if strings.HasSuffix(strings.ToLower(archive), ".gz") ||
 		strings.HasSuffix(strings.ToLower(archive), ".tgz") {
@@ -658,39 +763,79 @@ func checkArchiveEntries(archive string) error {
 		defer gz.Close()
 		r = gz
 	}
-	tr := tar.NewReader(r)
+	// 解压流计数限额：gzip 炸弹在扫描阶段就停。
+	limited := &countingReader{r: r, limit: maxArchiveBytes}
+	tr := tar.NewReader(limited)
+	links := map[string]bool{}
 	var names []string
-	var links []string
+	var total int64
+	count := 0
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
+			if limited.over {
+				return fmt.Errorf("压缩包太大（解压后超过 %s），拒绝解压。", files.FormatSize(maxArchiveBytes))
+			}
 			return fmt.Errorf("读不了这个压缩包：%v", err)
+		}
+		count++
+		if count > maxArchiveEntries {
+			return fmt.Errorf("压缩包条目太多（超过 %d 项），拒绝解压。", maxArchiveEntries)
+		}
+		total += hdr.Size
+		if total > maxArchiveBytes {
+			return fmt.Errorf("压缩包太大（解压后超过 %s），拒绝解压。", files.FormatSize(maxArchiveBytes))
 		}
 		if unsafeArchivePath(hdr.Name) {
 			return fmt.Errorf("包里有越界路径 %q，拒绝解压。", hdr.Name)
+		}
+		name := path.Clean(hdr.Name)
+		names = append(names, name)
+		// 条目在链接名之下：逐级祖先查链接集合，O(深度) 不做 O(n²)。
+		for parent := path.Dir(name); parent != "." && parent != "/"; parent = path.Dir(parent) {
+			if links[parent] {
+				return fmt.Errorf("包里 %q 在链接 %q 之下，拒绝解压。", name, parent)
+			}
 		}
 		switch hdr.Typeflag {
 		case tar.TypeSymlink, tar.TypeLink:
 			if unsafeArchivePath(hdr.Linkname) {
 				return fmt.Errorf("包里有指向包外的链接 %q，拒绝解压。", hdr.Name)
 			}
-			links = append(links, path.Clean(hdr.Name))
+			links[name] = true
 		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
 			return fmt.Errorf("包里有设备文件 %q，拒绝解压。", hdr.Name)
 		}
-		names = append(names, path.Clean(hdr.Name))
 	}
+	// 链接条目排在被压条目之后也要拦：第二遍逐名查祖先链接集合。
 	for _, name := range names {
-		for _, link := range links {
-			if strings.HasPrefix(name, link+"/") {
-				return fmt.Errorf("包里 %q 在链接 %q 之下，拒绝解压。", name, link)
+		for parent := path.Dir(name); parent != "." && parent != "/"; parent = path.Dir(parent) {
+			if links[parent] {
+				return fmt.Errorf("包里 %q 在链接 %q 之下，拒绝解压。", name, parent)
 			}
 		}
 	}
 	return nil
+}
+
+type countingReader struct {
+	r     io.Reader
+	n     int64
+	limit int64
+	over  bool
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	if c.n > c.limit {
+		c.over = true
+		return n, fmt.Errorf("archive too large")
+	}
+	return n, err
 }
 
 // openChmodPath 目录树右键改权限：先查当前权限位再开弹窗。

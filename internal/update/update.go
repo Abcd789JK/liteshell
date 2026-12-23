@@ -163,7 +163,62 @@ func VerifyAsset(ctx context.Context, assets []Asset, name, path string) error {
 	return nil
 }
 
-func client() *http.Client { return &http.Client{Timeout: 30 * time.Second} }
+// downloadAllowedHosts 资产/校验文件允许的 host（GitHub 官方域名）。
+var downloadAllowedHosts = []string{
+	"github.com", "api.github.com",
+	"objects.githubusercontent.com", "release-assets.githubusercontent.com",
+}
+
+// httpClient 测试可注入（自签证书的测试服务器）。
+var httpClient *http.Client
+
+func client() *http.Client {
+	c := &http.Client{Timeout: 30 * time.Second}
+	if httpClient != nil {
+		cc := *httpClient
+		c = &cc
+		if c.Timeout == 0 {
+			c.Timeout = 30 * time.Second
+		}
+	}
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("重定向太多")
+		}
+		return validateDownloadURL(req.URL.String()) // https→http 降级/跳白名单外都拒
+	}
+	return c
+}
+
+// validateDownloadURL 资产 URL 必须 https 且 host 在白名单。
+func validateDownloadURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" {
+		return fmt.Errorf("下载地址不是 https，拒绝：%s", raw)
+	}
+	for _, h := range downloadAllowedHosts {
+		if u.Host == h {
+			return nil
+		}
+	}
+	return fmt.Errorf("下载地址 host 不在 GitHub 白名单，拒绝：%s", u.Host)
+}
+
+// validateCheckURL 检查更新的 API/网页地址：官方 https，或调用方注入的
+// 本机测试地址（loopback，服务器数据进不了这里）。
+func validateCheckURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme == "https" && (u.Host == "api.github.com" || u.Host == "github.com") {
+		return nil
+	}
+	if u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost") {
+		return nil
+	}
+	return fmt.Errorf("检查更新地址不合法，拒绝：%s", raw)
+}
 
 // FetchLatest 拉最新 Release；url 可注入便于测试替身，空用官方地址。
 // API 限额（403/429）时降级走网页重定向解析 tag，不占 API 限额。
@@ -191,6 +246,9 @@ func FetchLatestWithFallback(ctx context.Context, apiURL, webURL string) (*Relea
 }
 
 func fetchLatestAPI(ctx context.Context, url string) (*Release, error) {
+	if err := validateCheckURL(url); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -217,6 +275,9 @@ func fetchLatestAPI(ctx context.Context, url string) (*Release, error) {
 
 // fetchLatestWeb 不跟随重定向，从 Location 解析最新 tag，资产按命名规律拼下载链接。
 func fetchLatestWeb(ctx context.Context, webURL string) (*Release, error) {
+	if err := validateCheckURL(webURL); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, webURL, nil)
 	if err != nil {
 		return nil, err
@@ -275,6 +336,9 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
 		return "", fmt.Errorf("下载文件名不合法：%s", name)
 	}
+	if err := validateDownloadURL(url); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -288,7 +352,7 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 		return "", err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := client().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -299,9 +363,15 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 	if resp.ContentLength > maxDownloadBytes {
 		return "", fmt.Errorf("下载包过大（%d 字节，上限 %d）", resp.ContentLength, maxDownloadBytes)
 	}
-	part := filepath.Join(dir, name+".part")
-	f, err := os.Create(part)
+	// 随机临时名 + O_EXCL：预置同名链接不跟随截断。
+	f, err := os.CreateTemp(dir, name+".part-*")
 	if err != nil {
+		return "", err
+	}
+	part := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		os.Remove(part)
 		return "", err
 	}
 	var done int64
@@ -347,6 +417,9 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 
 // FetchText 拉小文本（.sha256 校验文件）。
 func FetchText(ctx context.Context, url string) (string, error) {
+	if err := validateDownloadURL(url); err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err

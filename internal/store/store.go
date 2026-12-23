@@ -248,7 +248,7 @@ func migrate(oldDir, newDir string) error {
 		if _, err := os.Stat(dst); err == nil {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(oldDir, name))
+		data, err := configfile.ReadLimited(filepath.Join(oldDir, name), 16<<20)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -273,7 +273,7 @@ func DefaultPath() (string, error) {
 
 // Load 读配置；文件不存在返回空配置，坏 JSON 报错不覆盖。
 func Load(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
+	data, err := configfile.ReadLimited(path, 16<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &Config{}, nil
 	}

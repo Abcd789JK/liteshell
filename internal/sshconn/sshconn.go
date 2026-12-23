@@ -71,6 +71,7 @@ type Session struct {
 	fwdConns   map[net.Conn]struct{} // 已建立的转发连接，关闭时全断
 	fwdStatus  []ForwardStatus
 	fwdClosed  bool
+	fwdActive  int // 当前转发连接数，上限 maxForwardConns
 	sess       *ssh.Session
 	stdin      io.WriteCloser
 	stdout     io.Reader
@@ -80,6 +81,13 @@ type Session struct {
 	closeErr  error
 	// HostKeyFingerprint 是本次连接看到的主机密钥指纹。
 	HostKeyFingerprint string
+	HostPort           string // 目标 host:port
+	User               string
+}
+
+// Identity 连接身份串（指纹+hostport+用户），续传 meta 防跨服务器拼接用。
+func (s *Session) Identity() string {
+	return s.HostKeyFingerprint + "|" + s.HostPort + "|" + s.User
 }
 
 func (s *Session) Read(p []byte) (int, error)  { return s.stdout.Read(p) }
@@ -354,6 +362,8 @@ func Dial(cfg Config) (*Session, error) {
 	}
 	s.client = client
 	s.HostKeyFingerprint = fp
+	s.HostPort = net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	s.User = cfg.User
 	if err := s.openShell(cfg.stageTimeout()); err != nil {
 		s.Close()
 		return nil, err
@@ -416,7 +426,7 @@ func (s *Session) openShell(timeout time.Duration) error {
 func dialClient(cfg *Config, via *ssh.Client) (*ssh.Client, string, error) {
 	var auth []ssh.AuthMethod
 	if cfg.Key != "" {
-		keyBytes, err := os.ReadFile(cfg.Key)
+		keyBytes, err := readLimitedFile(cfg.Key, 1<<20)
 		if err != nil {
 			return nil, "", fmt.Errorf("读私钥: %w", err)
 		}
@@ -555,4 +565,21 @@ func dialVia(via *ssh.Client, addr string, timeout time.Duration) (net.Conn, err
 		via.Close()
 		return nil, fmt.Errorf("经跳板拨号超时")
 	}
+}
+
+// readLimitedFile 限大小读文件（私钥）。
+func readLimitedFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("文件太大（超过 %d 字节）", limit)
+	}
+	return data, nil
 }

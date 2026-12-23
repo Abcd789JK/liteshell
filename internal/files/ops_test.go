@@ -1,6 +1,9 @@
 package files
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -104,9 +107,44 @@ func TestPasteName(t *testing.T) {
 // 解压先随机 staging 再 tar 合并，失败不留半解压、不删用户同名目录。
 func TestTarExtractCmdStaging(t *testing.T) {
 	cmd := TarExtractCmd("/srv/app", "/tmp/a.tar.gz")
-	for _, want := range []string{"mktemp -d", ".liteshell-staging.XXXXXX", "tar -cf - .", "rm -rf", "exit $rc"} {
+	for _, want := range []string{"mktemp -d", ".liteshell-staging.XXXXXX", "tar -cf \"$merge\"", "rm -rf", "exit $rc"} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("TarExtractCmd 缺 %q: %s", want, cmd)
+		}
+	}
+}
+
+// 真跑 sh 解压：目标侧目录链接被真实目录替换，不写到链接外；staging 不残留。
+func TestTarExtractCmdRealShell(t *testing.T) {
+	if _, err := exec.LookPath("tar"); err != nil {
+		t.Skip("无 tar")
+	}
+	base := t.TempDir()
+	src := filepath.Join(base, "src")
+	dst := filepath.Join(base, "dst")
+	outside := filepath.Join(base, "outside")
+	os.MkdirAll(filepath.Join(src, "sub"), 0o755)
+	os.MkdirAll(dst, 0o755)
+	os.MkdirAll(outside, 0o755)
+	os.WriteFile(filepath.Join(src, "sub", "f.txt"), []byte("hi"), 0o644)
+	os.Symlink(outside, filepath.Join(dst, "sub"))
+	archive := filepath.Join(base, "a.tar.gz")
+	if out, err := exec.Command("tar", "-czf", archive, "-C", src, "sub").CombinedOutput(); err != nil {
+		t.Fatalf("打包: %v %s", err, out)
+	}
+	if out, err := exec.Command("sh", "-c", TarExtractCmd(dst, archive)).CombinedOutput(); err != nil {
+		t.Fatalf("解压: %v %s", err, out)
+	}
+	if data, err := os.ReadFile(filepath.Join(dst, "sub", "f.txt")); err != nil || string(data) != "hi" {
+		t.Fatalf("解压结果 %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "f.txt")); !os.IsNotExist(err) {
+		t.Fatal("写到了链接目标外")
+	}
+	entries, _ := os.ReadDir(dst)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".liteshell-") {
+			t.Errorf("残留 %s", e.Name())
 		}
 	}
 }

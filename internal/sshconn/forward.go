@@ -74,6 +74,27 @@ type ForwardStatus struct {
 	Err    string
 }
 
+// 转发资源上限：单会话并发连接数与空闲超时，防无限 goroutine/连接。
+var (
+	maxForwardConns    = 128
+	forwardIdleTimeout = 10 * time.Minute
+)
+
+// acquireForward 占一个转发并发槽，满了返回 false（调用方直接关连接）。
+func (s *Session) acquireForward() (func(), bool) {
+	s.fwdMu.Lock()
+	defer s.fwdMu.Unlock()
+	if s.fwdActive >= maxForwardConns {
+		return nil, false
+	}
+	s.fwdActive++
+	return func() {
+		s.fwdMu.Lock()
+		s.fwdActive--
+		s.fwdMu.Unlock()
+	}, true
+}
+
 // ForwardStatus 返回各转发规则的启动状态。
 func (s *Session) ForwardStatus() []ForwardStatus {
 	s.fwdMu.Lock()
@@ -142,7 +163,15 @@ func (s *Session) acceptForward(ln net.Listener, r ForwardRule) {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		go s.handleForward(c, r)
+		release, ok := s.acquireForward()
+		if !ok {
+			c.Close() // 并发已满，拒绝新连接不堆 goroutine
+			continue
+		}
+		go func() {
+			defer release()
+			s.handleForward(c, r)
+		}()
 	}
 }
 
@@ -214,8 +243,26 @@ func (s *Session) handleForward(c net.Conn, r ForwardRule) {
 // 不然客户端半关闭后服务端的响应会被截断。
 func proxyConns(a, b net.Conn) {
 	done := make(chan struct{}, 2)
+	touch := func() {
+		dl := time.Now().Add(forwardIdleTimeout)
+		a.SetDeadline(dl)
+		b.SetDeadline(dl)
+	}
+	touch()
 	copyHalf := func(dst, src net.Conn) {
-		io.Copy(dst, src)
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			if n > 0 {
+				touch() // 有进展就续空闲期限
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					break
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 			cw.CloseWrite()
 		}

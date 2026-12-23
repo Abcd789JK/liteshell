@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"strings"
 
 	"github.com/Abcd789JK/liteshell/internal/configfile"
@@ -57,7 +56,7 @@ func Default() []Group { return []Group{} }
 
 // LoadOrCreate 读模板；文件不存在就写默认的，坏 JSON 报错不覆盖。
 func LoadOrCreate(path string) ([]Group, error) {
-	data, err := os.ReadFile(path)
+	data, err := configfile.ReadLimited(path, 16<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		groups := Default()
 		if err := Save(path, groups); err != nil {

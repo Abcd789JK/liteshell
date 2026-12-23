@@ -30,21 +30,44 @@ const NoTarMarker = "__LITESHELL_NO_TAR__"
 
 // TarPackCmd 在 dir 里把 name 打成 tmp 处的 tar.gz。没 tar 时输出
 // NoTarMarker 并以 127 退出。name 用 -- 隔开，防 - 开头的名字被当选项。
+// umask 077：临时包在 /tmp 也不世界可读。
 func TarPackCmd(dir, name, tmp string) string {
 	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
-		"tar -czf " + ShellQuote(tmp) + " -C " + ShellQuote(dir) + " -- " + ShellQuote(name)
+		"umask 077; tar -czf " + ShellQuote(tmp) + " -C " + ShellQuote(dir) + " -- " + ShellQuote(name)
 }
 
 // TarExtractCmd 把 tmp 处的压缩包解到 dir：先解到 dir 下每次任务独立的
 // 随机 staging 目录（mktemp 独占创建，不删用户同名目录、并发不互踩），
-// 成功再用 tar 管道合并进 dir（目标侧已有目录符号链接会被真实目录替换，
-// 不跟随写到目录外），失败清理 staging 不留半解压。
+// 成功再经中间 tar 文件合并进 dir（目标侧已有目录符号链接会被真实目录
+// 替换，不跟随写到目录外），失败清理 staging 不留半解压。不用管道：
+// POSIX sh 无 pipefail，管道只取后一个 tar 的 rc 会掩盖前者失败。
 func TarExtractCmd(dir, tmp string) string {
 	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
-		"staging=$(mktemp -d " + ShellQuote(dir+"/.liteshell-staging.XXXXXX") + ") || exit 1; " +
+		"umask 077; staging=$(mktemp -d " + ShellQuote(dir+"/.liteshell-staging.XXXXXX") + ") || exit 1; " +
+		"merge=$(mktemp " + ShellQuote(dir+"/.liteshell-merge.XXXXXX") + ") || { rm -rf -- \"$staging\"; exit 1; }; " +
 		"tar -xzf " + ShellQuote(tmp) + " -C \"$staging\" && " +
-		"(cd \"$staging\" && tar -cf - .) | tar -xf - -C " + ShellQuote(dir) +
-		"; rc=$?; rm -rf -- \"$staging\"; exit $rc"
+		"tar -cf \"$merge\" -C \"$staging\" . && " +
+		"tar -xf \"$merge\" -C " + ShellQuote(dir) +
+		"; rc=$?; rm -rf -- \"$staging\"; rm -f -- \"$merge\"; exit $rc"
+}
+
+// TarExtractCmdToken 同 TarExtractCmd，staging 带任务 token，
+// 取消时可用 TarCleanupCmd 精确清理。
+func TarExtractCmdToken(dir, tmp, token string) string {
+	staging := dir + "/.liteshell-staging-" + token
+	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
+		"umask 077; staging=" + ShellQuote(staging) + "; mkdir -- \"$staging\" || exit 1; " +
+		"merge=$(mktemp " + ShellQuote(dir+"/.liteshell-merge-"+token+".XXXXXX") + ") || { rm -rf -- \"$staging\"; exit 1; }; " +
+		"tar -xzf " + ShellQuote(tmp) + " -C \"$staging\" && " +
+		"tar -cf \"$merge\" -C \"$staging\" . && " +
+		"tar -xf \"$merge\" -C " + ShellQuote(dir) +
+		"; rc=$?; rm -rf -- \"$staging\"; rm -f -- \"$merge\"; exit $rc"
+}
+
+// TarCleanupCmd 清理取消解压残留的 staging/merge/临时包。
+func TarCleanupCmd(dir, tmp, token string) string {
+	return "rm -rf -- " + ShellQuote(dir+"/.liteshell-staging-"+token) +
+		"; rm -f -- " + ShellQuote(dir) + "/.liteshell-merge-" + token + ".* " + ShellQuote(tmp)
 }
 
 // CopyCmd 服务器内复制，目录递归。-- 防 - 开头的路径被当选项。
@@ -105,6 +128,20 @@ func (c *Client) Stat(p string) (Entry, error) {
 		Name: info.Name(), Size: info.Size(),
 		ModTime: info.ModTime(), IsDir: info.IsDir(), Mode: info.Mode(),
 	}
+	if e.Name == "" || e.Name == "/" {
+		e.Name = p
+	}
+	return e, nil
+}
+
+// Lstat 查远程路径本身（不跟随链接），覆盖确认判类型用。
+func (c *Client) Lstat(p string) (Entry, error) {
+	info, err := c.c.Lstat(p)
+	if err != nil {
+		return Entry{}, err
+	}
+	e := Entry{Name: info.Name(), Size: info.Size(), ModTime: info.ModTime(),
+		IsDir: info.IsDir(), Mode: info.Mode()}
 	if e.Name == "" || e.Name == "/" {
 		e.Name = p
 	}

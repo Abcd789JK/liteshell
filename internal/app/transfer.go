@@ -150,12 +150,25 @@ func (a *app) uploadPaths(t *tab, snap sessSnap, dir string, paths []string) {
 			continue
 		}
 		if exists {
+			// 按目标实际类型提示；文件传到目录/特殊文件上直接拒绝。
 			kind := "文件"
-			if info.IsDir() {
-				kind = "文件夹"
+			if te, terr := fc.Lstat(remote); terr == nil {
+				switch {
+				case te.IsDir:
+					kind = "文件夹"
+				case te.Mode&os.ModeSymlink != 0:
+					kind = "符号链接（只替换链接本身，不动目标）"
+				case !te.Mode.IsRegular():
+					errorDialog("不能覆盖", remote+" 是特殊文件，拒绝覆盖。")
+					continue
+				}
+				if te.IsDir && !info.IsDir() {
+					errorDialog("不能覆盖", remote+" 是文件夹，不能用文件覆盖它。")
+					continue
+				}
 			}
 			if !a.confirm("覆盖远程"+kind+"？",
-				remote+" 已存在，同名文件会被覆盖，继续？", "覆盖") {
+				remote+" 已存在，同名"+kind+"会被覆盖，继续？", "覆盖") {
 				continue
 			}
 		}
@@ -226,8 +239,19 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 			}
 			_ = os.MkdirAll(bases[0], 0o755)
 			target := files.LocalJoin(bases[0], e.Name)
-			if _, err := os.Stat(target); err == nil &&
-				!a.confirm("覆盖本地文件夹？", target+" 已存在，同名文件会被覆盖，继续？", "覆盖") {
+			if li, err := os.Lstat(target); err == nil {
+				kind := "文件夹"
+				if li.Mode()&os.ModeSymlink != 0 {
+					errorDialog("不能覆盖", target+" 是符号链接，拒绝往链接目标里下载，先移走它。")
+					return
+				} else if !li.IsDir() {
+					kind = "文件"
+				}
+				if !a.confirm("覆盖本地"+kind+"？", target+" 已存在，同名文件会被覆盖，继续？", "覆盖") {
+					return
+				}
+			} else if !os.IsNotExist(err) {
+				errorDialogRaw("检查本地目标失败", target+" 是否存在没查清，为防误覆盖已取消。", err.Error())
 				return
 			}
 			base := bases[0]
@@ -252,8 +276,23 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 					return
 				}
 			}
-			if _, err := os.Stat(local); err == nil &&
-				!a.confirm("覆盖本地文件？", local+" 已存在，覆盖它？", "覆盖") {
+			if li, err := os.Lstat(local); err == nil {
+				kind := "文件"
+				switch {
+				case li.IsDir():
+					errorDialog("不能覆盖", local+" 是文件夹，不能用文件覆盖它。")
+					return
+				case li.Mode()&os.ModeSymlink != 0:
+					kind = "符号链接（只替换链接本身，不动目标）"
+				case !li.Mode().IsRegular():
+					errorDialog("不能覆盖", local+" 是特殊文件，拒绝覆盖。")
+					return
+				}
+				if !a.confirm("覆盖本地"+kind+"？", local+" 已存在，覆盖它？", "覆盖") {
+					return
+				}
+			} else if !os.IsNotExist(err) {
+				errorDialogRaw("检查本地目标失败", local+" 是否存在没查清，为防误覆盖已取消。", err.Error())
 				return
 			}
 			a.queueTransfer(t, snap.gen, transfers.Download, e.Name, local, remote, e.Size,

@@ -653,14 +653,23 @@ func (a *app) saveForm() {
 	var txn credTxn
 	credWritten, credDegraded := false, false
 	var credErr error
+	// 降级删除旧条目延到配置保存成功后：保存失败时旧配置+旧密码仍一致，
+	// 不会先删旧密码再回滚配置把旧密码弄丢。
+	var degradedDeletes []func()
 	if a.fAuth.Peek() != 1 && password != "" {
-		txn = beginCredTxn(c.ID)
+		var terr error
+		txn, terr = beginCredTxn(c.ID)
+		if terr != nil {
+			a.connErrorRaw("读不到旧密码", "系统凭据库读失败，为防覆盖旧密码本次没保存。", terr.Error())
+			return
+		}
 		if err := credstore.Set(c.ID, password); err != nil {
-			// 凭据库不可用：清掉旧条目防新主机配旧密码，连接照存。
-			if derr := credstore.Delete(c.ID); derr != nil {
-				a.connErrorRaw("旧密码可能还留着", "新密码没存上、旧密码也没删掉，下次连接可能把旧密码发给新主机。去系统凭据库手动删掉这条。", derr.Error())
-			}
 			credDegraded, credErr = true, err
+			degradedDeletes = append(degradedDeletes, func() {
+				if derr := credstore.Delete(c.ID); derr != nil {
+					a.connErrorRaw("旧密码可能还留着", "新密码没存上、旧密码也没删掉，下次连接可能把旧密码发给新主机。去系统凭据库手动删掉这条。", derr.Error())
+				}
+			})
 		} else {
 			credWritten = true
 		}
@@ -669,30 +678,49 @@ func (a *app) saveForm() {
 	var proxyTxn credTxn
 	proxyWritten := false
 	if c.ProxyType != "" && proxyPassword != "" {
-		proxyTxn = beginProxyCredTxn(c.ID)
-		if err := credstore.SetProxyPassword(c.ID, proxyPassword); err != nil {
-			if derr := credstore.DeleteProxyPassword(c.ID); derr != nil {
-				a.connErrorRaw("旧代理密码可能还留着", "新代理密码没存上、旧的也没删掉，下次连接可能把旧代理密码发给新代理。去系统凭据库手动删掉这条。", derr.Error())
+		var terr error
+		proxyTxn, terr = beginProxyCredTxn(c.ID)
+		if terr != nil {
+			if credWritten {
+				if rerr := txn.rollback(); rerr != nil {
+					a.connErrorRaw("旧密码恢复失败", "去系统凭据库手动核对这条连接的密码。", rerr.Error())
+				}
 			}
+			a.connErrorRaw("读不到旧代理密码", "系统凭据库读失败，为防覆盖旧代理密码本次没保存。", terr.Error())
+			return
+		}
+		if err := credstore.SetProxyPassword(c.ID, proxyPassword); err != nil {
 			credDegraded, credErr = true, err
+			degradedDeletes = append(degradedDeletes, func() {
+				if derr := credstore.DeleteProxyPassword(c.ID); derr != nil {
+					a.connErrorRaw("旧代理密码可能还留着", "新代理密码没存上、旧的也没删掉，下次连接可能把旧代理密码发给新代理。去系统凭据库手动删掉这条。", derr.Error())
+				}
+			})
 		} else {
 			proxyWritten = true
 		}
 	}
 	if group != "" {
-		_ = a.cfg.AddGroup(group) // 已存在就当登记过
+		_ = a.cfg.AddGroup(group)
 	}
 	a.cfg.Upsert(c)
 	if err := a.saveCfgErr(); err != nil {
 		a.restoreCfg(snap)
 		if credWritten {
-			txn.rollback()
+			if rerr := txn.rollback(); rerr != nil {
+				a.connErrorRaw("旧密码恢复失败", "配置没保存、旧密码也没恢复，去系统凭据库手动核对这条连接的密码。", rerr.Error())
+			}
 		}
 		if proxyWritten {
-			proxyTxn.rollback()
+			if rerr := proxyTxn.rollback(); rerr != nil {
+				a.connErrorRaw("旧代理密码恢复失败", "配置没保存、旧代理密码也没恢复，去系统凭据库手动核对。", rerr.Error())
+			}
 		}
 		errorDialogRaw("保存配置失败", errHuman, err.Error())
 		return
+	}
+	for _, del := range degradedDeletes {
+		del()
 	}
 	if c.Auth == store.AuthKey {
 		// 切到密钥登录就清掉旧密码条目，失败只提醒不挡保存。

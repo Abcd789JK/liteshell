@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 	"sync"
 
@@ -50,7 +49,7 @@ type Store struct {
 // 但 Add 不落盘、返回错误，直到用户修好或删掉坏文件后重新 Load。
 func Load(path string) (*Store, error) {
 	s := &Store{path: path}
-	data, err := os.ReadFile(path)
+	data, err := configfile.ReadLimited(path, 16<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
 	}

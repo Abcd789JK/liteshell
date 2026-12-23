@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -794,7 +795,11 @@ var ensureFilesTimeout = 30 * time.Second
 
 // buildFilesClient 真正建客户端，单测可注入假构建器。
 var buildFilesClient = func(snap sessSnap) (*files.Client, string, error) {
-	return files.NewTimeout(snap.sess.SSHClient(), ensureFilesTimeout)
+	fc, home, err := files.NewTimeout(snap.sess.SSHClient(), ensureFilesTimeout)
+	if err == nil && fc != nil {
+		fc.SetIdentity(snap.sess.Identity()) // 续传 meta 绑这台服务器+用户
+	}
+	return fc, home, err
 }
 
 // ensureFiles 懒创建标签的 SFTP 客户端，后台调用。snap 由调用方
@@ -1077,6 +1082,11 @@ func (a *app) setChmodBits(p uint32) {
 // openChmodIn 打开修改权限弹窗，勾选按当前权限初始化；
 // 文件夹后台统计递归项数供确认提示。dir 为目标所在目录。
 func (a *app) openChmodIn(t *tab, e files.Entry, dir string) {
+	if e.Mode&os.ModeSymlink != 0 {
+		// 链接本身权限无意义（显示 777），chmod 会改到目标文件，禁用。
+		errorDialog("不能改链接权限", e.Name+" 是符号链接，改权限会改到链接目标文件。进到目标所在目录改目标本身。")
+		return
+	}
 	a.chmodTarget, a.chmodDir = e, dir
 	a.chmodTab, a.chmodGen = t, t.snapshot().gen // 绑定打开时标签与代数
 	a.setChmodBits(files.PermBits(e.Mode))
@@ -1093,7 +1103,9 @@ func (a *app) openChmodIn(t *tab, e files.Entry, dir string) {
 	name := e.Name
 	go func() {
 		defer recoverPanic("修改权限")
-		n, err := fc.CountRecursive(files.Join(dir, name))
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		n, err := fc.CountRecursiveCtx(ctx, files.Join(dir, name))
+		cancel()
 		a.onMainIfCurrent(t, snap, func() {
 			if err == nil && a.chmodTarget.Name == name && a.chmodTab == t && a.chmodGen == snap.gen {
 				a.chmodCount.Set(n)
@@ -1177,7 +1189,9 @@ func (a *app) doChmod() {
 		defer t.acquireFilesUse(fc)()
 		var err error
 		if recursive {
-			_, err = fc.ChmodRecursive(files.Join(dir, target.Name), perm)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			_, err = fc.ChmodRecursiveCtx(ctx, files.Join(dir, target.Name), perm)
+			cancel()
 		} else {
 			err = fc.Chmod(files.Join(dir, target.Name), perm)
 		}

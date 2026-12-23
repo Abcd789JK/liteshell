@@ -92,15 +92,12 @@ func (a *app) downloadUpdate(asset update.Asset) {
 		defer recoverPanic("下载更新")
 		dir := filepath.Join(filepath.Dir(a.settingsPath), "update")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			home, herr := os.UserHomeDir()
-			if herr != nil {
-				mygo.RunOnMain(func() {
-					u.status.Set("error")
-					u.detail.Set("更新目录建不了：" + err.Error())
-				})
-				return
-			}
-			dir = filepath.Join(home, "Downloads")
+			// 不回退 Downloads 等世界可读目录放更新包。
+			mygo.RunOnMain(func() {
+				u.status.Set("error")
+				u.detail.Set("更新目录建不了：" + err.Error())
+			})
+			return
 		}
 		lastReport := time.Time{}
 		path, err := update.Download(ctx, asset.URL, dir, asset.Name, func(done, total int64) {

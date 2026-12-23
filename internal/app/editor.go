@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -217,7 +218,7 @@ func (ed *editorWin) save(closeAfter bool) {
 		}
 		defer ed.tab.acquireFilesUse(fc)()
 		id := ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
-		err := fc.WriteFileChecked(ed.remote, data, ed.baseline)
+		err := ed.writeWithTimeout(fc, data, ed.baseline)
 		if errors.Is(err, files.ErrRemoteChanged) {
 			// 远程已被改：不静默覆盖，问用户强制覆盖还是取消保留。
 			ed.app.finishTransfer(id, err)
@@ -233,7 +234,7 @@ func (ed *editorWin) save(closeAfter bool) {
 				return
 			}
 			id = ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
-			err = fc.WriteFile(ed.remote, data)
+			err = ed.writeWithTimeout(fc, data, "")
 		}
 		ed.app.finishTransfer(id, err)
 		if err != nil {
@@ -260,6 +261,27 @@ func (ed *editorWin) save(closeAfter bool) {
 			ed.app.loadDirMode(ed.tab, "", navFresh)
 		})
 	}()
+}
+
+// editorSaveTimeout 编辑器保存上限，服务器假死不无限挂。
+var editorSaveTimeout = 60 * time.Second
+
+// writeWithTimeout 保存带超时：超时毒化并关文件客户端真打断阻塞写，
+// 内容还在编辑器里可重试（新操作会重建 SFTP 客户端）。
+func (ed *editorWin) writeWithTimeout(fc *files.Client, data []byte, baseline string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), editorSaveTimeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- fc.WriteFileCheckedCtx(ctx, ed.remote, data, baseline) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		ed.tab.poisonFiles(fc)
+		fc.Close()
+		<-done // 关通道后写 goroutine 退出，不留悬空
+		return fmt.Errorf("保存超时（%s），已重置文件连接，内容还在编辑器里，请重试", editorSaveTimeout)
+	}
 }
 
 // contextMenu 编辑器右键菜单的追加项：原有剪切/复制/粘贴等由编辑器组件

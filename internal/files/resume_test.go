@@ -64,7 +64,10 @@ func TestDownloadResumePart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeLocalMeta(local+".part", partMeta{Source: "/f.bin", Size: int64(len(data)), Mod: e.ModTime.UnixNano()})
+	c.SetIdentity("test-server")
+	m := metaFor("/f.bin", fakeInfo{size: int64(len(data)), mod: e.ModTime})
+	m.Identity = c.identity
+	writeLocalMeta(local+".part", m)
 	var first int64 = -1
 	err = c.DownloadCtx(context.Background(), "/f.bin", local, func(done, total int64) {
 		if first < 0 {
@@ -100,8 +103,11 @@ func TestUploadResumePart(t *testing.T) {
 	if err := c.Upload(part, "/f.bin.part", nil); err != nil {
 		t.Fatal(err)
 	}
+	c.SetIdentity("test-server")
 	if info, err := os.Stat(local); err == nil {
-		c.writeRemoteMeta("/f.bin.part", metaFor(local, info))
+		m := metaFor(local, info)
+		m.Identity = c.identity
+		c.writeRemoteMeta("/f.bin.part", m)
 	}
 	if err := c.UploadCtx(context.Background(), local, "/f.bin", nil, nil); err != nil {
 		t.Fatal(err)
@@ -270,6 +276,7 @@ var errFake = errors.New("fake error")
 
 type fakeRenamer struct {
 	posixErr  error
+	removeErr error
 	renameErr map[string]error // key: old+"->"+new
 	removed   []string
 	renamed   []string
@@ -285,7 +292,7 @@ func (f *fakeRenamer) Rename(old, new string) error {
 }
 func (f *fakeRenamer) Remove(p string) error {
 	f.removed = append(f.removed, p)
-	return nil
+	return f.removeErr
 }
 
 // PosixRename 不支持且替换失败时，原文件要恢复、新内容临时文件不能删。
@@ -305,8 +312,8 @@ func TestRenameReplaceFallbackKeepsBoth(t *testing.T) {
 	}
 	// 原文件应先移去备份、失败后移回。
 	joined := strings.Join(f.renamed, " ")
-	if !strings.Contains(joined, "/d/app.conf->/d/app.conf.tmp.bak") ||
-		!strings.Contains(joined, "/d/app.conf.tmp.bak->/d/app.conf") {
+	if !strings.Contains(joined, "/d/app.conf->/d/app.conf.tmp.") ||
+		!strings.Contains(joined, ".bak->/d/app.conf") {
 		t.Errorf("备份/恢复 rename 不对: %v", f.renamed)
 	}
 	if !strings.Contains(err.Error(), "/d/app.conf.tmp") {

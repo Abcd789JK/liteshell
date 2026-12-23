@@ -2,6 +2,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -76,7 +77,10 @@ func (a *app) changedOnDisk(path string, recorded fileStamp) bool {
 		// 启动时文件不存在、现在有了：别的实例先写了（自己写后 stamp 会更新）。
 		return cur.ok
 	}
-	return cur.ok && (cur.size != recorded.size || !cur.mod.Equal(recorded.mod))
+	if !cur.ok {
+		return true // 曾存在现消失：别的实例删了，保存重建会覆盖删除
+	}
+	return cur.size != recorded.size || !cur.mod.Equal(recorded.mod)
 }
 
 // saveCfgErr 落盘并刷新界面，失败只返回错误，弹窗由调用方决定。
@@ -121,34 +125,39 @@ type credTxn struct {
 	existed bool
 }
 
-func newCredTxn(get func() (string, error), set func(string) error, del func() error) credTxn {
+// newCredTxnErr 只认 ErrNotFound 为不存在，其他 Get 错误中止事务
+// （凭据库不可用时把旧密码当不存在，回滚会删掉旧条目）。
+func newCredTxnErr(get func() (string, error), set func(string) error, del func() error) (credTxn, error) {
 	old, err := get()
-	return credTxn{get: get, set: set, del: del, old: old, existed: err == nil}
+	if err != nil && !errors.Is(err, credstore.ErrNotFound) {
+		return credTxn{}, err
+	}
+	return credTxn{get: get, set: set, del: del, old: old, existed: err == nil}, nil
 }
 
 // beginCredTxn 记下连接当前保存的密码（没有就是新建）。
-func beginCredTxn(id string) credTxn {
-	return newCredTxn(
+func beginCredTxn(id string) (credTxn, error) {
+	return newCredTxnErr(
 		func() (string, error) { return credstore.Get(id) },
 		func(pw string) error { return credstore.Set(id, pw) },
 		func() error { return credstore.Delete(id) })
 }
 
 // beginProxyCredTxn 记下连接当前保存的代理密码。
-func beginProxyCredTxn(id string) credTxn {
-	return newCredTxn(
+func beginProxyCredTxn(id string) (credTxn, error) {
+	return newCredTxnErr(
 		func() (string, error) { return credstore.GetProxyPassword(id) },
 		func(pw string) error { return credstore.SetProxyPassword(id, pw) },
 		func() error { return credstore.DeleteProxyPassword(id) })
 }
 
-// rollback 恢复旧密码；原本没有就删掉刚写的条目。
-func (t credTxn) rollback() {
+// rollback 恢复旧密码；原本没有就删掉刚写的条目。失败返回错误，
+// 调用方弹窗告知手动核对，不静默吞。
+func (t credTxn) rollback() error {
 	if t.existed {
-		_ = t.set(t.old)
-	} else {
-		_ = t.del()
+		return t.set(t.old)
 	}
+	return t.del()
 }
 
 func (a *app) selectedConn() *store.Connection {

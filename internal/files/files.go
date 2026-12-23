@@ -48,8 +48,19 @@ func (e Entry) TypeName() string {
 	return "文件"
 }
 
-// Join 拼远程路径（远程一律用 /，不用 filepath）。
-func Join(dir, name string) string { return path.Join(dir, name) }
+// ValidEntryName 条目名是否合法单段名（服务器返回 ../ 或 a/b 是恶意/坏数据）。
+func ValidEntryName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
+}
+
+// Join 拼远程路径（远程一律用 /，不用 filepath）。name 只认单段名，
+// 含 / 或 ./.. 的不逃出 dir（落到占位名，操作不会打到目录外）。
+func Join(dir, name string) string {
+	if !ValidEntryName(name) {
+		name = "_"
+	}
+	return path.Join(dir, name)
+}
 
 // Parent 上一级目录，根目录的上一级还是根。
 func Parent(dir string) string {
@@ -322,10 +333,11 @@ func FormatSize(n int64) string {
 // Client 包一层 pkg/sftp，方法都是阻塞的，调用方放后台 goroutine。
 // 目录列表带缓存：文件表与目录树共用，同目录并发请求合并成一次。
 type Client struct {
-	c      *sftp.Client
-	closer io.Closer // 自持 SSH session 通道时连带关闭，nil 为无
-	once   sync.Once
-	cerr   error
+	c        *sftp.Client
+	identity string    // 连接身份哈希（主机指纹+hostport+用户），续传 meta 用
+	closer   io.Closer // 自持 SSH session 通道时连带关闭，nil 为无
+	once     sync.Once
+	cerr     error
 
 	mu       sync.Mutex
 	cache    map[string]dirCacheEntry
@@ -370,6 +382,14 @@ func New(conn *ssh.Client) (*Client, error) {
 
 // Wrap 包现成的 sftp 客户端（测试用）。
 func Wrap(c *sftp.Client) *Client { return newClient(c) }
+
+// SetIdentity 设置连接身份（主机指纹、hostport、用户拼的串），
+// 只存哈希进续传 meta；没设身份时续传一律从头（不跨服务器拼接）。
+func (c *Client) SetIdentity(id string) {
+	if id != "" {
+		c.identity = ContentHash([]byte(id))
+	}
+}
 
 // Close 关 SFTP 客户端与自持的 session 通道，重复调用安全。
 func (c *Client) Close() error {
@@ -560,13 +580,22 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 	return slices.Clone(entries), err
 }
 
+// maxDirEntries 单目录条目上限，超了报错不静默截断（防恶意服务器撑爆内存）。
+var maxDirEntries = 100000
+
 func (c *Client) listRemote(dir string) ([]Entry, error) {
 	infos, err := c.c.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]Entry, len(infos))
-	for i, info := range infos {
+	if len(infos) > maxDirEntries {
+		return nil, fmt.Errorf("目录条目太多（%d 项，上限 %d），拒绝列出", len(infos), maxDirEntries)
+	}
+	entries := make([]Entry, 0, len(infos))
+	for _, info := range infos {
+		if !ValidEntryName(info.Name()) {
+			continue // ../、a/b 这类条目名不进列表，操作拼不出目录外路径
+		}
 		e := Entry{
 			Name: info.Name(), Size: info.Size(),
 			ModTime: info.ModTime(), IsDir: info.IsDir(), Mode: info.Mode(),
@@ -574,7 +603,7 @@ func (c *Client) listRemote(dir string) ([]Entry, error) {
 		if st, ok := info.Sys().(*sftp.FileStat); ok && st != nil {
 			e.UID, e.GID = st.UID, st.GID
 		}
-		entries[i] = e
+		entries = append(entries, e)
 	}
 	SortEntries(entries)
 	return entries, nil
@@ -615,7 +644,7 @@ func (c *Client) Exists(p string) bool {
 // ExistsErr 区分「不存在」与「检查失败」：覆盖确认前用，
 // 权限/网络错误不能当不存在跳过确认。
 func (c *Client) ExistsErr(p string) (bool, error) {
-	_, err := c.c.Stat(p)
+	_, err := c.c.Lstat(p) // 断链也算存在，覆盖确认不能跳过
 	if err == nil {
 		return true, nil
 	}
@@ -641,6 +670,14 @@ func (c *Client) Rename(old, new string) error {
 		return fmt.Errorf("目标已存在：%s", new)
 	}
 	err := c.c.Rename(old, new)
+	if err == nil {
+		// SFTP rename 无不覆盖语义（部分服务器直接覆盖），预检与改名间
+		// 目标被建出来仍可能被覆盖；复查旧路径还在不在只能发现异常，
+		// 无法撤销。预检已把窗口压到最小，协议限制在此说明。
+		if ok, _ := c.ExistsErr(old); ok {
+			err = fmt.Errorf("重命名后旧路径还在，请刷新确认：%s", old)
+		}
+	}
 	c.invalidateTree(old)
 	c.Invalidate(Parent(new))
 	return err
@@ -758,7 +795,14 @@ type dirItem struct {
 	size   int64
 	isDir  bool
 	perm   uint32
+	mode   os.FileMode
 }
+
+// maxTreeEntries 递归传输/改权限条目上限，超了报错不静默截断。
+var maxTreeEntries = 200000
+
+// isRegularMode 普通文件（链接由调用方先解析目标再判）。
+func isRegularMode(m os.FileMode) bool { return m.IsRegular() }
 
 // DownloadDir 把远程目录整个下到本地目录下（保留结构），同名覆盖由调用方先确认。
 func (c *Client) DownloadDir(remote, localBase string, progress DirProgress) error {
@@ -773,8 +817,18 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 		if err := walker.Err(); err != nil {
 			return fmt.Errorf("%s: %w", walker.Path(), err)
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(items) >= maxTreeEntries {
+			return fmt.Errorf("目录条目太多（超过 %d 项），拒绝整目录下载", maxTreeEntries)
+		}
 		info := walker.Stat()
-		items = append(items, dirItem{walker.Path(), info.Size(), info.IsDir(), PermBits(info.Mode())})
+		// 链接指向普通文件/目录由 DownloadCtx/Stat 判；特殊文件直接报错。
+		if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return fmt.Errorf("%s 是特殊文件，拒绝下载", walker.Path())
+		}
+		items = append(items, dirItem{walker.Path(), info.Size(), info.IsDir(), PermBits(info.Mode()), info.Mode()})
 		if !info.IsDir() {
 			total += info.Size()
 		}
@@ -788,6 +842,10 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 	for _, it := range items {
 		local := LocalTarget(localBase, remote, it.remote)
 		if it.isDir {
+			// 本地已有同名链接不跟随写到链接目标里，报错让用户处理。
+			if li, err := os.Lstat(local); err == nil && li.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("本地 %s 是符号链接，拒绝往链接目标里下载，先移走它", local)
+			}
 			if err := os.MkdirAll(local, 0o755); err != nil {
 				return fmt.Errorf("%s: %w", it.remote, err)
 			}
@@ -807,10 +865,11 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 			progress(path.Base(it.remote), done, total)
 		}
 	}
-	// 全部传完再逆序套目录权限（先收紧会挡子项写入）。
+	// 全部传完再逆序套目录权限（先收紧会挡子项写入）；只套 rwx，
+	// 不把远程 setuid/setgid/sticky 带到本地。
 	for i := len(items) - 1; i >= 0; i-- {
 		if items[i].isDir && items[i].perm != 0 {
-			_ = os.Chmod(LocalTarget(localBase, remote, items[i].remote), os.FileMode(items[i].perm))
+			_ = os.Chmod(LocalTarget(localBase, remote, items[i].remote), os.FileMode(items[i].perm&0o777))
 		}
 	}
 	return nil
@@ -831,8 +890,21 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 	var items []item
 	var total int64
 	err := filepath.WalkDir(local, func(p string, d os.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
+		}
+		if len(items) >= maxTreeEntries {
+			return fmt.Errorf("目录条目太多（超过 %d 项），拒绝整目录上传", maxTreeEntries)
+		}
+		// 符号链接与特殊文件不跟随上传内容：报错让用户处理，不静默跳过。
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s 是符号链接，整目录上传不跟随链接，先移走或单独传目标文件", p)
+		}
+		if !d.IsDir() && !d.Type().IsRegular() {
+			return fmt.Errorf("%s 是特殊文件，拒绝上传", p)
 		}
 		var size int64
 		var perm uint32
@@ -881,7 +953,7 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 	}
 	for i := len(items) - 1; i >= 0; i-- {
 		if items[i].isDir && items[i].perm != 0 {
-			_ = c.c.Chmod(RemoteTarget(remoteBase, local, items[i].local), ModeFromPerm(items[i].perm))
+			_ = c.c.Chmod(RemoteTarget(remoteBase, local, items[i].local), ModeFromPerm(items[i].perm&0o777))
 		}
 	}
 	c.invalidateTree(remoteBase)
@@ -894,6 +966,9 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s 不是普通文件，不能打开", remote)
+	}
 	if info.Size() > limit {
 		return nil, fmt.Errorf("文件 %s，超过 %s", FormatSize(info.Size()), FormatSize(limit))
 	}
@@ -902,6 +977,9 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s 不是普通文件，不能打开", remote)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err == nil && int64(len(data)) > limit {
 		return nil, fmt.Errorf("文件超过 %s", FormatSize(limit))
@@ -910,22 +988,38 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 }
 
 // WriteFile 把内容写回远程文件（编辑器保存用）：先写临时名再改名覆盖，
-// 中途断线原文件完好；原权限位套回临时文件再改名。
+// 中途断线原文件完好；原权限位套回临时文件再改名。临时文件替换会
+// 断开硬链接、丢 ACL/xattr（取舍，README 已说明）。
 func (c *Client) WriteFile(remote string, data []byte) error {
+	return c.writeFile(remote, data, 0, map[string]bool{})
+}
+
+func (c *Client) writeFile(remote string, data []byte, depth int, seen map[string]bool) error {
+	if depth > 10 || seen[remote] {
+		return fmt.Errorf("符号链接环或链太深，拒绝保存：%s", remote)
+	}
+	seen[remote] = true
 	// 符号链接写目标文件，不把链接本身替换成普通文件。
 	if li, err := c.c.Lstat(remote); err == nil && li.Mode()&os.ModeSymlink != 0 {
-		if target, err := c.c.ReadLink(remote); err == nil {
-			if !path.IsAbs(target) {
-				target = path.Join(Parent(remote), target)
-			}
-			return c.WriteFile(target, data)
+		target, err := c.c.ReadLink(remote)
+		if err != nil {
+			return fmt.Errorf("读符号链接目标失败，未保存：%w", err)
 		}
+		if !path.IsAbs(target) {
+			target = path.Join(Parent(remote), target)
+		}
+		return c.writeFile(path.Clean(target), data, depth+1, seen)
 	}
 	perm := uint32(0o644)
 	exists := false
-	if info, err := c.c.Stat(remote); err == nil {
+	if info, err := c.c.Lstat(remote); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s 不是普通文件，拒绝覆盖", remote)
+		}
 		perm = PermBits(info.Mode())
 		exists = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("检查目标失败，未保存：%w", err)
 	}
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
@@ -933,6 +1027,12 @@ func (c *Client) WriteFile(remote string, data []byte) error {
 	f, err := c.c.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if err != nil {
 		return err
+	}
+	// 先收紧 0600 再写内容，失败留下的临时文件也不放宽权限。
+	if err := c.c.Chmod(tmp, 0o600); err != nil {
+		f.Close()
+		_ = c.c.Remove(tmp)
+		return fmt.Errorf("设置临时文件权限失败，未保存：%w", err)
 	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
@@ -967,6 +1067,14 @@ func ContentHash(data []byte) string {
 // 打开时基线哈希比对，不一致返回 ErrRemoteChanged 不覆盖。
 // baseline 为空表示不检测（强制覆盖）。
 func (c *Client) WriteFileChecked(remote string, data []byte, baseline string) error {
+	return c.WriteFileCheckedCtx(context.Background(), remote, data, baseline)
+}
+
+// WriteFileCheckedCtx 同 WriteFileChecked，阶段间查 ctx。
+func (c *Client) WriteFileCheckedCtx(ctx context.Context, remote string, data []byte, baseline string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if baseline != "" {
 		cur, err := c.ReadFile(remote, 8<<20)
 		if err != nil {
@@ -975,6 +1083,9 @@ func (c *Client) WriteFileChecked(remote string, data []byte, baseline string) e
 		if ContentHash(cur) != baseline {
 			return ErrRemoteChanged
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return c.WriteFile(remote, data)
 }
@@ -986,7 +1097,7 @@ func checkCollisions[T any](items []T, target func(T) string) error {
 	for _, it := range items {
 		tg := target(it)
 		key := strings.ToLower(tg)
-		if prev, ok := seen[key]; ok && prev != tg {
+		if prev, ok := seen[key]; ok {
 			return fmt.Errorf("目录里有名字冲突（净化或大小写折叠后同名）：%s 与 %s，改名后再传", prev, tg)
 		}
 		seen[key] = tg

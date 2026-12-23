@@ -2,6 +2,9 @@ package files
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,21 +23,52 @@ type NoteFunc func(string)
 // copyCtx 分块拷贝，ctx 取消即停；progress 报含续传偏移的已传/总量。
 // 取消时关掉两端句柄，打断阻塞中的 Read/Write（服务器假死时
 // 只在分块间查 ctx 会无限挂起）。
+// stallTimeout 传输停滞上限：这么久没进展判定假死，失败保留 .part。
+var stallTimeout = 60 * time.Second
+
 func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total int64, progress Progress) error {
 	stop := make(chan struct{})
 	defer close(stop)
+	var lastProgress atomic.Int64
+	lastProgress.Store(time.Now().UnixNano())
+	var stalled atomic.Bool
+	closeBoth := func() {
+		if c, ok := src.(io.Closer); ok {
+			c.Close()
+		}
+		if c, ok := dst.(io.Closer); ok {
+			c.Close()
+		}
+	}
 	go func() {
-		select {
-		case <-ctx.Done():
-			if c, ok := src.(io.Closer); ok {
-				c.Close()
+		tick := stallTimeout / 4
+		if tick < 10*time.Millisecond {
+			tick = 10 * time.Millisecond
+		}
+		ticker := time.NewTicker(tick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				closeBoth()
+				return
+			case <-stop:
+				return
+			case now := <-ticker.C:
+				if now.Sub(time.Unix(0, lastProgress.Load())) > stallTimeout {
+					stalled.Store(true)
+					closeBoth()
+					return
+				}
 			}
-			if c, ok := dst.(io.Closer); ok {
-				c.Close()
-			}
-		case <-stop:
 		}
 	}()
+	stallErr := func() error {
+		if stalled.Load() {
+			return fmt.Errorf("传输停滞超过 %s，已中止并保留已传部分，请重试", stallTimeout)
+		}
+		return nil
+	}
 	buf := make([]byte, 256<<10)
 	done := offset
 	last := time.Time{}
@@ -56,12 +91,16 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			if _, err := dst.Write(buf[:n]); err != nil {
+				if e := stallErr(); e != nil {
+					return e
+				}
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 				return err
 			}
 			done += int64(n)
+			lastProgress.Store(time.Now().UnixNano())
 			report(false)
 		}
 		if rerr == io.EOF {
@@ -72,6 +111,9 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 			return nil
 		}
 		if rerr != nil {
+			if e := stallErr(); e != nil {
+				return e
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -99,10 +141,11 @@ func resumeOffset(partSize int64, partMod, srcMod time.Time, srcSize int64, note
 
 // partMeta 记录 .part 来自哪个源文件，换源/源变化时不续传防拼错。
 type partMeta struct {
-	Source string `json:"source"`
-	Size   int64  `json:"size"`
-	Mod    int64  `json:"mod"`              // 源 mtime，Unix 纳秒
-	Prefix string `json:"prefix,omitempty"` // 源前 64KB 哈希，防同大小同 mtime 换内容
+	Source   string `json:"source"`             // 源路径哈希，不存明文路径
+	Identity string `json:"identity,omitempty"` // 连接身份哈希，跨服务器不续传
+	Size     int64  `json:"size"`
+	Mod      int64  `json:"mod"` // 源 mtime，Unix 纳秒
+	Prefix   string `json:"prefix,omitempty"`
 }
 
 // prefixHash 读 r 前 64KB 算哈希。
@@ -116,16 +159,49 @@ func prefixHash(r io.ReaderAt) string {
 }
 
 func metaFor(source string, info os.FileInfo) partMeta {
-	return partMeta{Source: source, Size: info.Size(), Mod: info.ModTime().UnixNano()}
+	return partMeta{Source: ContentHash([]byte(source)), Size: info.Size(), Mod: info.ModTime().UnixNano()}
 }
 
-func (m partMeta) matches(source string, info os.FileInfo) bool {
-	return m.Source == source && m.Size == info.Size() && m.Mod == info.ModTime().UnixNano()
+// matchesIdentity 旧 meta（无身份/明文源）一律不匹配，从头传不拼接。
+func (m partMeta) matchesIdentity(source string, info os.FileInfo, identity string) bool {
+	return identity != "" && m.Identity == identity &&
+		m.Source == ContentHash([]byte(source)) &&
+		m.Size == info.Size() && m.Mod == info.ModTime().UnixNano()
+}
+
+// hashRange 哈希 r 的 [0,n) 段，续传前核对已传部分与源逐字节一致。
+func hashRange(r io.ReaderAt, n int64) (string, error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(r, 0, n)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// partMatchesSource 已传 [0,offset) 与源一致才续传，查不清从头。
+func partMatchesSource(src, part io.ReaderAt, offset int64, note NoteFunc) bool {
+	if offset <= 0 {
+		return true
+	}
+	sh, serr := hashRange(src, offset)
+	ph, perr := hashRange(part, offset)
+	if serr != nil || perr != nil || sh != ph {
+		if note != nil {
+			note("已传部分与源不一致，已从头传输")
+		}
+		return false
+	}
+	return true
 }
 
 func readLocalMeta(part string) (partMeta, bool) {
-	data, err := os.ReadFile(part + ".meta")
+	f, err := os.Open(part + ".meta")
 	if err != nil {
+		return partMeta{}, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(data) > 4096 {
 		return partMeta{}, false
 	}
 	var m partMeta
@@ -142,8 +218,21 @@ func writeLocalMeta(part string, m partMeta) error {
 	if err != nil {
 		return err
 	}
-	tmp := part + ".meta.tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(part), filepath.Base(part)+".meta.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, part+".meta")
@@ -171,9 +260,16 @@ func (c *Client) writeRemoteMeta(part string, m partMeta) error {
 	if err != nil {
 		return err
 	}
-	tmp := part + ".meta.tmp"
-	f, err := c.c.Create(tmp)
+	var suffix [6]byte
+	_, _ = rand.Read(suffix[:])
+	tmp := part + ".meta.tmp-" + hex.EncodeToString(suffix[:])
+	f, err := c.c.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if err != nil {
+		return err
+	}
+	defer c.c.Remove(tmp)
+	if err := c.c.Chmod(tmp, 0o600); err != nil {
+		f.Close()
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
@@ -183,7 +279,7 @@ func (c *Client) writeRemoteMeta(part string, m partMeta) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	_, statErr := c.c.Stat(part + ".meta")
+	_, statErr := c.c.Lstat(part + ".meta")
 	return renameReplace(c.c, tmp, part+".meta", statErr == nil)
 }
 
@@ -257,9 +353,20 @@ type renamer interface {
 }
 
 // renameReplace 把临时文件改名覆盖目标。优先 POSIX rename；不支持时
-// 先把原文件移去备份再替换，失败恢复原文件并保留临时文件，
+// 先把原文件移去随机备份名再替换，失败恢复原文件并保留临时文件，
 // 绝不先删原文件、失败又删新内容。exists 为目标当前是否存在。
+// 目标是目录/特殊文件直接拒绝，不把目录移走替换。
 func renameReplace(r renamer, tmp, remote string, exists bool) error {
+	if exists {
+		if lr, ok := r.(interface {
+			Lstat(string) (os.FileInfo, error)
+		}); ok {
+			if info, err := lr.Lstat(remote); err == nil &&
+				!info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+				return fmt.Errorf("%s 不是普通文件，拒绝覆盖替换", remote)
+			}
+		}
+	}
 	if err := r.PosixRename(tmp, remote); err == nil {
 		return nil
 	}
@@ -269,7 +376,24 @@ func renameReplace(r renamer, tmp, remote string, exists bool) error {
 		}
 		return nil
 	}
-	backup := tmp + ".bak"
+	backup := ""
+	for try := 0; try < 10; try++ {
+		var suffix [6]byte
+		_, _ = rand.Read(suffix[:])
+		cand := tmp + "." + hex.EncodeToString(suffix[:]) + ".bak"
+		if lr, ok := r.(interface {
+			Lstat(string) (os.FileInfo, error)
+		}); ok {
+			if _, err := lr.Lstat(cand); err == nil {
+				continue // 备份名已被占，换一个不覆盖
+			}
+		}
+		backup = cand
+		break
+	}
+	if backup == "" {
+		return fmt.Errorf("替换失败，找不到空闲备份名，新内容保留在 %s", tmp)
+	}
 	if err := r.Rename(remote, backup); err != nil {
 		return fmt.Errorf("替换失败，原文件未动，新内容保留在 %s：%w", tmp, err)
 	}
@@ -279,7 +403,9 @@ func renameReplace(r renamer, tmp, remote string, exists bool) error {
 		}
 		return fmt.Errorf("替换失败，原文件已恢复，新内容保留在 %s：%w", tmp, err)
 	}
-	_ = r.Remove(backup)
+	if err := r.Remove(backup); err != nil {
+		return fmt.Errorf("已替换成功，但旧文件备份 %s 没删掉，请手动删：%w", backup, err)
+	}
 	return nil
 }
 
@@ -291,6 +417,13 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 		return err
 	}
 	defer release()
+	// Open 前 Lstat 拒绝 FIFO/设备（Open FIFO 会阻塞且 ctx 打不断）；
+	// 链接指向普通文件放行。
+	if li, err := os.Lstat(local); err != nil {
+		return err
+	} else if li.Mode()&os.ModeSymlink == 0 && !li.Mode().IsRegular() {
+		return fmt.Errorf("%s 不是普通文件，拒绝上传", local)
+	}
 	src, err := os.Open(local)
 	if err != nil {
 		return err
@@ -300,32 +433,43 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	if err != nil {
 		return err
 	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s 不是普通文件，拒绝上传", local)
+	}
+	// 目标是目录/特殊文件早拒绝，不传完才发现要移走目录。
+	if ti, err := c.c.Lstat(remote); err == nil &&
+		!ti.Mode().IsRegular() && ti.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("远程 %s 不是普通文件，拒绝覆盖", remote)
+	}
 	part := remote + ".part"
 	srcPrefix := prefixHash(src)
 	var offset int64
-	if pi, err := c.c.Stat(part); err == nil && pi.Size() > 0 {
-		if m, ok := c.readRemoteMeta(part); ok && m.matches(local, info) &&
-			(m.Prefix == "" || m.Prefix == srcPrefix) {
+	if pi, err := c.c.Lstat(part); err == nil && pi.Mode().IsRegular() && pi.Size() > 0 {
+		if m, ok := c.readRemoteMeta(part); ok && m.matchesIdentity(local, info, c.identity) {
 			offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
-			if offset > 0 && m.Prefix != "" {
+			if offset > 0 {
 				if pf, err := c.c.Open(part); err == nil {
-					if prefixHash(pf) != m.Prefix {
+					if !partMatchesSource(src, pf, offset, note) {
 						offset = 0
-						if note != nil {
-							note("已传部分与源不一致，已从头传输")
-						}
 					}
 					pf.Close()
+				} else {
+					offset = 0
 				}
 			}
 		} else if note != nil {
 			note("源文件已变化，已从头传输")
 		}
 	}
-	// .part 是预置符号链接时先删链接本身，不跟随截断链接目标。
-	if li, err := c.c.Lstat(part); err == nil && li.Mode()&os.ModeSymlink != 0 {
-		_ = c.c.Remove(part)
-		offset = 0
+	// .part 是预置符号链接时先删链接本身，不跟随截断链接目标；
+	// 是目录/特殊文件报错不碰。
+	if li, err := c.c.Lstat(part); err == nil {
+		if li.Mode()&os.ModeSymlink != 0 {
+			_ = c.c.Remove(part)
+			offset = 0
+		} else if !li.Mode().IsRegular() {
+			return fmt.Errorf("远程 %s 不是普通文件，拒绝写入", part)
+		}
 	}
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
@@ -335,9 +479,15 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	if err != nil {
 		return err
 	}
+	// .part 立即收紧 0600 再写（已有 part 续传也先收紧）。
+	if err := c.c.Chmod(part, 0o600); err != nil {
+		dst.Close()
+		return fmt.Errorf("收紧远程临时文件权限失败，已中止传输：%w", err)
+	}
 	// 先截断旧 .part 再写 meta：崩溃窗口里 meta 已换新、part 还是旧源
 	// 内容时，重试会把新源后半拼到旧源前半。
 	meta := metaFor(local, info)
+	meta.Identity = c.identity
 	meta.Prefix = srcPrefix
 	if err := c.writeRemoteMeta(part, meta); err != nil {
 		dst.Close()
@@ -369,7 +519,7 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 		return fmt.Errorf("设置远程文件权限失败，已中止覆盖：%w", err)
 	}
 	// 改名覆盖：POSIX rename 优先，不支持时备份替换、失败恢复。
-	_, statErr := c.c.Stat(remote)
+	_, statErr := c.c.Lstat(remote)
 	if err := renameReplace(c.c, part, remote, statErr == nil); err != nil {
 		return err
 	}
@@ -385,40 +535,55 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 		return err
 	}
 	defer release()
+	// 先 Stat 判普通文件再 Open，/dev/zero 这类不打开不写满磁盘。
+	info, err := c.c.Stat(remote)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("远程 %s 不是普通文件，拒绝下载", remote)
+	}
+	if ti, err := os.Lstat(local); err == nil &&
+		!ti.Mode().IsRegular() && ti.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("本地 %s 不是普通文件，拒绝覆盖", local)
+	}
 	src, err := c.c.Open(remote)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	info, err := src.Stat()
-	if err != nil {
-		return err
+	if fi, err := src.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("远程 %s 不是普通文件，拒绝下载", remote)
+	} else {
+		info = fi
 	}
 	part := local + ".part"
 	srcPrefix := prefixHash(src)
 	var offset int64
-	if pi, err := os.Stat(part); err == nil && pi.Size() > 0 {
-		if m, ok := readLocalMeta(part); ok && m.matches(remote, info) &&
-			(m.Prefix == "" || m.Prefix == srcPrefix) {
+	if pi, err := os.Lstat(part); err == nil && pi.Mode().IsRegular() && pi.Size() > 0 {
+		if m, ok := readLocalMeta(part); ok && m.matchesIdentity(remote, info, c.identity) {
 			offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
-			if offset > 0 && m.Prefix != "" {
+			if offset > 0 {
 				if pf, err := os.Open(part); err == nil {
-					if prefixHash(pf) != m.Prefix {
+					if !partMatchesSource(src, pf, offset, note) {
 						offset = 0
-						if note != nil {
-							note("已传部分与源不一致，已从头传输")
-						}
 					}
 					pf.Close()
+				} else {
+					offset = 0
 				}
 			}
 		} else if note != nil {
 			note("源文件已变化，已从头传输")
 		}
 	}
-	if li, err := os.Lstat(part); err == nil && li.Mode()&os.ModeSymlink != 0 {
-		_ = os.Remove(part)
-		offset = 0
+	if li, err := os.Lstat(part); err == nil {
+		if li.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(part)
+			offset = 0
+		} else if !li.Mode().IsRegular() {
+			return fmt.Errorf("本地 %s 不是普通文件，拒绝写入", part)
+		}
 	}
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
@@ -428,7 +593,12 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	if err != nil {
 		return err
 	}
+	if err := dst.Chmod(0o600); err != nil { // 已有 part 权限可能宽，先收紧
+		dst.Close()
+		return fmt.Errorf("收紧本地临时文件权限失败，已中止传输：%w", err)
+	}
 	meta := metaFor(remote, info)
+	meta.Identity = c.identity
 	meta.Prefix = srcPrefix
 	if err := writeLocalMeta(part, meta); err != nil {
 		dst.Close()

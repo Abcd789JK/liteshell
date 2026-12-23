@@ -10,6 +10,7 @@ import (
 
 	"github.com/Abcd789JK/liteshell/internal/monitor"
 	"github.com/Abcd789JK/liteshell/internal/settings"
+	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -250,6 +251,10 @@ func (a *app) monitorBody() {
 				text += " · 未启用"
 			} else if st.Active {
 				text += " · 运行中"
+				if !sshconn.IsLoopbackListen(st.Rule.ListenAddr) {
+					text += " · 非本机监听，局域网可达"
+					color = cRed
+				}
 			} else {
 				text += " · 失败"
 				color = cRed

@@ -1,6 +1,7 @@
 package files
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -59,7 +60,11 @@ func FormatOctal(p uint32) string {
 }
 
 // Chmod 改单个远程路径权限（perm 0–07777，含特殊位）。
+// 符号链接拒绝：SFTP chmod 跟随链接会改到目标文件。
 func (c *Client) Chmod(p string, perm uint32) error {
+	if li, err := c.c.Lstat(p); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s 是符号链接，改权限会改到链接目标，已拒绝", p)
+	}
 	err := c.c.Chmod(p, ModeFromPerm(perm))
 	c.Invalidate(Parent(p))
 	return err
@@ -69,15 +74,25 @@ func (c *Client) Chmod(p string, perm uint32) error {
 // 符号链接不跟进（只收它本身，递归时跳过改权限，免得改到目标）。
 // modes 记每项原权限位，递归时保留各自特殊位。
 func (c *Client) collectRecursive(root string) (paths []string, links map[string]bool, modes map[string]uint32, err error) {
+	return c.collectRecursiveCtx(context.Background(), root)
+}
+
+func (c *Client) collectRecursiveCtx(ctx context.Context, root string) (paths []string, links map[string]bool, modes map[string]uint32, err error) {
 	links = map[string]bool{}
 	modes = map[string]uint32{}
 	var walk func(dir string) error
 	walk = func(dir string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		entries, err := c.ListFresh(dir) // 递归计数/改权限要真数，不吃缓存
 		if err != nil {
 			return err
 		}
 		for _, e := range entries {
+			if len(paths) >= maxTreeEntries {
+				return fmt.Errorf("目录条目太多（超过 %d 项），拒绝递归操作", maxTreeEntries)
+			}
 			p := Join(dir, e.Name)
 			paths = append(paths, p)
 			modes[p] = PermBits(e.Mode)
@@ -111,7 +126,12 @@ func (c *Client) collectRecursive(root string) (paths []string, links map[string
 
 // CountRecursive 递归项数（含 root 本身），确认提示用。
 func (c *Client) CountRecursive(root string) (int, error) {
-	paths, _, _, err := c.collectRecursive(root)
+	return c.CountRecursiveCtx(context.Background(), root)
+}
+
+// CountRecursiveCtx 同 CountRecursive，带 ctx 与条目上限。
+func (c *Client) CountRecursiveCtx(ctx context.Context, root string) (int, error) {
+	paths, _, _, err := c.collectRecursiveCtx(ctx, root)
 	if err != nil {
 		return 0, err
 	}
@@ -122,13 +142,21 @@ func (c *Client) CountRecursive(root string) (int, error) {
 // 先收集再逆序改（子项先、目录后），免得目录先被改掉执行位进不去；
 // 符号链接跳过。失败不中断其余项，返回失败项数与第一处失败路径。
 func (c *Client) ChmodRecursive(root string, perm uint32) (int, error) {
-	paths, links, modes, err := c.collectRecursive(root)
+	return c.ChmodRecursiveCtx(context.Background(), root, perm)
+}
+
+// ChmodRecursiveCtx 同 ChmodRecursive，带 ctx 与条目上限。
+func (c *Client) ChmodRecursiveCtx(ctx context.Context, root string, perm uint32) (int, error) {
+	paths, links, modes, err := c.collectRecursiveCtx(ctx, root)
 	if err != nil {
 		return 0, err
 	}
 	failed, changed := 0, 0
 	var firstErr error
 	for i := len(paths) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return changed, err
+		}
 		if links[paths[i]] {
 			continue
 		}

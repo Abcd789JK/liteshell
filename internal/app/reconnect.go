@@ -290,8 +290,11 @@ func (a *app) finishReconnectSuccess(t *tab, sess *sshconn.Session, dial sshconn
 		a.wakeMonitor()
 	}
 	for _, st := range sess.ForwardStatus() {
-		if !st.Active {
+		if !st.Active && !st.Rule.Disabled {
 			errorDialogRaw("端口转发没起来", st.Rule.Describe()+" 没启动，SSH 连接不受影响。", st.Err)
+		}
+		if st.Active && !sshconn.IsLoopbackListen(st.Rule.ListenAddr) {
+			errorDialog("转发监听在非本机地址", st.Rule.Describe()+" 局域网里其他设备能连进来（动态 SOCKS 无认证）。不需要就编辑连接改回 127.0.0.1。")
 		}
 	}
 }

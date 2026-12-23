@@ -16,11 +16,16 @@ func TestCredTxnRollbackRestoresOld(t *testing.T) {
 	if err := keyring.Set("LiteShell", "c1", "old-pw"); err != nil {
 		t.Fatal(err)
 	}
-	txn := beginCredTxn("c1")
+	txn, err := beginCredTxn("c1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := keyring.Set("LiteShell", "c1", "new-pw"); err != nil {
 		t.Fatal(err)
 	}
-	txn.rollback()
+	if err := txn.rollback(); err != nil {
+		t.Fatal(err)
+	}
 	got, err := keyring.Get("LiteShell", "c1")
 	if err != nil || got != "old-pw" {
 		t.Fatalf("回滚后应是旧密码，得到 %q err=%v", got, err)
@@ -31,11 +36,16 @@ func TestCredTxnRollbackRestoresOld(t *testing.T) {
 func TestCredTxnRollbackDeletesNew(t *testing.T) {
 	keyring.MockInit()
 	defer keyring.MockRestore()
-	txn := beginCredTxn("c2")
+	txn, err := beginCredTxn("c2")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := keyring.Set("LiteShell", "c2", "pw"); err != nil {
 		t.Fatal(err)
 	}
-	txn.rollback()
+	if err := txn.rollback(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := keyring.Get("LiteShell", "c2"); err == nil {
 		t.Fatal("回滚后不应残留密码条目")
 	}
@@ -51,11 +61,16 @@ func TestProxyCredTxnRollback(t *testing.T) {
 	if err := keyring.Set("LiteShell", "c1:proxy", "old-proxy"); err != nil {
 		t.Fatal(err)
 	}
-	txn := beginProxyCredTxn("c1")
+	txn, err := beginProxyCredTxn("c1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := keyring.Set("LiteShell", "c1:proxy", "new-proxy"); err != nil {
 		t.Fatal(err)
 	}
-	txn.rollback()
+	if err := txn.rollback(); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := keyring.Get("LiteShell", "c1:proxy"); err != nil || got != "old-proxy" {
 		t.Fatalf("回滚后代理密码应是旧的，得到 %q err=%v", got, err)
 	}
@@ -118,19 +133,19 @@ func TestResolveOneProxyPasswordMissing(t *testing.T) {
 		Auth: store.AuthKey, KeyPath: "/tmp/id",
 		ProxyType: "socks5", ProxyHost: "127.0.0.1", ProxyPort: 7890, ProxyUser: "pu",
 	}
-	if _, err := a.resolveOne(snap, c, false); err == nil || !strings.Contains(err.Error(), "代理密码") {
+	if _, _, err := a.resolveOne(snap, c, false); err == nil || !strings.Contains(err.Error(), "代理密码") {
 		t.Fatalf("没存代理密码应报错，得到 %v", err)
 	}
 	anon := c
 	anon.ProxyUser = ""
-	dial, err := a.resolveOne(snap, anon, false)
+	dial, _, err := a.resolveOne(snap, anon, false)
 	if err != nil || dial.Proxy == nil || dial.Proxy.Password != "" {
 		t.Fatalf("匿名代理应照常组装：%+v %v", dial.Proxy, err)
 	}
 	if err := keyring.Set("LiteShell", "c1:proxy", "pp"); err != nil {
 		t.Fatal(err)
 	}
-	dial, err = a.resolveOne(snap, c, false)
+	dial, _, err = a.resolveOne(snap, c, false)
 	if err != nil || dial.Proxy == nil || dial.Proxy.Password != "pp" {
 		t.Fatalf("已保存代理密码应带上：%+v %v", dial.Proxy, err)
 	}

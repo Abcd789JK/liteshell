@@ -310,7 +310,7 @@ func DefaultDownloadDir() string {
 // 只写了一部分字段时其余取默认。
 func Load(path string) (Settings, error) {
 	s := Default()
-	data, err := os.ReadFile(path)
+	data, err := configfile.ReadLimited(path, 4<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
 	}

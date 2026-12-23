@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -225,8 +226,10 @@ func BackupBroken(path string, data []byte) (string, error) {
 			if !strings.HasPrefix(e.Name(), base+".broken-") {
 				continue
 			}
-			if old, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil && bytes.Equal(old, data) {
-				return filepath.Join(dir, e.Name()), nil
+			if info, err := e.Info(); err == nil && info.Size() == int64(len(data)) {
+				if old, err := ReadLimited(filepath.Join(dir, e.Name()), int64(len(data))); err == nil && bytes.Equal(old, data) {
+					return filepath.Join(dir, e.Name()), nil
+				}
 			}
 		}
 	}
@@ -269,4 +272,21 @@ func WithBrokenBackup(path string, data []byte, err error) error {
 		return fmt.Errorf("%w（备份损坏文件失败: %v）", err, berr)
 	}
 	return fmt.Errorf("%w（原文件已备份到 %s）", err, backup)
+}
+
+// ReadLimited 读文件并限大小，超限报错不全量入内存。
+func ReadLimited(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("文件 %s 太大（超过 %d 字节），拒绝读取", path, limit)
+	}
+	return data, nil
 }
