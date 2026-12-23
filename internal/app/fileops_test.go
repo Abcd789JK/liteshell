@@ -6,6 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/egoist/mygo/ui"
 )
 
 // makeArchive 按条目造 tar.gz，返回路径。
@@ -71,5 +75,35 @@ func TestCheckArchiveEntries(t *testing.T) {
 		if err := checkArchiveEntries(makeArchive(t, entries)); err == nil {
 			t.Errorf("%s 应被拒绝", name)
 		}
+	}
+}
+
+// 断开瞬间粘贴：会话已作废但旧客户端还在，应明确提示而不是静默无反应。
+func TestPasteAfterDisconnectShowsError(t *testing.T) {
+	a := &app{alertsMain: newAlertCenter()}
+	old := currentApp.Swap(a)
+	t.Cleanup(func() { currentApp.Store(old) })
+	oldRun := runOnMain
+	runOnMain = func(fn func()) { fn() }
+	t.Cleanup(func() { runOnMain = oldRun })
+	tb := &tab{id: "t1", exited: ui.NewSignal(true), files: &files.Client{}, filesGen: 1}
+	tb.storeSnap(sessSnap{gen: 2}) // 已断开作废，sess 为空、代数已变
+	a.fileClipTab, a.fileClipPath, a.fileClipName = tb, "/root/a.txt", "a.txt"
+	a.pasteEntry(tb, "/root")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		a.alertsMain.mu.Lock()
+		n := len(a.alertsMain.queue)
+		if a.alertsMain.current != nil {
+			n++
+		}
+		a.alertsMain.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("断开后粘贴应弹提示，不应静默无反应")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

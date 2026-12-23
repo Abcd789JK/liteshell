@@ -244,8 +244,13 @@ func (a *app) canPaste(t *tab) bool {
 
 // pasteEntry 把复制的项粘到 dir，重名自动加「副本」。
 func (a *app) pasteEntry(t *tab, dir string) {
-	fc, sess := t.filesClient(), t.snapshot().sess
-	if !a.canPaste(t) || fc == nil {
+	snap := t.snapshot()
+	fc, sess := t.filesClientFor(snap), snap.sess
+	if !a.canPaste(t) {
+		return
+	}
+	if fc == nil || sess == nil {
+		errorDialog("不能粘贴", "连接已断开，重新连接后再粘贴。")
 		return
 	}
 	src, name, isDir := a.fileClipPath, a.fileClipName, a.fileClipIsDir
@@ -395,7 +400,8 @@ func (a *app) packUploadDir(t *tab, dir string) {
 		}
 		local := paths[0]
 		name := filepath.Base(local)
-		fc, sess := t.filesClient(), t.snapshot().sess
+		snap := t.snapshot()
+		fc, sess := t.filesClientFor(snap), snap.sess
 		if fc == nil || sess == nil {
 			return
 		}

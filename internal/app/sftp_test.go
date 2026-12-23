@@ -237,3 +237,51 @@ func TestEnsureFilesCloseTabDuringBuild(t *testing.T) {
 		t.Fatal("构建登记应已清掉")
 	}
 }
+
+// 旧代数延迟任务迟到调 ensureFiles：不关新客户端、不覆盖构建登记。
+func TestEnsureFilesStaleSnapKeepsNewClient(t *testing.T) {
+	f := &fakeFilesBuilder{release: make(chan struct{})}
+	close(f.release)
+	installFakeBuilder(t, f)
+	a := &app{}
+	tb := fakeExitedTab()
+	oldSnap := tb.snapshot()
+	// 重连到新代数，新客户端与构建登记都已就位。
+	tb.invalidateSnap(false)
+	tb.storeSnap(sessSnap{sess: oldSnap.sess, gen: oldSnap.gen + 1})
+	newFC := &files.Client{}
+	call := &filesBuildCall{gen: oldSnap.gen + 1, done: make(chan struct{})}
+	tb.filesMu.Lock()
+	tb.files, tb.filesGen, tb.filesBuild = newFC, oldSnap.gen+1, call
+	tb.filesMu.Unlock()
+	if _, _, err := a.ensureFiles(tb, oldSnap); err == nil {
+		t.Fatal("旧代数调用应报已断开")
+	}
+	tb.filesMu.Lock()
+	defer tb.filesMu.Unlock()
+	if tb.files != newFC || tb.filesGen != oldSnap.gen+1 {
+		t.Fatal("新代数客户端不应被旧任务关掉")
+	}
+	if tb.filesBuild != call {
+		t.Fatal("构建登记不应被旧任务覆盖")
+	}
+	if f.count() != 0 {
+		t.Fatal("旧代数调用不应触发构建")
+	}
+}
+
+// 首次列目录 home 还没就绪时回退根目录，不列「.」。
+func TestResolveLoadDirFallback(t *testing.T) {
+	if got := resolveLoadDir("", "", ""); got != "/" {
+		t.Errorf("全空 = %q, want /", got)
+	}
+	if got := resolveLoadDir("", "", "/root"); got != "/root" {
+		t.Errorf("只有 home = %q, want /root", got)
+	}
+	if got := resolveLoadDir("", "/srv", "/root"); got != "/srv" {
+		t.Errorf("终端目录优先 = %q, want /srv", got)
+	}
+	if got := resolveLoadDir("/etc", "/srv", "/root"); got != "/etc" {
+		t.Errorf("显式目录优先 = %q, want /etc", got)
+	}
+}

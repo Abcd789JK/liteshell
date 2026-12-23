@@ -49,11 +49,12 @@ func (a *app) addTab(t *tab) {
 // markExitedGen 终端的 OnExit 在它自己的 goroutine 里跑，同样回主线程。
 // gen 对不上是重连前旧终端的退出，不误报断线。
 func (a *app) markExitedGen(t *tab, gen int64) {
-	mygo.RunOnMain(func() {
+	runOnMain(func() {
 		if t.snapshot().gen != gen || t.reconnectingNow() {
 			return
 		}
 		t.exited.Set(true)
+		a.cancelTabTransfers(t) // 自然断线同手动断开：传输按已取消收尾
 		if a.activeTab.Peek() == t.id {
 			a.showFiles()
 			a.showMonCache()

@@ -284,3 +284,60 @@ func TestPruneTransferJobsEvictedRecord(t *testing.T) {
 		t.Fatal("不存在记录的 job 应被清理")
 	}
 }
+
+// 自然断线（非手动、自动重连关）：排队与进行中传输都按已取消收尾。
+func TestMarkExitedCancelsTransfers(t *testing.T) {
+	a, tb := transferTestApp(t)
+	a.activeTab = ui.NewSignal("")
+	tb.exited.Set(false)
+	started := make(chan struct{})
+	done1 := make(chan error, 1)
+	a.queueTransfer(tb, transfers.Download, "run", "/tmp/run", "/run", 0,
+		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		}, func(err error) { done1 <- err })
+	<-started
+	done2 := make(chan error, 1)
+	a.queueTransfer(tb, transfers.Download, "wait", "/tmp/wait", "/wait", 0,
+		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
+			return nil
+		}, func(err error) { done2 <- err })
+	a.markExitedGen(tb, tb.snapshot().gen)
+	if !tb.exited.Peek() {
+		t.Fatal("自然断线应进已断开态")
+	}
+	if err := waitDone(t, done1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("进行中应取消，got %v", err)
+	}
+	if err := waitDone(t, done2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("排队中应取消，got %v", err)
+	}
+	for _, name := range []string{"run", "wait"} {
+		if rec := recordByName(a, name); rec.Status != transfers.Cancelled {
+			t.Fatalf("%s 状态 = %v, want Cancelled", name, rec.Status)
+		}
+	}
+}
+
+// 重连后先重试传输再开文件面板：传输建客户端拿到的 home 要落到标签上。
+func TestTransferBuildWritesHome(t *testing.T) {
+	a, tb := transferTestApp(t)
+	a.tabs = ui.NewSignalFunc([]*tab{tb}, nil)
+	tb.files, tb.filesGen, tb.fileHome = nil, 0, ""
+	f := &fakeFilesBuilder{release: make(chan struct{})}
+	close(f.release)
+	installFakeBuilder(t, f)
+	done := make(chan error, 1)
+	a.queueTransfer(tb, transfers.Download, "dl", "/tmp/dl", "/dl", 0,
+		func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error {
+			return nil
+		}, func(err error) { done <- err })
+	if err := waitDone(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if tb.fileHome != "/root" {
+		t.Fatalf("fileHome = %q, want /root", tb.fileHome)
+	}
+}

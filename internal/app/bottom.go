@@ -878,9 +878,16 @@ func (a *app) queueTransfer(t *tab, dir transfers.Direction, name, local, remote
 			if cur.closed || cur.gen != snap.gen || cur.sess == nil {
 				return context.Canceled // 已关标签/断开/重连，旧任务不执行
 			}
-			fc, _, err := a.ensureFiles(t, cur)
+			fc, home, err := a.ensureFiles(t, cur)
 			if err != nil {
 				return err
+			}
+			if home != "" { // 传输先建客户端时 home 也落到标签，文件面板不列「.」
+				a.onMainIfCurrent(t, cur, func() {
+					if t.fileHome == "" {
+						t.fileHome = home
+					}
+				})
 			}
 			if err := ctx.Err(); err != nil {
 				return err

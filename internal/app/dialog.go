@@ -100,7 +100,7 @@ func (c *alertCenter) enqueue(req *alertReq) {
 	c.mu.Lock()
 	c.queue = append(c.queue, req)
 	c.mu.Unlock()
-	mygo.RunOnMain(c.pump)
+	runOnMain(c.pump)
 }
 
 // pump 主线程：没在显示的就取队首显示。

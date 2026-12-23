@@ -533,16 +533,21 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 		}
 		var entries []files.Entry
 		if err == nil {
-			if dir == "" {
-				dir = termDir
-			}
-			if dir == "" {
-				dir = home
-			}
+			dir = resolveLoadDir(dir, termDir, home)
 			entries, err = listWithTimeout(t, fc, dir, fresh)
 		}
 		a.onMainIfCurrent(t, snap, func() { a.applyLoadDir(t, dir, home, entries, err, mode, seq) })
 	}()
+}
+
+// resolveLoadDir 定首次列目录：显式目录 > 终端目录 > home > 根目录。
+func resolveLoadDir(dir, termDir, home string) string {
+	for _, d := range []string{dir, termDir, home} {
+		if d != "" {
+			return d
+		}
+	}
+	return "/"
 }
 
 // applyLoadDir 把列目录结果落到标签上，主线程调用。
@@ -628,6 +633,16 @@ func (t *tab) filesClient() *files.Client {
 	return t.files
 }
 
+// filesClientFor 取与快照同代数的客户端，代数对不上返回 nil。
+func (t *tab) filesClientFor(snap sessSnap) *files.Client {
+	t.filesMu.Lock()
+	defer t.filesMu.Unlock()
+	if t.filesGen != snap.gen {
+		return nil
+	}
+	return t.files
+}
+
 // closeFiles 关闭并清掉 SFTP 客户端（断开/重连时），并发安全。
 // 同时作废在途的列目录结果，旧会话数据不回写新会话。
 func (t *tab) closeFiles() {
@@ -679,6 +694,10 @@ func (a *app) ensureFiles(t *tab, snap sessSnap) (*files.Client, string, error) 
 		return nil, "", fmt.Errorf("连接已断开")
 	}
 	t.filesMu.Lock()
+	if cur := t.snapshot(); cur.closed || cur.gen != snap.gen {
+		t.filesMu.Unlock()
+		return nil, "", fmt.Errorf("连接已断开") // 旧代数迟到，不碰新客户端与登记
+	}
 	if t.files != nil && t.filesGen == snap.gen {
 		fc := t.files
 		t.filesMu.Unlock()
