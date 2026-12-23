@@ -5,7 +5,67 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/commands"
 )
 
+// canSend 当前标签能不能发命令：有会话、没断开、不在重连中。
+// 渲染里调用会订阅状态信号，断线/重连时占位与卡片跟着变。
+func canSend(t *tab) bool {
+	if t == nil || t.term == nil || t.snapshot().sess == nil {
+		return false
+	}
+	if t.exited != nil && t.exited.Get() {
+		return false
+	}
+	return t.reconnecting == nil || !t.reconnecting.Get()
+}
+
+// cmdPlaceholder 命令框占位：断开/重连中明说发不了，输入保留等重连。
+func cmdPlaceholder(t *tab) string {
+	switch {
+	case t != nil && t.reconnecting != nil && t.reconnecting.Get():
+		return "正在重连，连接后可发送"
+	case !canSend(t):
+		return "已断开，重新连接后可发送"
+	default:
+		return "输入命令，回车发送"
+	}
+}
+
+// sendHintText 命令页提示：点不动的提示优先，其次按连接状态。
+func (a *app) sendHintText() string {
+	t := a.active()
+	if canSend(t) {
+		return ""
+	}
+	if a.cmdSendHint != nil && a.cmdSendHint.Get() != "" {
+		return a.cmdSendHint.Get()
+	}
+	switch {
+	case t == nil:
+		return "连接后可用，右键可编辑"
+	case t.reconnecting != nil && t.reconnecting.Get():
+		return "正在重连，连接后可发送，右键可编辑"
+	default:
+		return "已断开，重新连接后可发送，右键可编辑"
+	}
+}
+
 func (a *app) sendQuick(c commands.Command) {
+	if !canSend(a.active()) {
+		// 不先弹危险确认再吞掉：点不动就在命令页顶部说明。
+		if a.cmdSendHint != nil {
+			switch t := a.active(); {
+			case t == nil:
+				a.cmdSendHint.Set("连接后可用，右键可编辑")
+			case t.reconnectingNow():
+				a.cmdSendHint.Set("正在重连，连接后可发送，右键可编辑")
+			default:
+				a.cmdSendHint.Set("已断开，重新连接后可发送，右键可编辑")
+			}
+		}
+		return
+	}
+	if a.cmdSendHint != nil {
+		a.cmdSendHint.Set("")
+	}
 	if commands.NeedsConfirm(c.Name) && a.getSettings().DangerConfirm {
 		a.pendingCmd = c.Command
 		a.confirmOpen.Set(true)
@@ -14,13 +74,14 @@ func (a *app) sendQuick(c commands.Command) {
 	a.sendToActive(c.Command)
 }
 
-// sendToActive 等价在当前终端键入命令加回车。
-func (a *app) sendToActive(cmd string) {
+// sendToActive 等价在当前终端键入命令加回车，断开时不静默吞。
+func (a *app) sendToActive(cmd string) bool {
 	t := a.active()
-	if t == nil || t.term == nil {
-		return
+	if !canSend(t) {
+		return false
 	}
 	t.term.Send([]byte(cmd + "\r"))
+	return true
 }
 
 func (a *app) active() *tab { return a.tabByID(a.activeTab.Get()) }
@@ -114,19 +175,38 @@ func (a *app) setActive(id string) {
 	a.wakeMonitor()
 }
 
+// disconnectedMonView 断开时显示什么：有旧数据保留但明确标注是
+// 断开前的，不让旧 CPU/内存/服务冒充实时；没数据只报已断开。
+func disconnectedMonView(t *tab, cache *monView) *monView {
+	if cache != nil && cache.hasData {
+		v := *cache
+		v.status = "已断开，显示断开前数据"
+		v.stale = false
+		return &v
+	}
+	return &monView{host: t.host, status: "已断开"}
+}
+
 // showMonCache 把当前标签缓存的监控快照立刻上屏；没缓存显示对应占位。
+// 断开判断在缓存之前：切回断开的标签不先闪无标注旧数据。
 func (a *app) showMonCache() {
 	t := a.active()
 	switch {
 	case t == nil:
 		a.monData.Set(&monView{})
 		a.monIfaces.Set(nil)
+	case t.exited.Peek():
+		v := disconnectedMonView(t, t.monCache)
+		if v.hasData {
+			v = applyIfaceToView(v, a.getSettings().MonitorIface)
+			a.monIfaces.Set(t.monIfaces)
+			a.monIfaceSel.Set(a.getSettings().MonitorIface)
+		}
+		a.monData.Set(v)
 	case t.monCache != nil:
 		a.monData.Set(applyIfaceToView(t.monCache, a.getSettings().MonitorIface))
 		a.monIfaces.Set(t.monIfaces)
 		a.monIfaceSel.Set(a.getSettings().MonitorIface)
-	case t.exited.Peek():
-		a.monData.Set(&monView{host: t.host, status: "已断开"})
 	default:
 		a.monData.Set(&monView{host: t.host, status: "采集中…"})
 	}

@@ -165,8 +165,12 @@ func (a *app) formDialog() {
 		}
 		colInput := func(label, key string, sig *ui.Signal[string], ph string) {
 			fieldCol(label, s.Grow(1), func() {
-				a.formEls[key] = ui.TextInput(sig).Placeholder(ph).Label(key).
+				el := ui.TextInput(sig).Placeholder(ph).Label(key).
 					Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+				if key == "名称" { // 表单第一个输入框，打开就能打字
+					el.AutoFocus()
+				}
+				a.formEls[key] = el
 			})
 		}
 		pair := func(build func()) {
@@ -480,7 +484,7 @@ func (a *app) formDialog() {
 						Style(s.FontSize(textBody), s.TextColor(cRed))
 				})
 				dlgFooter(func() {
-					ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.formOpen.Set(false) })
+					ui.Button("取消").Style(dlgBtn).OnClick(func() { a.formOpen.Set(false) })
 					ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveForm)
 				})
 			})

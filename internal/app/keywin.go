@@ -184,7 +184,7 @@ func (a *app) keyFormDialog() {
 		a.dlgHeader("新建密钥", "", func() { a.keyFormOpen.Set(false) })
 		dlgField("名称", func() {
 			ui.TextInput(a.fKeyName).Placeholder("主密钥").Label("密钥名称").
-				Style(inputStyle, s.Grow(1), s.MinWidth(0))
+				Style(inputStyle, s.Grow(1), s.MinWidth(0)).AutoFocus()
 		})
 		dlgField("私钥文件", func() {
 			ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
@@ -212,7 +212,7 @@ func (a *app) keyFormDialog() {
 				Style(inputStyle, s.Grow(1), s.MinWidth(0))
 		})
 		dlgFooter(func() {
-			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.keyFormOpen.Set(false) })
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { a.keyFormOpen.Set(false) })
 			ui.PrimaryButton("登记").Style(dlgBtnPrimary).OnClick(a.saveKeyForm)
 		})
 	})

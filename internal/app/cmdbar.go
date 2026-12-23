@@ -60,7 +60,7 @@ func (a *app) commandBar() {
 				OnClick(func() { a.cmdInputEl.Focus() }).Children(func() {
 				ui.Text(">_").Style(mono, s.FontSize(textBody),
 					s.TextColor(pal.cursor), s.NoShrink(true))
-				in := ui.TextInput(a.cmdInput).Placeholder("输入命令，回车发送")
+				in := ui.TextInput(a.cmdInput).Placeholder(func() string { return cmdPlaceholder(a.active()) })
 				in.Tooltip("回车发送，上下键翻历史，Tab 补全")
 				in.OnSubmit(a.sendInput)
 				in.OnChange(a.cmdTyped)
@@ -268,8 +268,8 @@ func (a *app) cmdHistoryStep(up bool) bool {
 
 func (a *app) sendInput() {
 	cmd := strings.TrimSpace(a.cmdInput.Peek())
-	if cmd == "" {
-		return
+	if cmd == "" || !canSend(a.active()) {
+		return // 断开时保留输入，不清空不写历史，重连后还能发
 	}
 	a.cmdInput.Set("")
 	a.cmdNav = nil

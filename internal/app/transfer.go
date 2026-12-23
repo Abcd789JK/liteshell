@@ -24,7 +24,7 @@ func (a *app) progress(t *tab, name string, id int64) files.Progress {
 		}
 		last = time.Now()
 		a.transfers.Progress(id, done, total)
-		a.refreshTransfers()
+		a.refreshTransfersProgress()
 	}
 }
 
@@ -312,7 +312,7 @@ func (a *app) dirProgress(t *tab, verb string, id int64) files.DirProgress {
 		}
 		last = time.Now()
 		a.transfers.Progress(id, done, total)
-		a.refreshTransfers()
+		a.refreshTransfersProgress()
 	}
 }
 

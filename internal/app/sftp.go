@@ -113,7 +113,7 @@ func (a *app) sftpPane() {
 				ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
 					ui.Show(func() bool {
 						msg := a.fileMsg.Get()
-						return strings.Contains(msg, "加载中") || strings.Contains(msg, "连接 SFTP")
+						return strings.Contains(msg, "加载中") || strings.Contains(msg, "连接 SFTP") || strings.Contains(msg, "重新连接")
 					}, func() { spinner("加载中") })
 					ui.Text(func() string { return a.fileMsg.Get() }).
 						Style(s.FontSize(textCaption), s.MaxLines(1), s.TextColor(cMuted)).Role(ui.RoleStatus)
@@ -419,7 +419,11 @@ func (a *app) showFiles() {
 	case t.exited.Peek():
 		a.fileReady.Set(false)
 		a.fileList.Set(nil)
-		a.fileMsg.Set("已断开")
+		if t.reconnectingNow() {
+			a.fileMsg.Set("正在重新连接…")
+		} else {
+			a.fileMsg.Set("已断开")
+		}
 		a.fileNotice.Set("")
 	default:
 		fc := t.filesClient()
@@ -441,6 +445,9 @@ func (a *app) showFiles() {
 		switch {
 		case t.fileLoading:
 			a.fileMsg.Set("加载中…")
+		case fc == nil && t.fileErr != "":
+			// SFTP 建不起来：显示错误等用户重试，不自动反复建连接。
+			a.fileMsg.Set(t.fileErr)
 		case fc == nil:
 			a.fileMsg.Set("连接 SFTP…")
 			a.loadDir(t, "")
@@ -928,11 +935,14 @@ func (a *app) nameDialog() {
 			}
 		}).Style(dlgTitle)
 		dlgField("名称", func() {
-			ui.TextInput(a.nameInput).Placeholder("名称").OnSubmit(a.submitName).Label("名称").
-				Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+			in := ui.TextInput(a.nameInput).Placeholder("名称").OnSubmit(a.submitName)
+			if a.nameMode == "rename" {
+				in.SetTextSelection(0, len([]rune(a.nameInput.Peek())))
+			}
+			in.Label("名称").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0)).AutoFocus()
 		})
 		dlgFooter(func() {
-			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.nameOpen.Set(false) })
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { a.nameOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.submitName)
 		})
 	})
@@ -1133,7 +1143,10 @@ func (a *app) chmodDialog() {
 				ui.Row().Style(s.Gap(space5), s.Align(s.Center), s.Justify(s.SpaceBetween),
 					s.Padding(12, 14), s.BorderWidth(1),
 					s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
-					ui.Checkbox(a.chmodBits[r.base], "读取").Label(r.label + "读取")
+					read := ui.Checkbox(a.chmodBits[r.base], "读取").Label(r.label + "读取")
+					if r.base == 0 {
+						read.AutoFocus()
+					}
 					ui.Checkbox(a.chmodBits[r.base+1], "写入").Label(r.label + "写入")
 					ui.Checkbox(a.chmodBits[r.base+2], "执行").Label(r.label + "执行")
 				})
@@ -1141,7 +1154,7 @@ func (a *app) chmodDialog() {
 		}
 		// 文件夹默认递归应用到子项，不设勾选；弹窗不写说明，应用时弹确认报项数。
 		dlgFooter(func() {
-			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.chmodOpen.Set(false) })
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { a.chmodOpen.Set(false) })
 			ui.PrimaryButton("应用权限").Style(dlgBtnPrimary).OnClick(a.submitChmod)
 		})
 	})

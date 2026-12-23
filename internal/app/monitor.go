@@ -995,7 +995,13 @@ func (a *app) monitorLoop() {
 			return
 		}
 		var t *tab
-		runOnMain(func() { t = a.active() })
+		var monCache *monView
+		runOnMain(func() {
+			t = a.active()
+			if t != nil {
+				monCache = t.monCache // 主线程读缓存，监控 goroutine 不直读标签字段
+			}
+		})
 		// 清理已关标签的历史
 		alive := map[string]bool{}
 		for _, x := range a.tabs.Peek() {
@@ -1012,7 +1018,7 @@ func (a *app) monitorLoop() {
 			show(nil, sessSnap{}, &monView{})
 			continue
 		case t.exited.Peek():
-			show(t, snap, &monView{host: t.host, status: "已断开"})
+			show(t, snap, disconnectedMonView(t, monCache))
 			continue
 		}
 		if a.followCd.Peek() && !light {
@@ -1029,7 +1035,7 @@ func (a *app) monitorLoop() {
 		withDisk := forceDisk || st.diskAt.IsZero() || time.Since(st.diskAt) >= diskInterval
 		start := time.Now()
 		if snap.sess == nil {
-			show(t, snap, &monView{host: t.host, status: "已断开"})
+			show(t, snap, disconnectedMonView(t, monCache))
 			continue
 		}
 		out, err := snap.sess.Run(monitor.CommandFor(withDisk))

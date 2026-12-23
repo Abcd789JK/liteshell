@@ -209,7 +209,7 @@ func (a *app) updateDialog() {
 								a.alertsSet.errorRaw("打开失败", errHuman, err.Error())
 							}
 						})
-						ui.Button("好").Style(dlgBtn).OnClick(func() { u.open.Set(false) })
+						ui.Button("好").Style(dlgBtn).AutoFocus().OnClick(func() { u.open.Set(false) })
 					})
 				case "error":
 					ui.Text("更新没成").Style(dlgTitle)
@@ -222,5 +222,5 @@ func (a *app) updateDialog() {
 }
 
 func (a *app) updateCloseBtn(label string) {
-	ui.Button(label).Style(dlgBtn).OnClick(func() { a.upd.open.Set(false) })
+	ui.Button(label).Style(dlgBtn).AutoFocus().OnClick(func() { a.upd.open.Set(false) })
 }

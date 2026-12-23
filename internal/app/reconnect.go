@@ -98,6 +98,9 @@ func (a *app) beginReconnect(t *tab, attempt int) (sessSnap, int64, bool) {
 	t.reconnecting.Set(true)
 	t.autoAttempt.Set(attempt)
 	t.reconnectErr.Set("")
+	if a.activeTab != nil && a.active() == t && a.fileReady != nil {
+		a.showFiles() // 空状态切到「正在重新连接…」
+	}
 	return old, old.gen + 1, true
 }
 
@@ -107,6 +110,9 @@ func (a *app) finishReconnectFailure(t *tab, errText string, attempt int) int {
 	t.ensureReconnectSignals()
 	t.reconnecting.Set(false)
 	t.reconnectErr.Set(errText)
+	if a.activeTab != nil && a.active() == t && a.fileReady != nil {
+		a.showFiles() // 空状态回到「已断开」+ 重新连接按钮
+	}
 	if attempt > 0 && attempt < maxAutoReconnects {
 		t.autoAttempt.Set(attempt + 1)
 		return attempt + 1

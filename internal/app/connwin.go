@@ -499,11 +499,14 @@ func (a *app) folderDialog() {
 		}
 		a.dlgHeader(title, "", func() { a.folderFormOpen.Set(false) })
 		dlgField("文件夹名", func() {
-			ui.TextInput(a.fFolderName).Placeholder("VPS").
-				OnSubmit(a.saveFolderForm).Label("文件夹名").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0))
+			in := ui.TextInput(a.fFolderName).Placeholder("VPS").OnSubmit(a.saveFolderForm)
+			if a.folderEditOld != "" {
+				in.SetTextSelection(0, len([]rune(a.fFolderName.Peek())))
+			}
+			in.Label("文件夹名").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0)).AutoFocus()
 		})
 		dlgFooter(func() {
-			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.folderFormOpen.Set(false) })
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { a.folderFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveFolderForm)
 		})
 	})

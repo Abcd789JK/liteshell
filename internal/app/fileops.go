@@ -126,6 +126,9 @@ func (a *app) fileOpsMenu(m *ui.Menu, ft *fileTarget) {
 func (a *app) treeMenu(m *ui.Menu, t *tab, dir string) {
 	menuStyle(m)
 	a.treeSel = dir
+	if a.treeCursor != nil {
+		a.treeCursor.Set(dir)
+	}
 	a.treeVer.Set(a.treeVer.Peek() + 1)
 	ready := t != nil && t.filesClient() != nil
 	root := dir == "/"

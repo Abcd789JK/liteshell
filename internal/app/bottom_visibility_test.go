@@ -8,7 +8,7 @@ import (
 )
 
 // 按真实顺序走：快速连接（无页签底栏藏）-> 拨号中 -> 开标签 -> 手动断开，
-// 断开后底栏和左上连接管理照常显示，文件页出未连接空状态，无断线横幅。
+// 断开后底栏和左上连接管理照常显示，文件页出已断开空状态，无断线横幅。
 func TestBottomVisibleWithTab(t *testing.T) {
 	a := fakeApp(t)
 	tt := ui.NewTester(a.view, 1440, 900)
@@ -53,8 +53,8 @@ func TestBottomVisibleWithTab(t *testing.T) {
 	if !has("文件") || !has("传输") || !has("命令") {
 		t.Errorf("断开后底栏应照常显示，现有 %v", tt.Texts())
 	}
-	if !has("未连接") {
-		t.Errorf("断开后文件页应出未连接空状态，现有 %v", tt.Texts())
+	if !has("已断开") {
+		t.Errorf("断开后文件页应出已断开空状态，现有 %v", tt.Texts())
 	}
 	if !has("连接管理") {
 		t.Errorf("断开后左上连接管理应照常显示，现有 %v", tt.Texts())

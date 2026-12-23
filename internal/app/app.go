@@ -212,11 +212,16 @@ type bottomState struct {
 	bottomHidden      *ui.Signal[bool] // 底栏收起，只留页签条
 	bottomHPrev       float32          // 收起前的底栏高度，展开时恢复
 	treeVer           *ui.Signal[int]
-	treeSel           string // 目录树右键选中的目录，空为跟随当前目录高亮
+	treeSel           string             // 目录树右键选中的目录，空为跟随当前目录高亮
+	treeCursor        *ui.Signal[string] // 目录树键盘游标路径，空为还没用键盘
+	treeList          *ui.ListElement[dirtree.Row, string]
 	transfers         *transfers.Registry
 	transferQueue     *transfers.Queue
 	dropOver          *ui.Signal[bool] // 文件拖到文件面板上方时高亮
 	transferList      *ui.Signal[[]transfers.Record]
+	transferBadge     *ui.Signal[int] // 页签角标计数，与列表刷新分离
+	transferRefresh   *transferRefresher
+	transferRefreshMu sync.Mutex
 	finishedTransfers *ui.Signal[int]
 	transferUndo      *ui.Signal[[]transfers.Record] // 刚清空的已完成传输，可撤销
 	transferJobsMu    sync.Mutex
@@ -364,6 +369,7 @@ type cmdState struct {
 	groupDelOpen  *ui.Signal[bool]
 	groupDelName  string
 	cmdInput      *ui.Signal[string]
+	cmdSendHint   *ui.Signal[string] // 快捷卡片点不动时的提示，空为按连接状态显示
 	cmdSelGroup   *ui.Signal[string] // 命令页签选中的分类，空为全部
 	cmdSearch     *ui.Signal[string] // 命令页签搜索词
 	svcSearch     *ui.Signal[string] // 服务页签搜索词
@@ -563,6 +569,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 			cmdDelOpen:    ui.NewSignal(false),
 			groupDelOpen:  ui.NewSignal(false),
 			cmdInput:      ui.NewSignal(""),
+			cmdSendHint:   ui.NewSignal(""),
 			cmdSuggest:    ui.NewSignalFunc[[]string](nil, nil),
 			cmdHistOpen:   ui.NewSignal(false),
 			cmdHistSel:    ui.NewSignal(0),
@@ -571,9 +578,11 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 			bottomTab:         ui.NewSignal(bottomFiles),
 			bottomHidden:      ui.NewSignal(set.BottomHidden),
 			treeVer:           ui.NewSignal(0),
+			treeCursor:        ui.NewSignal(""),
 			transfers:         transfers.New(),
 			dropOver:          ui.NewSignal(false),
 			transferList:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
+			transferBadge:     ui.NewSignal(0),
 			finishedTransfers: ui.NewSignal(0),
 			transferUndo:      ui.NewSignalFunc[[]transfers.Record](nil, nil),
 			transferJobs:      map[int64]*transferJob{},

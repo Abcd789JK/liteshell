@@ -194,7 +194,7 @@ func (a *app) fwdEditDialog() {
 		pair(func() {
 			fieldCol("监听地址", s.Grow(1), func() {
 				a.fwdEditEls["监听地址"] = ui.TextInput(a.eFwdListenAddr).Placeholder("127.0.0.1").
-					Label("监听地址").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
+					Label("监听地址").Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono).AutoFocus()
 			})
 			// 端口定宽靠右，和连接表单端口同规格。
 			fieldCol("监听端口", s.Of(s.Width(180), s.NoShrink(true)), func() {
@@ -223,7 +223,7 @@ func (a *app) fwdEditDialog() {
 				Style(s.FontSize(textBody), s.TextColor(cRed))
 		})
 		dlgFooter(func() {
-			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.fwdEditOpen.Set(false) })
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { a.fwdEditOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveFwdEdit)
 		})
 	})

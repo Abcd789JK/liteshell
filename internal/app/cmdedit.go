@@ -160,7 +160,7 @@ func (a *app) cmdDialogs() {
 		}
 		a.dlgHeader(title, "", func() { a.cmdFormOpen.Set(false) })
 		dlgField("名称", func() {
-			ui.TextInput(a.fCmdName).Placeholder("磁盘占用").Label("命令名称").Style(inputStyle, s.Grow(1), s.MinWidth(0))
+			ui.TextInput(a.fCmdName).Placeholder("磁盘占用").Label("命令名称").Style(inputStyle, s.Grow(1), s.MinWidth(0)).AutoFocus()
 		})
 		dlgField("命令", func() {
 			ui.TextArea(a.fCmdBody).Placeholder("df -h").
@@ -176,7 +176,7 @@ func (a *app) cmdDialogs() {
 		})
 		ui.Switch(a.fCmdConfirm, "危险命令，发送前先确认")
 		dlgFooter(func() {
-			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.cmdFormOpen.Set(false) })
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { a.cmdFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveCmdForm)
 		})
 	})
@@ -188,11 +188,14 @@ func (a *app) cmdDialogs() {
 		}
 		a.dlgHeader(title, "", func() { a.groupFormOpen.Set(false) })
 		dlgField("分类名", func() {
-			ui.TextInput(a.fGroupName).Placeholder("Docker").
-				OnSubmit(a.saveGroupForm).Label("分类名").Style(inputStyle, s.Grow(1), s.MinWidth(0))
+			in := ui.TextInput(a.fGroupName).Placeholder("Docker").OnSubmit(a.saveGroupForm)
+			if a.groupEditOld != "" {
+				in.SetTextSelection(0, len([]rune(a.fGroupName.Peek())))
+			}
+			in.Label("分类名").Style(inputStyle, s.Grow(1), s.MinWidth(0)).AutoFocus()
 		})
 		dlgFooter(func() {
-			ui.Button("取消").Style(dlgBtn).AutoFocus().OnClick(func() { a.groupFormOpen.Set(false) })
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { a.groupFormOpen.Set(false) })
 			ui.PrimaryButton("保存").Style(dlgBtnPrimary).OnClick(a.saveGroupForm)
 		})
 	})

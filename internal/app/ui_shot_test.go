@@ -736,9 +736,11 @@ func TestUIShots(t *testing.T) {
 		tt.Close()
 	}
 	// 页签角标：只计传输中+排队+失败（此组 2 条），已完成/已取消不计。
+	a.transferBadge.Set(transferBadgeCount(a.transferList.Peek()))
 	a.bottomTab.Set(bottomTransfers)
 	shot(t, "transfers-badge", a.bottomPane, 1100, 420, "传输", "2", "传输记录")
 	a.bottomTab.Set(bottomFiles)
+	a.transferBadge.Set(0)
 	a.transferList.Set(nil)
 	// 命令页两态：「全部」右侧保留分组标题，选单个分类不重复标题；
 	// 右上角不显示总数（左侧「全部」已带数量）。Texts 含行 Label，故计数多 1。

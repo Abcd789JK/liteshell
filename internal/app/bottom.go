@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/commands"
 	"github.com/Abcd789JK/liteshell/internal/dirtree"
@@ -105,6 +106,9 @@ func (a *app) bottomTabBtn(tab int, icon *ui.SVG, label string, first bool) {
 	})).Focusable().Role(ui.RoleButton).Label(label).
 		OnClick(func() {
 			a.bottomTab.Set(tab)
+			if tab == bottomTransfers {
+				a.refreshTransfers() // 不在传输页期间只更角标，进页补刷列表
+			}
 			if a.bottomHidden.Peek() {
 				a.toggleBottom()
 			}
@@ -121,8 +125,8 @@ func (a *app) bottomTabBtn(tab int, icon *ui.SVG, label string, first bool) {
 			ui.Text(label).Style(s.MaxLines(1), s.NoShrink(true))
 			// 传输页签角标：只计传输中+排队+失败，结束的消失。
 			if tab == bottomTransfers {
-				ui.Show(func() bool { return transferBadgeCount(a.transferList.Get()) > 0 }, func() {
-					ui.Text(func() string { return fmt.Sprint(transferBadgeCount(a.transferList.Get())) }).
+				ui.Show(func() bool { return a.transferBadge != nil && a.transferBadge.Get() > 0 }, func() {
+					ui.Text(func() string { return fmt.Sprint(a.transferBadge.Get()) }).
 						Style(s.FontSize(textCaption), s.TextColor(cWhite), s.Background(cAccentBtn),
 							s.Padding(0, 6), s.Radius(9), s.NoShrink(true), s.MaxLines(1))
 				})
@@ -159,7 +163,7 @@ func (a *app) filesPane() {
 		// 地址框等状态都在信号里，空状态期间不动，连上原样恢复。
 		ui.DynamicOn(a.fileReady.Get, func(ready bool) {
 			if !ready {
-				emptyState(iconFolderOpen, "未连接", "", nil)
+				a.fileEmptyState()
 				return
 			}
 			ui.Show(func() bool { return a.dropOver.Get() && a.fileReady.Get() }, func() {
@@ -176,59 +180,271 @@ func (a *app) filesPane() {
 	})
 }
 
+// fileEmptyState 文件页无可用 SFTP 时的空状态：按 fileMsg 分
+// 未连接/已断开/加载中/错误四态，文案与入口齐，不一律「未连接」。
+func (a *app) fileEmptyState() {
+	ui.Dynamic(func() {
+		msg := a.fileMsg.Get()
+		if msg == "" {
+			msg = "未连接"
+		}
+		t := a.active()
+		if t != nil { // 订阅断开/重连状态，按钮可用性跟着变
+			if t.exited != nil {
+				t.exited.Get()
+			}
+			if t.reconnecting != nil {
+				t.reconnecting.Get()
+			}
+		}
+		switch {
+		case strings.Contains(msg, "加载中") || strings.Contains(msg, "连接 SFTP") ||
+			strings.Contains(msg, "重新连接"):
+			emptyState(iconFolderOpen, msg, "", func() { spinner("加载中") })
+		case msg == "已断开":
+			var action func()
+			if a.canReconnect(t) {
+				action = func() {
+					ui.Button("重新连接").Style(btn).OnClick(func() { a.reconnectTab(t) })
+				}
+			}
+			emptyState(iconFolderOpen, "已断开", "", action)
+		case msg == "未连接":
+			// 入口在快速连接/工具栏，这里不重复放连接管理按钮。
+			emptyState(iconFolderOpen, "未连接", "", nil)
+		default: // SFTP/目录错误：原文案 + 重试入口
+			emptyState(iconFolderOpen, msg, "", func() {
+				ui.Button("重试").Style(btn).OnClick(func() {
+					if t := a.active(); t != nil {
+						a.loadDir(t, "")
+					}
+				})
+			})
+		}
+	})
+}
+
 // treePane 目录树：从 / 懒加载，点箭头展开、点名字跳转，当前目录高亮。
+// 虚拟列表只建视口行（数千子目录不全量建元素）；整棵树一个 Tab 停靠，
+// 方向键移动游标、左右展开收起、回车跳转，行内箭头不进 Tab 序。
 func (a *app) treePane() {
-	ui.ScrollView().ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.treeScroll).Style(s.Width(s.Fill), s.Height(s.Fill),
-		s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).Children(func() {
-		ui.Column().Style(s.Gap(0), s.Padding(space1, 2, space1, 2), gutterRight(a.treeScroll, 2)).Children(func() {
-			ui.Dynamic(a.treeRows)
+	if a.treeCursor == nil {
+		a.treeCursor = ui.NewSignal("")
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill),
+		s.BorderWidth(0, 1, 0, 0), s.BorderColor(cBorder)).
+		Focusable().Label("目录树").OnKey(a.treeKey).Children(func() {
+		ui.DynamicOn(func() string {
+			t := a.active()
+			if t == nil || t.snapshot().sess == nil || t.tree == nil {
+				return ""
+			}
+			return t.id
+		}, func(id string) {
+			t := a.active()
+			if id == "" || t == nil {
+				ui.Text("未连接").Style(muted, s.FontSize(textCaption), s.Padding(space2, space4))
+				return
+			}
+			lst := ui.List(func() []dirtree.Row {
+				a.treeVer.Get() // 展开/加载完成时刷新行集，列表内部 diff 不重建
+				if t.tree == nil {
+					return nil
+				}
+				return t.tree.Rows()
+			}, func(r dirtree.Row) string { return r.Path },
+				func(r dirtree.Row, _ ui.ListRow) { a.treeRowView(t, r) })
+			a.treeList = lst
+			lst.RowHeight(treeRowH).RowStyle(s.Of(s.Radius(radiusSmall), s.Padding(0, 2)))
+			lst.RowLabel(func(r dirtree.Row) string { return r.Path })
+			lst.ScrollbarStyle(thinScrollbar).KeepScrollbars(true).TrackScroll(a.treeScroll)
+			lst.Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill), s.Padding(space1, 0, 0, 0),
+				gutterRight(a.treeScroll, 2))
+			// 切标签/重连后树重建：把当前目录行滚入视口，不停在顶部。
+			ui.AfterFrame(func() {
+				if a.treeList != lst || t.tree == nil {
+					return
+				}
+				cur := dirtree.VisibleAncestor(t.fileDir)
+				if a.treeSel != "" {
+					cur = a.treeSel
+				}
+				for i, r := range t.tree.Rows() {
+					if r.Path == cur {
+						lst.ScrollTo(i, 0)
+						break
+					}
+				}
+			})
 		})
 	})
 }
 
-func (a *app) treeRows() {
-	a.treeVer.Get() // 树结构变化时重画
-	t := a.active()
-	if t == nil || t.snapshot().sess == nil || t.tree == nil {
-		ui.Text("未连接").Style(muted, s.FontSize(textCaption), s.Padding(space2, space4))
-		return
+// treeRowView 树的一行：缩进 + 箭头 + 文件夹名，当前目录高亮，
+// 键盘游标停在别行时给浅底区分。行本身不进 Tab 序。
+func (a *app) treeRowView(t *tab, r dirtree.Row) {
+	arrow := iconChevR
+	if r.Expanded {
+		arrow = iconChevD
 	}
-	current := dirtree.VisibleAncestor(t.fileDir)
-	if a.treeSel != "" {
-		current = a.treeSel // 右键选中的目录高亮，左键跳转后清除
-	}
-	for _, r := range t.tree.Rows() {
-		r := r
-		arrow := iconChevR
-		if r.Expanded {
-			arrow = iconChevD
+	row := ui.Row().Style(s.Dynamic(func() s.Attr {
+		a.treeVer.Get() // 右键选中变化靠 treeVer 通知
+		current := dirtree.VisibleAncestor(a.filePath.Get())
+		if a.treeSel != "" {
+			current = a.treeSel
 		}
-		row := ui.Row().Style(s.Dynamic(func() s.Attr {
-			base := s.Of(treeRow, s.Height(treeRowH))
-			if current == r.Path {
-				return s.Of(treeRowOn, s.Height(treeRowH))
-			}
-			return base
-		}))
-		row.ContextMenu(func(m *ui.Menu) { a.treeMenu(m, t, r.Path) })
-		row.Children(func() {
-			ui.Row().Style(s.Width(float32(r.Depth * 14)))
-			ui.Row().Style(s.Width(24), s.Height(treeRowH), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
-				Focusable().TabStop(false).Role(ui.RoleButton).Label("展开/收起 " + r.Path).Expanded(r.Expanded).
-				OnClick(func() { a.toggleTree(t, r.Path) }).
-				Children(func() {
-					ui.Icon(iconSized(arrow, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted))
-				})
-			ui.Row().Style(s.Direction(s.Horizontal), s.Gap(space3), s.Align(s.Center),
-				s.Grow(1), s.Cursor(s.CursorPointer)).
-				Focusable().Role(ui.RoleButton).Label(r.Path).Checked(current == r.Path).Expanded(r.Expanded).
-				OnClick(func() { a.treeSel = ""; a.loadDir(t, r.Path) }).
-				Children(func() {
-					ui.Icon(iconSized(iconFolder, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cFolder))
-					ui.Text(r.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).TooltipTruncated().Description(r.Path)
-				})
-		})
+		switch {
+		case current == r.Path:
+			return s.Of(treeRowOn, s.Height(treeRowH), s.Width(s.Fill))
+		case a.treeCursor.Get() == r.Path:
+			return s.Of(treeRow, s.Height(treeRowH), s.Width(s.Fill), s.Background(cHover))
+		default:
+			return s.Of(treeRow, s.Height(treeRowH), s.Width(s.Fill))
+		}
+	}))
+	row.ContextMenu(func(m *ui.Menu) { a.treeMenu(m, t, r.Path) })
+	row.Children(func() {
+		ui.Row().Style(s.Width(float32(r.Depth * 14)))
+		ui.Row().Style(s.Width(24), s.Height(treeRowH), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
+			Focusable().TabStop(false).Role(ui.RoleButton).Label("展开/收起 " + r.Path).Expanded(r.Expanded).
+			OnKey(func(k ui.KeyEvent) bool {
+				if k.Mods == 0 && k.Key == ui.KeyEnter {
+					a.treeCursor.Set(r.Path)
+					a.toggleTree(t, r.Path)
+					return true // 不冒泡到容器误当回车跳转
+				}
+				return false
+			}).
+			OnClick(func() { a.treeCursor.Set(r.Path); a.toggleTree(t, r.Path) }).
+			Children(func() {
+				ui.Icon(iconSized(arrow, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted))
+			})
+		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(space3), s.Align(s.Center),
+			s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer)).
+			TabStop(false).Label(r.Path).
+			OnClick(func() {
+				a.treeSel = ""
+				a.treeCursor.Set(r.Path)
+				a.loadDir(t, r.Path)
+			}).
+			Children(func() {
+				ui.Icon(iconSized(iconFolder, 14)).Style(s.FontSize(textEmphasis), s.TextColor(cFolder))
+				ui.Text(r.Name).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MinWidth(0), s.MaxLines(1)).TooltipTruncated().Description(r.Path)
+			})
+	})
+}
+
+// treeAct 方向键对游标行的动作。
+type treeAct int
+
+const (
+	treeActNone treeAct = iota
+	treeActToggle
+	treeActOpen
+)
+
+// treeKeyMove 纯逻辑：给定可见行与游标算按键后的游标与动作，
+// handled 为假表示这键不归目录树管（放行给上层）。
+func treeKeyMove(rows []dirtree.Row, cur string, key ui.Key) (next string, act treeAct, handled bool) {
+	if len(rows) == 0 {
+		return cur, treeActNone, false
 	}
+	idx := -1
+	for i, r := range rows {
+		if r.Path == cur {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 { // 游标不在可见行：上下键落到首/末行，其余不管
+		switch key {
+		case ui.KeyDown, ui.KeyHome, ui.KeyPageDown:
+			return rows[0].Path, treeActNone, true
+		case ui.KeyUp, ui.KeyEnd, ui.KeyPageUp:
+			return rows[len(rows)-1].Path, treeActNone, true
+		}
+		return cur, treeActNone, false
+	}
+	r := rows[idx]
+	clamp := func(i int) string {
+		return rows[min(max(i, 0), len(rows)-1)].Path
+	}
+	switch key {
+	case ui.KeyUp:
+		return clamp(idx - 1), treeActNone, true
+	case ui.KeyDown:
+		return clamp(idx + 1), treeActNone, true
+	case ui.KeyHome:
+		return rows[0].Path, treeActNone, true
+	case ui.KeyEnd:
+		return rows[len(rows)-1].Path, treeActNone, true
+	case ui.KeyPageUp:
+		return clamp(idx - 10), treeActNone, true
+	case ui.KeyPageDown:
+		return clamp(idx + 10), treeActNone, true
+	case ui.KeyRight:
+		if !r.Expanded {
+			return cur, treeActToggle, true
+		}
+		if idx+1 < len(rows) && rows[idx+1].Depth > r.Depth {
+			return rows[idx+1].Path, treeActNone, true
+		}
+		return cur, treeActNone, true
+	case ui.KeyLeft:
+		if r.Expanded {
+			return cur, treeActToggle, true
+		}
+		for i := idx - 1; i >= 0; i-- {
+			if rows[i].Depth < r.Depth {
+				return rows[i].Path, treeActNone, true
+			}
+		}
+		return cur, treeActNone, true
+	case ui.KeyEnter:
+		return cur, treeActOpen, true
+	}
+	return cur, treeActNone, false
+}
+
+// treeKey 目录树容器键盘：上下/Home/End/Page 移动，左右展开收起
+// （收起态左键回父级），回车跳转。游标滚入视口。
+func (a *app) treeKey(k ui.KeyEvent) bool {
+	if k.Mods != 0 {
+		return false
+	}
+	t := a.active()
+	if t == nil || t.tree == nil {
+		return false
+	}
+	rows := t.tree.Rows()
+	cur := a.treeCursor.Peek()
+	if cur == "" {
+		cur = dirtree.VisibleAncestor(t.fileDir)
+		if a.treeSel != "" {
+			cur = a.treeSel
+		}
+	}
+	next, act, handled := treeKeyMove(rows, cur, k.Key)
+	if !handled {
+		return false
+	}
+	a.treeCursor.Set(next)
+	if a.treeList != nil {
+		for i, r := range rows {
+			if r.Path == next {
+				a.treeList.ScrollTo(i, 0)
+				break
+			}
+		}
+	}
+	switch act {
+	case treeActToggle:
+		a.toggleTree(t, next)
+	case treeActOpen:
+		a.treeSel = ""
+		a.loadDir(t, next)
+	}
+	return true
 }
 
 // toggleTree 展开/收起树节点，未加载的层后台列目录。
@@ -642,8 +858,10 @@ func (a *app) commandsPane() {
 				ui.Button("＋ 新建命令").Style(btn).OnClick(func() {
 					a.openCmdForm(a.cmdSelGroup.Peek(), nil)
 				})
-				ui.Show(func() bool { return a.activeTab.Get() == "" }, func() {
-					ui.Text("连接后可用，右键可编辑").Style(smallText, s.MaxLines(1))
+				ui.Dynamic(func() {
+					if hint := a.sendHintText(); hint != "" {
+						ui.Text(hint).Style(smallText, s.MaxLines(1))
+					}
 				})
 				ui.Spacer()
 				ui.Row().Style(searchRow, s.Padding(0, space3), s.Width(220), s.NoShrink(true)).Children(func() {
@@ -760,17 +978,13 @@ func (a *app) commandGroups() {
 						s.Radius(radiusControl), s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)),
 						s.Dynamic(func() s.Attr {
-							if a.activeTab.Get() == "" {
+							if !canSend(a.active()) {
 								return s.Opacity(0.55)
 							}
 							return s.Opacity(1)
 						})).Focusable().Role(ui.RoleButton).Label(c.Name).
 						Tooltip(c.Command).
-						OnClick(func() {
-							if a.activeTab.Peek() != "" {
-								a.sendQuick(c)
-							}
-						}).Children(func() {
+						OnClick(func() { a.sendQuick(c) }).Children(func() {
 						ui.Text(c.Name).Style(s.FontSize(textBody), s.TextColor(nameColor),
 							s.MaxLines(1), s.Ellipsis("…"))
 						ui.Text(c.Command).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted),
@@ -1040,7 +1254,7 @@ func (a *app) retryTransfer(id int64) {
 func (a *app) transferNote(id int64) files.NoteFunc {
 	return func(note string) {
 		a.transfers.SetNote(id, note)
-		a.refreshTransfers()
+		a.refreshTransfersProgress()
 	}
 }
 
@@ -1087,12 +1301,92 @@ func (a *app) pruneTransferJobs() {
 	}
 }
 
-// refreshTransfers 把记录快照送到界面，主线程外调用也安全。
-func (a *app) refreshTransfers() {
+// transferRefresher 进度刷新全局节流：250ms 内只刷一次，尾随
+// 保证最终状态刷到；终态/结构变化走 immediate 立即刷并取消尾随。
+type transferRefresher struct {
+	mu       sync.Mutex
+	interval time.Duration
+	now      func() time.Time
+	after    func(time.Duration, func())
+	flush    func()
+	last     time.Time
+	pending  bool
+	gen      int
+}
+
+func newTransferRefresher(interval time.Duration, flush func()) *transferRefresher {
+	return &transferRefresher{interval: interval, flush: flush, now: time.Now,
+		after: func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }}
+}
+
+func (r *transferRefresher) progress() {
+	r.mu.Lock()
+	now := r.now()
+	if r.last.IsZero() || now.Sub(r.last) >= r.interval {
+		r.last, r.pending = now, false
+		r.gen++
+		r.mu.Unlock()
+		r.flush()
+		return
+	}
+	if !r.pending {
+		r.pending = true
+		r.gen++
+		gen := r.gen
+		wait := r.interval - now.Sub(r.last)
+		r.after(wait, func() {
+			r.mu.Lock()
+			if gen != r.gen || !r.pending {
+				r.mu.Unlock()
+				return
+			}
+			r.pending, r.last = false, r.now()
+			r.mu.Unlock()
+			r.flush()
+		})
+	}
+	r.mu.Unlock()
+}
+
+func (r *transferRefresher) immediate() {
+	r.mu.Lock()
+	r.gen++
+	r.pending, r.last = false, r.now()
+	r.mu.Unlock()
+	r.flush()
+}
+
+func (a *app) refresher() *transferRefresher {
+	a.transferRefreshMu.Lock()
+	defer a.transferRefreshMu.Unlock()
+	if a.transferRefresh == nil {
+		a.transferRefresh = newTransferRefresher(250*time.Millisecond, a.flushTransfers)
+	}
+	return a.transferRefresh
+}
+
+// refreshTransfers 终态/结构变化立即刷（开始/排队/完成/失败/取消/
+// 清空/撤销/切到传输页），主线程外调用也安全。
+func (a *app) refreshTransfers() { a.refresher().immediate() }
+
+// refreshTransfersProgress 进度/备注走全局节流合并。
+func (a *app) refreshTransfersProgress() { a.refresher().progress() }
+
+// flushTransfers 把记录快照送到界面：角标总是更新，列表只在
+// 传输页可见时重建（不在传输页不白建 200 行）。
+func (a *app) flushTransfers() {
 	// 快照在主线程闭包内取：并发刷新不会旧列表覆盖新列表。
 	runOnMain(func() {
-		a.transferList.Set(a.transfers.List())
-		a.finishedTransfers.Set(a.transfers.FinishedCount())
+		records := a.transfers.List()
+		if a.transferBadge != nil {
+			a.transferBadge.Set(transferBadgeCount(records))
+		}
+		if a.finishedTransfers != nil {
+			a.finishedTransfers.Set(a.transfers.FinishedCount())
+		}
+		if a.bottomTab == nil || a.bottomTab.Peek() == bottomTransfers {
+			a.transferList.Set(records)
+		}
 	})
 }
 
@@ -1103,9 +1397,25 @@ func (a *app) servicesPane() {
 		s.Padding(space5), s.Gap(space3)).Children(func() {
 		ui.Dynamic(func() {
 			svcs := a.mon().services
+			status := a.mon().status
 			if len(svcs) == 0 {
-				emptyState(iconActivity, "暂无服务数据", "", nil)
+				title := "暂无服务数据"
+				if strings.HasPrefix(status, "已断开") {
+					title = "已断开"
+				}
+				emptyState(iconActivity, title, "", nil)
 				return
+			}
+			if status != "" {
+				// 断开/过期时旧服务列表带标注，不冒充实时状态。
+				color := cRed
+				if a.mon().stale {
+					color = cOrange
+				}
+				ui.Row().Style(s.Gap(space3), s.Align(s.Center)).Children(func() {
+					ui.Icon(iconSized(iconInfo, 14)).Style(s.FontSize(textCaption), s.TextColor(color), s.NoShrink(true))
+					ui.Text(status).Style(s.FontSize(textCaption), s.TextColor(color), s.MaxLines(1)).Role(ui.RoleStatus)
+				})
 			}
 			failed := 0
 			for _, sv := range svcs {
