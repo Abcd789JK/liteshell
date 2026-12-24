@@ -38,9 +38,11 @@ permissions:
   contents: write
 
 # 发布串行执行：防止并发建 Tag / 建 Release，也避免 Latest 指针互相覆盖
+# queue: max 让排队运行全部保留，默认只留一个 pending 会把中间升版顶掉静默丢失
 concurrency:
   group: release-${{ github.repository }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   # 发版前置检查：go vet + go test，红了不发版
@@ -594,8 +596,8 @@ jobs:
           case "$MODE" in
             push|retry)
               if ! tags="$(git ls-remote --tags origin 'refs/tags/v*')"; then
-                echo "::warning::无法读取远程 Tag 列表，Latest 保守设为 false"
-                LATEST="false"
+                echo "::error::无法读取远程 Tag 列表，无法确定 Latest 策略，已中止发布（Release 未创建/未转正式，Tag 若已建不会被修改）。网络恢复后用「重试当前 main 版本」入口 retry，可幂等续跑"
+                exit 1
               else
                 highest="$(printf '%s\n' "$tags" \
                   | awk -F'refs/tags/' '{print $2}' | sed 's/\^{}$//' \
