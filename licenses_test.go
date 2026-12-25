@@ -1,8 +1,7 @@
 package main
 
-// 许可登记与随包检查：随包依赖必须登记在 THIRD_PARTY_LICENSES.md，
-// LICENSE 与它必须经 mygo.json resources 进三平台包，
-// Windows zip/NSIS 还要在 release.yml 与 .nsi 里显式带上。
+// 许可登记与内嵌检查：随包依赖必须登记在 THIRD_PARTY_LICENSES.md，
+// LICENSE 与它嵌进程序在设置「关于」查看，三平台包不带松散许可文件。
 
 import (
 	"encoding/json"
@@ -49,33 +48,54 @@ func TestThirdPartyLicensesRegistered(t *testing.T) {
 	}
 }
 
-func TestLicensesShipInPackages(t *testing.T) {
+func TestLicensesEmbeddedNotLoose(t *testing.T) {
 	var cfg struct {
 		Resources []string `json:"resources"`
 	}
 	if err := json.Unmarshal([]byte(readRepoFile(t, "mygo.json")), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"LICENSE", "THIRD_PARTY_LICENSES.md"} {
-		found := false
-		for _, r := range cfg.Resources {
-			if r == want {
-				found = true
-			}
+	for _, r := range cfg.Resources {
+		if r == "LICENSE" || r == "THIRD_PARTY_LICENSES.md" {
+			t.Errorf("mygo.json resources 不应再带松散许可文件 %s", r)
 		}
-		if !found {
-			t.Errorf("mygo.json resources 没带 %s，tar.gz/dmg 包内就没有许可", want)
+	}
+	mainGo := readRepoFile(t, "main.go")
+	for _, want := range []string{"//go:embed LICENSE", "//go:embed THIRD_PARTY_LICENSES.md", "app.Run(iconPNG,"} {
+		if !strings.Contains(mainGo, want) {
+			t.Errorf("main.go 没内嵌许可：缺 %q", want)
+		}
+	}
+	settings := readRepoFile(t, "internal/app/settings.go")
+	for _, want := range []string{"开源许可", "查看许可"} {
+		if !strings.Contains(settings, want) {
+			t.Errorf("设置关于页缺 %q", want)
 		}
 	}
 	rel := readRepoFile(t, ".github/workflows/release.yml")
-	if !strings.Contains(rel, "LiteShell.exe ghostty-vt.dll LICENSE THIRD_PARTY_LICENSES.md") {
-		t.Error("release.yml Windows zip 没带 LICENSE/THIRD_PARTY_LICENSES.md")
+	if !strings.Contains(rel, "LiteShell.exe ghostty-vt.dll)") {
+		t.Error("release.yml Windows zip 应只带 LiteShell.exe 与 ghostty-vt.dll")
+	}
+	if strings.Contains(rel, "LICENSE") {
+		t.Error("release.yml 不应再检查或打包松散许可文件")
 	}
 	nsi := readRepoFile(t, "packaging/windows/liteshell.nsi")
-	for _, want := range []string{`File "${SRCDIR}\LICENSE"`, `File "${SRCDIR}\THIRD_PARTY_LICENSES.md"`,
-		`Delete "$INSTDIR\LICENSE"`, `Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"`} {
-		if !strings.Contains(nsi, want) {
-			t.Errorf("liteshell.nsi 缺 %s", want)
+	for _, gone := range []string{`File "${SRCDIR}\LICENSE"`, `File "${SRCDIR}\THIRD_PARTY_LICENSES.md"`} {
+		if strings.Contains(nsi, gone) {
+			t.Errorf("liteshell.nsi 不应再安装松散许可文件：%s", gone)
 		}
+	}
+	for _, want := range []string{`Delete "$INSTDIR\LICENSE"`, `Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"`} {
+		if strings.Count(nsi, want) < 2 {
+			t.Errorf("liteshell.nsi 应在升级与卸载时清理旧松散许可文件：%s", want)
+		}
+	}
+	readme := readRepoFile(t, "README.md")
+	if !strings.Contains(readme, "设置「关于」") || strings.Contains(readme, "每个发布包里都带") {
+		t.Error("README 应说明许可在设置关于页查看、发布包不带松散文件")
+	}
+	doc := readRepoFile(t, "THIRD_PARTY_LICENSES.md")
+	if !strings.Contains(doc, "设置「关于」") || strings.Contains(doc, "进每个发布包") {
+		t.Error("THIRD_PARTY_LICENSES.md 应说明许可内嵌在设置关于页")
 	}
 }

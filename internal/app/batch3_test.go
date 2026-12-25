@@ -235,7 +235,7 @@ func TestTreePaneVirtualized(t *testing.T) {
 	a := fakeApp(t)
 	tb := &tab{id: "t1", connID: "c1", exited: ui.NewSignal(false), fileDir: "/"}
 	tb.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
-	tb.tree = dirtree.New()
+	tb.tree = dirtree.New(true)
 	names := make([]string, 5000)
 	for i := range names {
 		names[i] = fmt.Sprintf("dir%04d", i)
@@ -263,7 +263,7 @@ func TestTreePaneWheelScrolls(t *testing.T) {
 	a := fakeApp(t)
 	tb := &tab{id: "t1", connID: "c1", exited: ui.NewSignal(false), fileDir: "/"}
 	tb.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
-	tb.tree = dirtree.New()
+	tb.tree = dirtree.New(true)
 	names := make([]string, 5000)
 	for i := range names {
 		names[i] = fmt.Sprintf("dir%04d", i)
@@ -465,7 +465,7 @@ func TestTreeKeyboardIntegration(t *testing.T) {
 	a := fakeApp(t)
 	tb := &tab{id: "t1", connID: "c1", exited: ui.NewSignal(false), fileDir: "/etc"}
 	tb.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
-	tb.tree = dirtree.New()
+	tb.tree = dirtree.New(true)
 	tb.tree.SetChildren("/", []string{"etc", "home", "var"})
 	a.tabs.Set([]*tab{tb})
 	a.activeTab.Set(tb.id)
@@ -548,7 +548,7 @@ func TestTreeScrollsToCurrent(t *testing.T) {
 	a := fakeApp(t)
 	tb := &tab{id: "t1", connID: "c1", exited: ui.NewSignal(false), fileDir: "/dir4999"}
 	tb.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
-	tb.tree = dirtree.New()
+	tb.tree = dirtree.New(true)
 	names := make([]string, 5000)
 	for i := range names {
 		names[i] = fmt.Sprintf("dir%04d", i)

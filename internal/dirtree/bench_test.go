@@ -6,7 +6,7 @@ import (
 )
 
 func benchTree() *Tree {
-	t := New()
+	t := New(true)
 	root := make([]string, 50)
 	for i := range root {
 		root[i] = fmt.Sprintf("dir%02d", i)
@@ -38,7 +38,7 @@ func BenchmarkSetChildren(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		t := New()
+		t := New(true)
 		t.SetChildren("/var/lib", names)
 	}
 }

@@ -72,8 +72,9 @@ Section "LiteShell（必选）" SecMain
   ; 覆盖升级只换程序文件，配置在安装目录同目录，不受影响
   File "${SRCDIR}\LiteShell.exe"
   File "${SRCDIR}\ghostty-vt.dll"
-  File "${SRCDIR}\LICENSE"
-  File "${SRCDIR}\THIRD_PARTY_LICENSES.md"
+  ; 许可全文在设置「关于」里，升级时清掉旧版留下的松散许可文件
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\LiteShell.lnk" "$INSTDIR\LiteShell.exe" "" "$INSTDIR\LiteShell.exe"

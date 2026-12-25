@@ -24,6 +24,7 @@ import (
 	_ "github.com/egoist/mygo/locales/zh-Hans" // 框架自带文案（终端/编辑器右键菜单等）显示中文
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 // tab 是一个打开的 SSH 终端标签。
@@ -165,6 +166,9 @@ type settingsState struct {
 	setScheme         *ui.Signal[string]
 	setSchemeOpts     *ui.Signal[[]string]
 	setConcurrency    *ui.Signal[int]
+	licenseText       string // 入口嵌入的 LICENSE + THIRD_PARTY_LICENSES.md 全文
+	licenseOpen       *ui.Signal[bool]
+	licenseEditor     *editor.State
 	lastNormal        mygo.Rectangle
 	forceClose        bool
 }
@@ -530,6 +534,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 			setScheme:         ui.NewSignal(set.TerminalScheme),
 			setSchemeOpts:     ui.NewSignalFunc[[]string](nil, nil),
 			setConcurrency:    ui.NewSignal(set.TransferConcurrency),
+			licenseOpen:       ui.NewSignal(false),
 		},
 		connMgrState: connMgrState{
 			connSearch:       ui.NewSignal(""),
@@ -720,8 +725,8 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 	return a
 }
 
-// Run 启动应用；iconPNG 是窗口/任务栏图标，由入口嵌入 assets/icon-256.png 传入。
-func Run(iconPNG []byte) {
+// Run 启动应用；iconPNG 与 licenseText 由入口嵌入仓库根文件传入。
+func Run(iconPNG []byte, licenseText string) {
 	appIconPNG = iconPNG
 	// 界面全中文：先声明应用本身是中文写的，再选中文。
 	// 只 SetLocale 不够：没声明语言时框架默认应用只有英文，
@@ -764,6 +769,7 @@ func Run(iconPNG []byte) {
 		setPath := filepath.Join(dir, "settings.json")
 		set, setErr := settings.Load(setPath)
 		a := newApp(cfgPath, cfg, known, set, setPath, setErr != nil)
+		a.licenseText = licenseText
 		if setErr != nil {
 			errorDialogRaw("读设置失败", "先用默认设置，settings.json 不会被覆盖，修好或删掉它再改设置。", setErr.Error())
 		}

@@ -804,11 +804,9 @@ jobs:
               go tool mygo build -platform windows/amd64 .
               test -f dist/windows-amd64/LiteShell.exe
               test -f dist/windows-amd64/ghostty-vt.dll
-              # 许可文件由 mygo.json resources 带到 exe 同目录，zip 与 NSIS 都带上
-              test -f dist/windows-amd64/LICENSE
-              test -f dist/windows-amd64/THIRD_PARTY_LICENSES.md
+              # 许可全文嵌进程序（设置关于页查看），zip 只带 exe 与 dll
               zip="liteshell-$VERSION-windows-amd64.zip"
-              (cd dist/windows-amd64 && zip -r "$GITHUB_WORKSPACE/release-assets/$zip" LiteShell.exe ghostty-vt.dll LICENSE THIRD_PARTY_LICENSES.md)
+              (cd dist/windows-amd64 && zip -r "$GITHUB_WORKSPACE/release-assets/$zip" LiteShell.exe ghostty-vt.dll)
               # NSIS 用 runner apt 的版本，不钉：安装脚本只用 MUI2 基础功能。
               sudo apt-get update -qq && sudo apt-get install -y -qq nsis
               setup="liteshell-$VERSION-windows-amd64-setup.exe"
@@ -822,18 +820,12 @@ jobs:
               go tool mygo build -platform linux/amd64 .
               tar="liteshell-$VERSION-linux-amd64.tar.gz"
               test -f "dist/linux-amd64/$tar"
-              # 许可文件由 mygo.json resources 进 tar.gz，缺了不发
-              tar -tzf "dist/linux-amd64/$tar" | grep -E '(^|/)LICENSE$' >/dev/null
-              tar -tzf "dist/linux-amd64/$tar" | grep -E '(^|/)THIRD_PARTY_LICENSES\.md$' >/dev/null
               cp "dist/linux-amd64/$tar" release-assets/
               ;;
             macos)
               # dmg 与 ad hoc 签名需要 macOS，所以这一档跑 macos runner；未公证
               go tool mygo build -platform darwin/universal .
               dmg="liteshell-$VERSION-macos-universal.dmg"
-              # 许可文件由 mygo.json resources 进 .app/Contents/Resources
-              find dist/darwin-universal -path '*Contents/Resources/LICENSE' | grep . >/dev/null
-              find dist/darwin-universal -path '*Contents/Resources/THIRD_PARTY_LICENSES.md' | grep . >/dev/null
               src="$(ls dist/darwin-universal/*.dmg)"
               test -n "$src"
               cp "$src" "release-assets/$dmg"

@@ -1,5 +1,5 @@
 // Package dirtree 是文件页签左侧目录树的懒加载模型：逐层加载、缓存，
-// 隐藏目录不进树。只管结构，列目录的网络操作由调用方做。
+// 隐藏目录按「显示隐藏文件」设置决定进不进树。只管结构，列目录的网络操作由调用方做。
 package dirtree
 
 import (
@@ -11,19 +11,28 @@ import (
 )
 
 type node struct {
-	children []string // 子目录完整路径
+	children []string // 子目录完整路径，含隐藏目录，显示时再过滤
 	loaded   bool
 	expanded bool
 }
 
 // Tree 一棵远程目录树，根是 /，默认展开但未加载。
 type Tree struct {
-	nodes map[string]*node
-	rows  []Row // 缓存，结构变化时失效
+	nodes      map[string]*node
+	rows       []Row // 缓存，结构变化时失效
+	showHidden bool
 }
 
-func New() *Tree {
-	return &Tree{nodes: map[string]*node{"/": {expanded: true}}}
+func New(showHidden bool) *Tree {
+	return &Tree{nodes: map[string]*node{"/": {expanded: true}}, showHidden: showHidden}
+}
+
+// SetShowHidden 跟随「显示隐藏文件」设置；已缓存的层不用重新加载。
+func (t *Tree) SetShowHidden(showHidden bool) {
+	if t.showHidden != showHidden {
+		t.showHidden = showHidden
+		t.rows = nil
+	}
 }
 
 func (t *Tree) get(p string) *node {
@@ -35,7 +44,8 @@ func (t *Tree) get(p string) *node {
 	return n
 }
 
-// SetChildren 记下某目录的子目录名（只传目录名），隐藏目录过滤掉，按名排序。
+// SetChildren 记下某目录的子目录名（只传目录名），按名排序。
+// 隐藏目录也记下，Rows 按 showHidden 过滤，切换设置不用重列。
 func (t *Tree) SetChildren(dir string, names []string) {
 	dir = path.Clean(dir)
 	prefix := dir + "/"
@@ -45,7 +55,7 @@ func (t *Tree) SetChildren(dir string, names []string) {
 	type kid struct{ name, full string }
 	list := make([]kid, 0, len(names))
 	for _, name := range names {
-		if name == "" || strings.HasPrefix(name, ".") {
+		if name == "" || name == "." || name == ".." {
 			continue
 		}
 		list = append(list, kid{name, prefix + name})
@@ -82,13 +92,14 @@ func (t *Tree) Invalidate(p string) {
 	}
 }
 
-// VisibleAncestor 当前目录在树里对应的节点：含隐藏段时落到最近的可见祖先。
-func VisibleAncestor(dir string) string {
+// VisibleAncestor 当前目录在树里对应的节点：不显示隐藏时，
+// 含隐藏段的目录落到最近的可见祖先；显示隐藏时就是它自己。
+func VisibleAncestor(showHidden bool, dir string) string {
 	dir = path.Clean(dir)
 	parts := strings.Split(strings.TrimPrefix(dir, "/"), "/")
 	cur := "/"
 	for _, part := range parts {
-		if part == "" || strings.HasPrefix(part, ".") {
+		if part == "" || (!showHidden && strings.HasPrefix(part, ".")) {
 			break
 		}
 		cur = path.Join(cur, part)
@@ -100,7 +111,7 @@ func VisibleAncestor(dir string) string {
 // 只高亮，和 FinalShell 一致；dir 为根时展开根），
 // 返回其中还没加载、需要调用方去列的目录（浅到深）。
 func (t *Tree) EnsureAncestors(dir string) []string {
-	target := VisibleAncestor(dir)
+	target := VisibleAncestor(t.showHidden, dir)
 	if target != "/" {
 		target = path.Dir(target)
 	}
@@ -149,6 +160,9 @@ func (t *Tree) Rows() []Row {
 			Expanded: n.expanded, Loaded: n.loaded})
 		if n.expanded {
 			for _, k := range n.children {
+				if !t.showHidden && strings.HasPrefix(path.Base(k), ".") {
+					continue
+				}
 				walk(k, depth+1)
 			}
 		}

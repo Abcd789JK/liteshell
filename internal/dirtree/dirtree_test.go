@@ -11,7 +11,7 @@ func paths(rows []Row) []string {
 }
 
 func TestLazyExpand(t *testing.T) {
-	tr := New()
+	tr := New(false)
 	rows := tr.Rows()
 	if len(rows) != 1 || rows[0].Path != "/" || !rows[0].Expanded {
 		t.Fatalf("初始只有展开的根: %+v", rows)
@@ -53,7 +53,7 @@ func TestLazyExpand(t *testing.T) {
 }
 
 func TestEnsureAncestors(t *testing.T) {
-	tr := New()
+	tr := New(false)
 	tr.SetChildren("/", []string{"root", "etc"})
 	need := tr.EnsureAncestors("/root/app/conf")
 	if len(need) != 2 || need[0] != "/root" || need[1] != "/root/app" {
@@ -82,16 +82,16 @@ func TestEnsureAncestors(t *testing.T) {
 }
 
 func TestHiddenAncestor(t *testing.T) {
-	if got := VisibleAncestor("/root/.config/app"); got != "/root" {
+	if got := VisibleAncestor(false, "/root/.config/app"); got != "/root" {
 		t.Fatalf("隐藏目录的高亮落到可见祖先: %s", got)
 	}
-	if got := VisibleAncestor("/root/app"); got != "/root/app" {
+	if got := VisibleAncestor(false, "/root/app"); got != "/root/app" {
 		t.Fatalf("普通目录就是自己: %s", got)
 	}
-	if got := VisibleAncestor("/"); got != "/" {
+	if got := VisibleAncestor(false, "/"); got != "/" {
 		t.Fatalf("根: %s", got)
 	}
-	tr := New()
+	tr := New(false)
 	tr.SetChildren("/", []string{"root"})
 	need := tr.EnsureAncestors("/root/.config")
 	if len(need) != 0 {
@@ -103,7 +103,7 @@ func TestHiddenAncestor(t *testing.T) {
 }
 
 func TestInvalidate(t *testing.T) {
-	tr := New()
+	tr := New(false)
 	tr.SetChildren("/", []string{"root"})
 	tr.Toggle("/root")
 	tr.SetChildren("/root", []string{"old"})
@@ -118,5 +118,48 @@ func TestInvalidate(t *testing.T) {
 		if p == "/root/old" {
 			t.Fatalf("旧子目录应被替换: %v", got)
 		}
+	}
+}
+
+// 显示隐藏文件时，.mmm 这类隐藏目录也要进树并能对应展开到当前目录；
+// 关掉后隐藏行消失，打开后不用重新加载已缓存的层。
+func TestShowHiddenDirs(t *testing.T) {
+	tr := New(true)
+	tr.SetChildren("/", []string{"root", ".mmm"})
+	tr.SetChildren("/root", []string{".mmm", "app"})
+	if got := VisibleAncestor(true, "/root/.mmm/sub"); got != "/root/.mmm/sub" {
+		t.Fatalf("显示隐藏时当前目录就是自己: %s", got)
+	}
+	need := tr.EnsureAncestors("/root/.mmm/sub")
+	if len(need) != 1 || need[0] != "/root/.mmm" {
+		t.Fatalf("应展开到 .mmm 并报它未加载: %v", need)
+	}
+	tr.SetChildren("/root/.mmm", []string{"sub"})
+	found := map[string]Row{}
+	for _, r := range tr.Rows() {
+		found[r.Path] = r
+	}
+	if _, ok := found["/.mmm"]; !ok {
+		t.Fatalf("根下隐藏目录应进树: %v", paths(tr.Rows()))
+	}
+	if !found["/root"].Expanded || !found["/root/.mmm"].Expanded {
+		t.Fatalf(".mmm 的祖先链应展开: %+v", tr.Rows())
+	}
+	if _, ok := found["/root/.mmm/sub"]; !ok {
+		t.Fatalf("当前目录应在树中可见: %v", paths(tr.Rows()))
+	}
+	tr.SetShowHidden(false)
+	for _, r := range tr.Rows() {
+		if r.Path == "/.mmm" || r.Path == "/root/.mmm" || r.Path == "/root/.mmm/sub" {
+			t.Fatalf("关掉显示隐藏后不应有隐藏行: %v", paths(tr.Rows()))
+		}
+	}
+	tr.SetShowHidden(true)
+	found = map[string]Row{}
+	for _, r := range tr.Rows() {
+		found[r.Path] = r
+	}
+	if _, ok := found["/root/.mmm/sub"]; !ok {
+		t.Fatalf("重新打开显示隐藏应恢复缓存的隐藏行: %v", paths(tr.Rows()))
 	}
 }

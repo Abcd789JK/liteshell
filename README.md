@@ -87,5 +87,5 @@ Actions 自动建 Tag 和 Release，三平台资产带 SHA-256 校验文件。
 ## 许可
 
 MIT。界面图标来自 Lucide（ISC），不打包字体，全用系统字体。
-第三方许可见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)，
-每个发布包里都带 `LICENSE` 与它（macOS 在 .app 的 Contents/Resources 里）。
+第三方许可见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)；
+`LICENSE` 与它的全文嵌在程序里，设置「关于」中查看，发布包不带松散许可文件。

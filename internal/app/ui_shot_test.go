@@ -79,6 +79,7 @@ func fakeApp(t *testing.T) *app {
 	set.RecentConnections = []string{"c1", "c3"}
 	a := newApp(filepath.Join(t.TempDir(), "config.json"), cfg,
 		&knownhosts.Store{}, set, filepath.Join(t.TempDir(), "settings.json"), false)
+	a.licenseText = "LiteShell（MIT）\n\nMIT License\n\n示例许可全文。\n\n# 第三方许可\n\n示例第三方许可全文。"
 	a.expandedGroups["servers"] = true
 	a.monData.Set(&monView{
 		host: "192.0.2.10", uptime: "4 天", load: [3]float64{0.12, 0.08, 0.03}, hasData: true,
@@ -390,7 +391,7 @@ func TestUIShots(t *testing.T) {
 	menuTab := &tab{id: "tm", title: "hk", host: "192.0.2.10",
 		files:   &files.Client{},
 		fileDir: "/root", fileHome: "/root", exited: ui.NewSignal(false),
-		tree: dirtree.New()}
+		tree: dirtree.New(true)}
 	menuTab.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
 	menuTab.tree.SetChildren("/", []string{"etc", "home", "root", "usr", "var"})
 	a.tabs.Set([]*tab{menuTab})
@@ -658,7 +659,7 @@ func TestUIShots(t *testing.T) {
 		3: {"刷新间隔", "进程表行数", "历史图点数"},
 		4: {"跟随终端 cd", "显示隐藏文件", "下载默认目录", "传输完成提示", "并行传输数"},
 		5: {"危险命令确认", "关闭窗口确认", "关闭标签确认"},
-		6: {"版本", "检查更新", "打开配置目录"},
+		6: {"版本", "检查更新", "打开配置目录", "开源许可", "查看许可"},
 	} {
 		a.setPage.Set(page)
 		shot(t, "settings-"+setPages[page], a.settingsWindowView, 660, 660, want...)
@@ -691,6 +692,14 @@ func TestUIShots(t *testing.T) {
 	shot(t, "update-downloading", a.settingsWindowView, 760, 760, "正在下载", "42%", "取消下载")
 	a.upd.open.Set(false)
 	a.upd.status.Set("idle")
+	a.openLicenses()
+	if a.licenseEditor == nil || !a.licenseEditor.ReadOnly ||
+		!strings.Contains(a.licenseEditor.Buffer.String(), "MIT License") ||
+		!strings.Contains(a.licenseEditor.Buffer.String(), "第三方许可") {
+		t.Error("许可弹窗应只读展示内嵌全文")
+	}
+	shot(t, "licenses", a.settingsWindowView, 760, 760, "开源许可", "复制", "关闭")
+	a.licenseOpen.Set(false)
 	a.setPage.Set(0)
 	// 连接中：工具栏转圈 + 名字，拨号期间不像没反应；底栏等标签建好一起出现。
 	a.connecting.Set([]string{"hk"})
@@ -1160,7 +1169,7 @@ func TestFileTableFillsHeight(t *testing.T) {
 	ft := &tab{id: "tf", title: "hk", host: "192.0.2.10",
 		files:   &files.Client{},
 		fileDir: "/", fileHome: "/root", exited: ui.NewSignal(false),
-		tree: dirtree.New()}
+		tree: dirtree.New(true)}
 	ft.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
 	dirs := make([]string, 0, 40)
 	for i := 1; i <= 40; i++ {

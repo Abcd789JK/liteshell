@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 var monitorIntervals = []int{0, 1, 2, 3, 5}
@@ -394,6 +395,7 @@ func (a *app) settingsWindowView() {
 	})
 	a.alertsSet.mount()
 	a.updateDialog()
+	a.licenseDialog()
 }
 
 // setRow 一行设置：标签在控件上方左对齐小字，和连接表单同规格；
@@ -609,6 +611,48 @@ func (a *app) setPageAbout() {
 			if err := mygo.Shell.OpenPath(filepath.Dir(a.settingsPath)); err != nil {
 				a.alertsSet.errorRaw("打开失败", errHuman, err.Error())
 			}
+		})
+	})
+	setRow("开源许可", "LiteShell 与第三方组件的许可全文。", func() {
+		ui.Button("查看许可").Style(btn).OnClick(a.openLicenses)
+	})
+}
+
+// openLicenses 打开内嵌许可全文；编辑器状态懒建，之后复用。
+func (a *app) openLicenses() {
+	if a.licenseEditor == nil {
+		buf := editor.NewBuffer(a.licenseText)
+		buf.SetLanguage(editor.LanguageFor("licenses.md"))
+		a.licenseEditor = &editor.State{
+			Buffer: buf, ReadOnly: true, SoftWrap: true,
+			LineNumbers: editor.LineNumbersOff, NoFolding: true, NoActiveLine: true,
+			KeepScrollbars: true, Font: editor.Font{Size: textBody}, LineHeight: 1.5,
+			Theme: vscodeEditorTheme(), RenderFindBar: vscodeFindBar,
+			NoStickyScroll: true, Label: "开源许可全文",
+		}
+	}
+	a.licenseEditor.SetScrollY(0)
+	a.licenseOpen.Set(true)
+}
+
+// licenseDialog 许可全文弹窗，挂在设置窗口；只读可选中复制、Ctrl+F 查找。
+func (a *app) licenseDialog() {
+	ui.Dialog(a.licenseOpen, func(panel ui.Element) {
+		panel.Style(dlgPanel, s.Width(620), s.MaxWidth(s.Percent(94)),
+			s.Height(560), s.MaxHeight(s.Percent(96)))
+		ui.Row().Style(s.Gap(space4), s.Align(s.Center)).Children(func() {
+			ui.Text("开源许可").Style(dlgTitle, s.Grow(1))
+			copyBtn(a.licenseText)
+		})
+		ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Background(cPanel),
+			s.Radius(radiusPanel), s.BorderWidth(1), s.BorderColor(cBorder)).Children(func() {
+			if a.licenseEditor != nil {
+				editor.View(a.licenseEditor).Style(s.Grow(1), s.Width(s.Fill), s.Padding(space2, 0)).Focus()
+			}
+		})
+		dlgFooter(func() {
+			ui.Button("关闭").Style(dlgBtn).AutoFocus().
+				OnClick(func() { a.licenseOpen.Set(false) })
 		})
 	})
 }

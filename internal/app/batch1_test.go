@@ -188,7 +188,7 @@ func TestLoadTreeChildrenNewGenNotBlockedByOld(t *testing.T) {
 	f := &fakeFilesBuilder{release: make(chan struct{})} // 不放行，旧加载一直在飞
 	installFakeBuilder(t, f)
 	tb := fakeExitedTab()
-	tb.tree = dirtree.New()
+	tb.tree = dirtree.New(true)
 	a.tabs.Set([]*tab{tb})
 	a.activeTab.Set(tb.id)
 	a.loadTreeChildren(tb, "/root")

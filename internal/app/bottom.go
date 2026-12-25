@@ -290,7 +290,7 @@ func (a *app) treePane() {
 				if a.treeList != lst || t.tree == nil {
 					return
 				}
-				cur := dirtree.VisibleAncestor(t.fileDir)
+				cur := dirtree.VisibleAncestor(a.getSettings().ShowHiddenFiles, t.fileDir)
 				if a.treeSel != "" {
 					cur = a.treeSel
 				}
@@ -318,7 +318,7 @@ func (a *app) treeRowView(t *tab, r dirtree.Row) {
 	}
 	row := ui.Row().Style(s.Dynamic(func() s.Attr {
 		a.treeVer.Get() // 右键选中变化靠 treeVer 通知
-		current := dirtree.VisibleAncestor(a.filePath.Get())
+		current := dirtree.VisibleAncestor(a.getSettings().ShowHiddenFiles, a.filePath.Get())
 		if a.treeSel != "" {
 			current = a.treeSel
 		}
@@ -448,7 +448,7 @@ func (a *app) treeKey(k ui.KeyEvent) bool {
 	rows := t.tree.Rows()
 	cur := a.treeCursor.Peek()
 	if cur == "" {
-		cur = dirtree.VisibleAncestor(t.fileDir)
+		cur = dirtree.VisibleAncestor(a.getSettings().ShowHiddenFiles, t.fileDir)
 		if a.treeSel != "" {
 			cur = a.treeSel
 		}
@@ -494,8 +494,14 @@ func (a *app) syncTree(t *tab) {
 	if t == nil || t.snapshot().sess == nil || t.fileDir == "" {
 		return
 	}
+	showHidden := a.getSettings().ShowHiddenFiles
+	if !showHidden && a.treeSel != "" && dirtree.VisibleAncestor(false, a.treeSel) != a.treeSel {
+		a.treeSel = "" // 隐藏目录已不进树，右键选中态别留着压住当前目录高亮
+	}
 	if t.tree == nil {
-		t.tree = dirtree.New()
+		t.tree = dirtree.New(showHidden)
+	} else {
+		t.tree.SetShowHidden(showHidden)
 	}
 	for _, p := range t.tree.EnsureAncestors(t.fileDir) {
 		a.loadTreeChildren(t, p)
