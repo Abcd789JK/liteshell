@@ -228,7 +228,7 @@ func reconnectErrorText(err error, detail string) string {
 		return "已取消信任主机密钥。"
 	}
 	if errors.Is(err, knownhosts.ErrMismatch) {
-		return "主机密钥变了，已拒绝连接。"
+		return "主机密钥变了，未更新指纹，已取消连接。"
 	}
 	var de *dialError
 	if errors.As(err, &de) {

@@ -78,7 +78,7 @@ func TestVerifyMismatchAlwaysRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := s.Verify("example.com:22", "SHA256:bbb", func(string, string) bool {
-		t.Fatal("指纹变了不该给确认机会")
+		t.Fatal("Verify 本身不该问，更新确认交上层弹窗")
 		return true
 	})
 	if !errors.Is(err, ErrMismatch) {

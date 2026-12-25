@@ -1,4 +1,4 @@
-// Package knownhosts 存主机密钥指纹，首次确认、变了拒绝。
+// Package knownhosts 存主机密钥指纹，首次确认、变了由用户确认是否更新。
 package knownhosts
 
 import (
@@ -24,7 +24,7 @@ const (
 var (
 	// ErrRejected 是用户拒绝了首次连接的主机密钥。
 	ErrRejected = errors.New("已取消连接")
-	// ErrMismatch 是主机密钥和保存的对不上。
+	// ErrMismatch 是主机密钥和保存的对不上，且用户没有确认更新。
 	ErrMismatch = errors.New("主机密钥变了，已拒绝连接")
 )
 
@@ -112,6 +112,37 @@ func (s *Store) Saved(hostport string) (string, bool) {
 // ErrMismatch 不覆写（两连接同未知主机后确认者被拒）；写前重读磁盘
 // 合并，多实例各写不同主机不互相丢。confirm 弹窗期间不持锁。
 func (s *Store) Record(hostport, fingerprint string) error {
+	return s.update(func(keys map[string]string) (bool, error) {
+		if saved, ok := keys[hostport]; ok {
+			if saved != fingerprint {
+				return false, ErrMismatch
+			}
+			return false, nil
+		}
+		keys[hostport] = fingerprint
+		return true, nil
+	})
+}
+
+// Replace 把用户在弹窗里看到的旧指纹换成新指纹并原子落盘。
+// 磁盘上已是新指纹直接放行；已变成第三个指纹则拒绝，避免盖掉刚更新的记录。
+func (s *Store) Replace(hostport, oldFingerprint, fingerprint string) error {
+	return s.update(func(keys map[string]string) (bool, error) {
+		saved, ok := keys[hostport]
+		switch {
+		case ok && saved == fingerprint:
+			return false, nil
+		case !ok || saved != oldFingerprint:
+			return false, ErrMismatch
+		}
+		keys[hostport] = fingerprint
+		return true, nil
+	})
+}
+
+// update 写前重读磁盘合并，多实例各写不同主机不互相丢；
+// apply 返回是否需要落盘。弹窗确认期间不持锁，落盘才进这里。
+func (s *Store) update(apply func(keys map[string]string) (bool, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.broken {
@@ -133,22 +164,19 @@ func (s *Store) Record(hostport, fingerprint string) error {
 	default:
 		return err
 	}
-	if saved, ok := keys[hostport]; ok {
-		if saved != fingerprint {
-			s.keys, s.extra = keys, extra
-			return ErrMismatch
-		}
+	changed, err := apply(keys)
+	if err != nil || !changed {
 		s.keys, s.extra = keys, extra
-		return nil
+		return err
 	}
-	merged := make(map[string]json.RawMessage, len(extra)+len(keys)+1)
+	merged := make(map[string]json.RawMessage, len(extra)+len(keys))
 	for host, v := range extra {
 		merged[host] = v
 	}
 	for host, fp := range keys {
 		merged[host], _ = json.Marshal(fp)
+		delete(extra, host)
 	}
-	merged[hostport], _ = json.Marshal(fingerprint)
 	out, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return err
@@ -156,13 +184,11 @@ func (s *Store) Record(hostport, fingerprint string) error {
 	if err := configfile.WriteAtomic(s.path, append(out, '\n')); err != nil {
 		return err
 	}
-	keys[hostport] = fingerprint
-	delete(extra, hostport)
 	s.keys, s.extra = keys, extra
 	return nil
 }
 
-// Verify 核对指纹：对上放行，第一次问 confirm 后保存，变了直接拒绝。
+// Verify 核对指纹：对上放行，第一次问 confirm 后保存，变了返回 ErrMismatch 交上层问用户。
 func (s *Store) Verify(hostport, fingerprint string, confirm func(hostport, fingerprint string) bool) error {
 	switch s.Check(hostport, fingerprint) {
 	case Match:

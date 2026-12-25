@@ -324,26 +324,40 @@ func recoverPanic(where string) {
 	}
 }
 
-// verifyHostKey 首次连接弹窗确认指纹，变了警告并拒绝。
+// verifyHostKey 首次连接弹窗确认指纹；变了让用户选取消或更新新指纹并继续连接。
 func (a *app) verifyHostKey(hostport, fingerprint string) error {
 	err := a.known.Verify(hostport, fingerprint, func(hostport, fingerprint string) bool {
 		return a.alertsMain.ask(&alertReq{
 			kind: alertHostKey, title: "首次连接", fp: fingerprint,
 			body:    hostport,
-			detail:  "和服务器上核对一致再信任，确认后保存，以后变了会拒绝连接。",
+			detail:  "和服务器上核对一致再信任，确认后保存，以后变了会先停下来让你确认是否更新。",
 			buttons: []alertButton{{label: "取消"}, {label: "信任并连接", primary: true}},
 		}) == 1
 	})
-	if errors.Is(err, knownhosts.ErrMismatch) {
-		oldFP, _ := a.known.Saved(hostport)
-		a.alertsMain.enqueue(&alertReq{
-			kind: alertMismatch, title: "主机密钥变了",
-			fp: fingerprint, oldFP: oldFP, body: hostport + " 的指纹和保存的对不上，已拒绝连接。",
-			detail:  "如果服务器确实重装过，删掉配置目录里的 known_hosts.json 里对应条目再连。",
-			buttons: []alertButton{{label: "知道了", primary: true}},
-		})
+	if !errors.Is(err, knownhosts.ErrMismatch) {
+		return err
 	}
-	return err
+	oldFP, ok := a.known.Saved(hostport)
+	if ok && oldFP == fingerprint {
+		return nil // 另一条连接刚更新成同一指纹
+	}
+	if !ok {
+		return err
+	}
+	if a.alertsMain.ask(&alertReq{
+		kind: alertMismatch, title: "主机密钥变了",
+		fp: fingerprint, oldFP: oldFP, body: hostport + " 的指纹和保存的对不上。",
+		detail:  "确认服务器确实重装、换机或 IP 已给新机器后，更新为现在的指纹并继续连接。不是你改的就取消连接。",
+		buttons: []alertButton{{label: "取消连接"}, {label: "更新指纹并连接", danger: true}},
+	}) != 1 {
+		return err
+	}
+	if err := a.known.Replace(hostport, oldFP, fingerprint); err != nil {
+		a.alertsMain.errorRaw("更新主机密钥失败",
+			"新指纹没保存，已取消连接。可以重新连接再试一次。", err.Error())
+		return knownhosts.ErrMismatch
+	}
+	return nil
 }
 
 func (a *app) nextTabID() string {

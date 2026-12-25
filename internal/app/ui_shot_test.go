@@ -832,18 +832,18 @@ func TestUIShots(t *testing.T) {
 	fp := "SHA256:vmj5rxibyv9ui485dp5bN83ymoP3VgPgWj0123456789abcd"
 	a.alertsMain.current = &alertReq{kind: alertHostKey, title: "首次连接",
 		body: "192.0.2.10:22", fp: fp,
-		detail:  "和服务器上核对一致再信任，确认后保存，以后变了会拒绝连接。",
+		detail:  "和服务器上核对一致再信任，确认后保存，以后变了会先停下来让你确认是否更新。",
 		buttons: []alertButton{{label: "取消"}, {label: "信任并连接", primary: true}}}
 	a.alertsMain.open.Set(true)
 	shot(t, "hostkey", a.view, 900, 700, "首次连接", "192.0.2.10:22", "主机密钥指纹", fp, "复制", "取消", "信任并连接")
 	a.alertsMain.open.Set(false)
 	a.alertsMain.current = &alertReq{kind: alertMismatch, title: "主机密钥变了",
-		body: "192.0.2.10:22 的指纹和保存的对不上，已拒绝连接。", fp: fp,
+		body: "192.0.2.10:22 的指纹和保存的对不上。", fp: fp,
 		oldFP:   "SHA256:oldoldoldoldoldoldoldoldoldoldoldoldold00",
-		detail:  "如果服务器确实重装过，删掉配置目录里的 known_hosts.json 里对应条目再连。",
-		buttons: []alertButton{{label: "知道了", primary: true}}}
+		detail:  "确认服务器确实重装、换机或 IP 已给新机器后，更新为现在的指纹并继续连接。不是你改的就取消连接。",
+		buttons: []alertButton{{label: "取消连接"}, {label: "更新指纹并连接", danger: true}}}
 	a.alertsMain.open.Set(true)
-	shot(t, "hostkey-mismatch", a.view, 900, 700, "主机密钥变了", "保存的指纹", "现在的指纹", fp, "知道了")
+	shot(t, "hostkey-mismatch", a.view, 900, 700, "主机密钥变了", "保存的指纹", "现在的指纹", fp, "取消连接", "更新指纹并连接")
 	a.alertsMain.open.Set(false)
 	// 错误弹窗：人话正文 + 原始错误块 + 复制。
 	a.alertsMain.current = &alertReq{kind: alertError, title: "连不上 192.0.2.10:22",
