@@ -4,6 +4,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -25,51 +26,105 @@ func (a *app) getSettings() settings.Settings {
 	return a.settings
 }
 
-// updateSettings 改设置、落盘、即时生效。settings.json 是坏的就不覆盖，
-// 改动只在本机这次运行生效（设置窗口里有说明）。
+// settingsSaveDelay 设置落盘防抖：拖列宽/分隔条这类高频改动合并成一次写。
+const settingsSaveDelay = 400 * time.Millisecond
+
+// updateSettings 改设置、即时生效，落盘防抖合并。settings.json 是坏的
+// 就不覆盖，改动只在本机这次运行生效（设置窗口里有说明）。
 func (a *app) updateSettings(fn func(*settings.Settings)) {
-	// 持锁落盘：状态更新与写盘同序，并发改设置不旧快照后写。
 	a.setMu.Lock()
+	prev := a.settings
 	fn(&a.settings)
 	a.settings.Sanitize()
 	cur := a.settings
+	if reflect.DeepEqual(prev, cur) {
+		a.setMu.Unlock()
+		return
+	}
 	if !a.settingsBroken {
-		if a.changedOnDisk(a.settingsPath, a.setStamp) {
-			a.alertsSet.error("设置已被其他实例修改", "为防互相覆盖本次没落盘。关掉多余的 LiteShell 窗口后重启再改。")
-		} else if err := cur.Save(a.settingsPath); err != nil {
-			a.alertsSet.errorRaw("保存设置失败", errHuman, err.Error())
-		} else {
-			a.setStamp = stampOf(a.settingsPath)
+		a.setDirty = true
+		if a.setSaveTimer != nil {
+			a.setSaveTimer.Stop()
 		}
+		a.setSaveTimer = time.AfterFunc(settingsSaveDelay, a.flushSettings)
 	}
 	a.setMu.Unlock()
 	a.setVer.Set(a.setVer.Peek() + 1)
-	a.applySettings(cur)
+	a.applySettingsDiff(prev, cur)
 }
 
-// applySettings 把设置用到界面上，主线程调用。
-func (a *app) applySettings(cur settings.Settings) {
-	switch cur.Theme {
-	case settings.ThemeLight:
-		mygo.Theme.SetSource(mygo.ThemeLight)
-	case settings.ThemeDark:
-		mygo.Theme.SetSource(mygo.ThemeDark)
-	default:
-		mygo.Theme.SetSource(mygo.ThemeSystem)
+// flushSettings 立即落盘待存设置（防抖到时、关窗、存窗口状态时调用）。
+func (a *app) flushSettings() {
+	a.setMu.Lock()
+	if a.setSaveTimer != nil {
+		a.setSaveTimer.Stop()
+		a.setSaveTimer = nil
 	}
-	a.refreshWindowBG()
-	for _, t := range a.tabs.Peek() {
-		if t.term != nil {
-			t.term.SetFont(a.termFont())
-			t.term.SetCopyOnSelect(copyOnSelect(cur))
-			t.term.SetRightClick(rightClick(cur))
+	if !a.setDirty || a.settingsBroken {
+		a.setDirty = false
+		a.setMu.Unlock()
+		return
+	}
+	a.setDirty = false
+	cur := a.settings
+	if a.changedOnDisk(a.settingsPath, a.setStamp) {
+		a.setMu.Unlock()
+		a.alertsSet.error("设置已被其他实例修改", "为防互相覆盖本次没落盘。关掉多余的 LiteShell 窗口后重启再改。")
+		return
+	}
+	err := cur.Save(a.settingsPath)
+	if err == nil {
+		a.setStamp = stampOf(a.settingsPath)
+	}
+	a.setMu.Unlock()
+	if err != nil {
+		a.alertsSet.errorRaw("保存设置失败", errHuman, err.Error())
+	}
+}
+
+// applySettings 启动时全量应用。
+func (a *app) applySettings(cur settings.Settings) {
+	a.applySettingsDiff(settings.Settings{Theme: "\x00"}, cur)
+	a.showFiles()
+}
+
+// applySettingsDiff 只应用变了的域：改列宽不再遍历标签/重建主题/刷文件表。
+func (a *app) applySettingsDiff(prev, cur settings.Settings) {
+	if prev.Theme != cur.Theme {
+		switch cur.Theme {
+		case settings.ThemeLight:
+			mygo.Theme.SetSource(mygo.ThemeLight)
+		case settings.ThemeDark:
+			mygo.Theme.SetSource(mygo.ThemeDark)
+		default:
+			mygo.Theme.SetSource(mygo.ThemeSystem)
+		}
+		a.refreshWindowBG()
+	}
+	fontChanged := prev.TerminalFontFamily != cur.TerminalFontFamily ||
+		prev.TerminalFontSize != cur.TerminalFontSize
+	if fontChanged || prev.CopyOnSelect != cur.CopyOnSelect ||
+		prev.RightClickPaste != cur.RightClickPaste {
+		for _, t := range a.tabs.Peek() {
+			if t.term != nil {
+				if fontChanged {
+					t.term.SetFont(a.termFont())
+				}
+				t.term.SetCopyOnSelect(copyOnSelect(cur))
+				t.term.SetRightClick(rightClick(cur))
+			}
 		}
 	}
-	a.applyScheme(cur)
+	if prev.Theme != cur.Theme || prev.TerminalScheme != cur.TerminalScheme ||
+		prev.SchemeFollowAppearance != cur.SchemeFollowAppearance {
+		a.applyScheme(cur)
+	}
 	if a.followCd.Peek() != cur.FollowCd {
 		a.followCd.Set(cur.FollowCd)
 	}
-	a.showFiles() // 显示隐藏文件开关立刻反映到文件表
+	if prev.ShowHiddenFiles != cur.ShowHiddenFiles {
+		a.showFiles() // 显示隐藏文件开关立刻反映到文件表
+	}
 }
 
 // effectiveScheme 当前实际用的配色：跟随外观时浅色外观换浅色配色。
@@ -737,6 +792,7 @@ func (a *app) saveWindowState() {
 		}
 		s.Window.LeftW, s.Window.BottomH, s.Window.TreeW = leftW, bottomH, treeW
 	})
+	a.flushSettings() // 关窗路径不等防抖
 }
 
 // trackWindow 记录非最大化时的窗口 bounds，最大化关闭后恢复的是这个大小；

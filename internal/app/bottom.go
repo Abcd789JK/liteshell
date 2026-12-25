@@ -1095,6 +1095,9 @@ func (a *app) clearTransferUndo() {
 	})
 }
 
+// maxActiveTransfers 排队+进行中传输上限。
+const maxActiveTransfers = 200
+
 // transferJob 一条传输的身份与取消/重试入口。tab+gen 是入队时
 // 的会话身份；执行时按当前快照注入客户端，不捕获旧 fc/sess。
 type transferJob struct {
@@ -1118,7 +1121,26 @@ func (a *app) queueTransfer(t *tab, expectGen int64, dir transfers.Direction, na
 	if expectGen > 0 {
 		snap.gen = expectGen
 	}
+	// 排队+进行中上限：超了记一条失败并走 done，不静默丢、不无限起 goroutine。
+	a.transferJobsMu.Lock()
+	active := 0
+	for _, rec := range a.transfers.List() {
+		if rec.Status == transfers.Queued || rec.Status == transfers.Running {
+			active++
+		}
+	}
+	if active >= maxActiveTransfers {
+		id := a.transfers.StartQueued(dir, name, local, remote, size)
+		a.transferJobsMu.Unlock()
+		err := fmt.Errorf("排队和进行中的传输已达上限 %d 条，等完成一些再添加", maxActiveTransfers)
+		a.finishTransfer(id, err)
+		if done != nil {
+			done(err)
+		}
+		return
+	}
 	id := a.transfers.StartQueued(dir, name, local, remote, size)
+	a.transferJobsMu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	a.transferJobsMu.Lock()
 	if a.transferJobs == nil {

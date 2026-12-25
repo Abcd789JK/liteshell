@@ -67,12 +67,37 @@ func (t *Tree) SetChildren(dir string, names []string) {
 	for i, k := range list {
 		kids[i] = k.full
 	}
-	t.rows = nil
 	n := t.get(dir)
+	if n.loaded && slices.Equal(n.children, kids) {
+		return // 没变不失效行缓存
+	}
+	// 消失的子目录连同后代一起回收，存活的保留展开/加载状态。
+	if len(n.children) > 0 {
+		keep := make(map[string]bool, len(kids))
+		for _, k := range kids {
+			keep[k] = true
+		}
+		for _, old := range n.children {
+			if !keep[old] {
+				t.dropSubtree(old)
+			}
+		}
+	}
+	t.rows = nil
 	n.children = kids
 	n.loaded = true
 	for _, k := range kids {
 		t.get(k)
+	}
+}
+
+// dropSubtree 删节点及全部后代。
+func (t *Tree) dropSubtree(p string) {
+	if n, ok := t.nodes[p]; ok {
+		for _, k := range n.children {
+			t.dropSubtree(k)
+		}
+		delete(t.nodes, p)
 	}
 }
 
@@ -117,16 +142,19 @@ func (t *Tree) EnsureAncestors(dir string) []string {
 	}
 	var chain []string
 	for p := target; ; p = path.Dir(p) {
-		chain = append([]string{p}, chain...)
+		chain = append(chain, p)
 		if p == "/" {
 			break
 		}
 	}
-	t.rows = nil
+	slices.Reverse(chain)
 	var need []string
 	for _, p := range chain {
 		n := t.get(p)
-		n.expanded = true
+		if !n.expanded {
+			n.expanded = true
+			t.rows = nil // 真变了才失效，重复 syncTree 不重摊平
+		}
 		if !n.loaded {
 			need = append(need, p)
 		}

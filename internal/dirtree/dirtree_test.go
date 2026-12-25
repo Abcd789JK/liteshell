@@ -163,3 +163,35 @@ func TestShowHiddenDirs(t *testing.T) {
 		t.Fatalf("重新打开显示隐藏应恢复缓存的隐藏行: %v", paths(tr.Rows()))
 	}
 }
+
+func TestSetChildrenDropsVanishedSubtree(t *testing.T) {
+	tr := New(false)
+	tr.SetChildren("/", []string{"keep", "gone"})
+	tr.Toggle("/keep")
+	tr.SetChildren("/keep", []string{"sub"})
+	tr.Toggle("/gone")
+	tr.SetChildren("/gone", []string{"deep"})
+	tr.SetChildren("/", []string{"keep"})
+	if _, ok := tr.nodes["/gone"]; ok {
+		t.Fatal("消失目录节点应回收")
+	}
+	if _, ok := tr.nodes["/gone/deep"]; ok {
+		t.Fatal("消失目录后代应回收")
+	}
+	if n := tr.nodes["/keep"]; n == nil || !n.expanded || !n.loaded {
+		t.Fatalf("存活目录状态应保留: %+v", n)
+	}
+	// 相同子目录重复 SetChildren 不失效行缓存。
+	rows := tr.Rows()
+	tr.SetChildren("/", []string{"keep"})
+	if &tr.Rows()[0] != &rows[0] {
+		t.Fatal("无变化 SetChildren 不应重摊平")
+	}
+	// 祖先已展开时重复 EnsureAncestors 不失效行缓存。
+	tr.EnsureAncestors("/keep/sub")
+	rows = tr.Rows()
+	tr.EnsureAncestors("/keep/sub")
+	if &tr.Rows()[0] != &rows[0] {
+		t.Fatal("无变化 EnsureAncestors 不应重摊平")
+	}
+}

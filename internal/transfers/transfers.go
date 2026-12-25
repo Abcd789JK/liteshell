@@ -4,6 +4,7 @@ package transfers
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -235,7 +236,9 @@ func (r *Registry) ClearFinished() []Record {
 	return removed
 }
 
-// Restore 把 ClearFinished 清掉的记录放回（撤销），已存在的 ID 不重复加。
+// Restore 把 ClearFinished 清掉的记录放回（撤销）：已存在或入参内
+// 重复的 ID 不重复加，按 ID 倒序保持最新在前，总数仍封顶 200
+// （先淘汰最旧已结束，排队/进行中不淘汰）。
 func (r *Registry) Restore(records []Record) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -245,9 +248,32 @@ func (r *Registry) Restore(records []Record) {
 	}
 	for i := range records {
 		if !seen[records[i].ID] {
+			seen[records[i].ID] = true
 			rec := records[i]
 			r.records = append(r.records, &rec)
 		}
+	}
+	slices.SortStableFunc(r.records, func(a, b *Record) int {
+		switch {
+		case a.ID > b.ID:
+			return -1
+		case a.ID < b.ID:
+			return 1
+		}
+		return 0
+	})
+	for len(r.records) > 200 {
+		idx := -1
+		for i := len(r.records) - 1; i >= 0; i-- {
+			if st := r.records[i].Status; st == Done || st == Failed || st == Cancelled {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		r.records = append(r.records[:idx], r.records[idx+1:]...)
 	}
 }
 

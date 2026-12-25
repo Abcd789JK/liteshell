@@ -181,11 +181,24 @@ func SortBy(entries []Entry, key SortKey, desc bool) {
 		}
 		return cmp
 	})
-	sorted := make([]Entry, n)
-	for i, j := range idx {
-		sorted[i] = entries[j]
+	// 按 idx 原地置换，省一整份 Entry 拷贝；idx 负数标记已归位。
+	for i := range idx {
+		if idx[i] < 0 || idx[i] == i {
+			continue
+		}
+		tmp := entries[i]
+		j := i
+		for {
+			src := idx[j]
+			idx[j] = -1
+			if src == i {
+				entries[j] = tmp
+				break
+			}
+			entries[j] = entries[src]
+			j = src
+		}
 	}
-	copy(entries, sorted)
 }
 
 func compareInt64(a, b int64) int {
@@ -205,11 +218,16 @@ func FilterEntries(entries []Entry, query string) []Entry {
 	if q == "" {
 		return entries
 	}
-	out := make([]Entry, 0, len(entries))
-	for _, e := range entries {
+	// 先收下标再按命中数精确分配，少命中时不按整目录预分配。
+	idx := make([]int, 0, len(entries))
+	for i, e := range entries {
 		if textfold.ContainsFold(e.Name, q) {
-			out = append(out, e)
+			idx = append(idx, i)
 		}
+	}
+	out := make([]Entry, len(idx))
+	for i, j := range idx {
+		out[i] = entries[j]
 	}
 	return out
 }
@@ -340,12 +358,14 @@ type Client struct {
 	once     sync.Once
 	cerr     error
 
-	mu       sync.Mutex
-	cache    map[string]dirCacheEntry
-	order    []string
-	inflight map[string]*dirCall
-	gen      map[string]uint64
-	now      func() time.Time
+	mu           sync.Mutex
+	cache        map[string]dirCacheEntry
+	cacheEntries int
+	order        []string // LRU，尾部最近用
+	inflight     map[string]*dirCall
+	calls        map[string]int // 在途列目录数（含被 fresh 顶替的旧请求）
+	gen          map[string]uint64
+	now          func() time.Time
 }
 
 type dirCacheEntry struct {
@@ -363,13 +383,15 @@ type dirCall struct {
 
 // 目录缓存 30 秒；增删改/上传等写操作按目录失效，手动刷新走 ListFresh。
 const (
-	dirCacheTTL = 30 * time.Second
-	dirCacheMax = 128
+	dirCacheTTL        = 30 * time.Second
+	dirCacheMax        = 128
+	dirCacheEntriesMax = 100000 // 全部缓存目录合计条目上限
 )
 
 func newClient(c *sftp.Client) *Client {
 	return &Client{c: c, cache: map[string]dirCacheEntry{},
-		inflight: map[string]*dirCall{}, gen: map[string]uint64{}, now: time.Now}
+		inflight: map[string]*dirCall{}, calls: map[string]int{},
+		gen: map[string]uint64{}, now: time.Now}
 }
 
 // New 在已有 SSH 连接上开 SFTP，不二次登录。
@@ -513,6 +535,53 @@ func (c *Client) List(dir string) ([]Entry, error) { return c.list(dir, false) }
 // ListFresh 跳过缓存真列一遍并更新缓存（手动刷新、跟随 cd 用）。
 func (c *Client) ListFresh(dir string) ([]Entry, error) { return c.list(dir, true) }
 
+// removeCacheLocked 删缓存并同步 order 与条目计数，调用方持 mu。
+func (c *Client) removeCacheLocked(dir string) {
+	if e, ok := c.cache[dir]; ok {
+		c.cacheEntries -= len(e.entries)
+		delete(c.cache, dir)
+	}
+	for i, d := range c.order {
+		if d == dir {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			break
+		}
+	}
+}
+
+// touchCacheLocked 把 dir 挪到 LRU 尾部，调用方持 mu。
+func (c *Client) touchCacheLocked(dir string) {
+	for i, d := range c.order {
+		if d == dir {
+			c.order = append(append(c.order[:i], c.order[i+1:]...), dir)
+			return
+		}
+	}
+	c.order = append(c.order, dir)
+}
+
+// insertCacheLocked 入缓存并按目录数/总条目双上限淘汰最旧，调用方持 mu。
+func (c *Client) insertCacheLocked(dir string, entries []Entry) {
+	if len(entries) > dirCacheEntriesMax {
+		return // 单目录超总预算不缓存
+	}
+	c.removeCacheLocked(dir)
+	c.cache[dir] = dirCacheEntry{entries: slices.Clone(entries), at: c.now()}
+	c.cacheEntries += len(entries)
+	c.touchCacheLocked(dir)
+	for len(c.order) > dirCacheMax || c.cacheEntries > dirCacheEntriesMax {
+		c.removeCacheLocked(c.order[0])
+	}
+}
+
+// pruneGenLocked 没有在途请求时 gen 没用了，删掉防唯一路径无限积累。
+func (c *Client) pruneGenLocked(dir string) {
+	if c.calls[dir] == 0 {
+		delete(c.calls, dir)
+		delete(c.gen, dir)
+	}
+}
+
 // Cached 只看缓存有没有（界面判断要不要出加载态），不发请求。
 func (c *Client) Cached(dir string) ([]Entry, bool) {
 	dir = path.Clean(dir)
@@ -523,9 +592,11 @@ func (c *Client) Cached(dir string) ([]Entry, bool) {
 		return nil, false
 	}
 	if c.now().Sub(e.at) >= dirCacheTTL {
-		delete(c.cache, dir)
+		c.removeCacheLocked(dir)
+		c.pruneGenLocked(dir)
 		return nil, false
 	}
+	c.touchCacheLocked(dir)
 	return slices.Clone(e.entries), true
 }
 
@@ -539,11 +610,15 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 		}
 	}()
 	if !fresh {
-		if e, ok := c.cache[dir]; ok && c.now().Sub(e.at) < dirCacheTTL {
-			out := slices.Clone(e.entries)
-			c.mu.Unlock()
-			locked = false
-			return out, nil
+		if e, ok := c.cache[dir]; ok {
+			if c.now().Sub(e.at) < dirCacheTTL {
+				c.touchCacheLocked(dir)
+				out := slices.Clone(e.entries)
+				c.mu.Unlock()
+				locked = false
+				return out, nil
+			}
+			c.removeCacheLocked(dir)
 		}
 	}
 	gen := c.gen[dir]
@@ -557,6 +632,7 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 	}
 	call := &dirCall{done: make(chan struct{}), gen: gen, fresh: fresh}
 	c.inflight[dir] = call
+	c.calls[dir]++
 	c.mu.Unlock()
 	locked = false
 
@@ -572,6 +648,8 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 			if c.inflight[dir] == call {
 				delete(c.inflight, dir)
 			}
+			c.calls[dir]--
+			c.pruneGenLocked(dir)
 			if !doneClosed {
 				close(call.done)
 			}
@@ -586,16 +664,11 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 	if c.inflight[dir] == call {
 		delete(c.inflight, dir)
 	}
+	c.calls[dir]--
 	if err == nil && c.gen[dir] == gen {
-		if _, ok := c.cache[dir]; !ok {
-			c.order = append(c.order, dir)
-		}
-		c.cache[dir] = dirCacheEntry{entries: slices.Clone(entries), at: c.now()}
-		for len(c.order) > dirCacheMax {
-			delete(c.cache, c.order[0])
-			c.order = c.order[1:]
-		}
+		c.insertCacheLocked(dir, entries)
 	}
+	c.pruneGenLocked(dir)
 	close(call.done)
 	doneClosed = true
 	c.mu.Unlock()
@@ -637,8 +710,12 @@ func (c *Client) Invalidate(dir string) {
 	dir = path.Clean(dir)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.cache, dir)
-	c.gen[dir]++
+	c.removeCacheLocked(dir)
+	if c.calls[dir] > 0 {
+		c.gen[dir]++ // 作废在途结果；无在途时不留 gen 记录
+	} else {
+		c.pruneGenLocked(dir)
+	}
 }
 
 // invalidateTree 让 dir、其父目录和全部已缓存子目录失效（递归写用）。
@@ -646,22 +723,26 @@ func (c *Client) invalidateTree(dir string) {
 	dir = path.Clean(dir)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	affected := map[string]bool{dir: true, Parent(dir): true}
 	for cached := range c.cache {
 		if cached == dir || strings.HasPrefix(cached, dir+"/") {
-			delete(c.cache, cached)
-			c.gen[cached]++
+			affected[cached] = true
 		}
 	}
 	// 在途未缓存的子目录也要作废，不然完成后陈旧结果入缓存。
-	for inflight := range c.inflight {
+	for inflight := range c.calls {
 		if inflight == dir || strings.HasPrefix(inflight, dir+"/") {
-			c.gen[inflight]++
+			affected[inflight] = true
 		}
 	}
-	parent := Parent(dir)
-	delete(c.cache, parent)
-	c.gen[parent]++
-	c.gen[dir]++
+	for d := range affected {
+		c.removeCacheLocked(d)
+		if c.calls[d] > 0 {
+			c.gen[d]++
+		} else {
+			c.pruneGenLocked(d)
+		}
+	}
 }
 
 // Exists 远程路径在不在（检查失败也算不在，粗略判断用）。

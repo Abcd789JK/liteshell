@@ -138,6 +138,8 @@ type settingsState struct {
 	settingsPath      string
 	setStamp          fileStamp
 	settingsBroken    bool
+	setDirty          bool
+	setSaveTimer      *time.Timer
 	setWin            *mygo.Window
 	setPage           *ui.Signal[int]
 	setVer            *ui.Signal[int] // 设置变化计数，样式靠它重画
@@ -318,6 +320,10 @@ type filePaneState struct {
 	fileCacheKey    string
 	fileCacheList   []files.Entry
 	fileCacheResult []files.Entry
+	fileViewVer     *ui.Signal[int] // 大目录后台过滤/排序完成通知
+	fileViewSeq     int64
+	fileViewKey     string // 正在后台算的键，空为无
+	fileViewTimer   *time.Timer
 	fileSort        *ui.Signal[int] // 排序字段*2+降序，见 files.SortKey
 	fileOrder       *ui.Signal[ui.SortOrder]
 	fileColLayout   *ui.Signal[ui.TableLayout] // 文件表列宽（拖拽调过才有值）
@@ -685,6 +691,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 			fileNoticeDetail: ui.NewSignal(""),
 			fileReady:        ui.NewSignal(false),
 			fileFilter:       ui.NewSignal(""),
+			fileViewVer:      ui.NewSignal(0),
 			fileSearch:       ui.NewSignal(false),
 			fileSort:         ui.NewSignal(0),
 			fileOrder:        ui.NewSignal(ui.SortOrder{Column: "name"}),

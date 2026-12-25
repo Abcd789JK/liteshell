@@ -314,7 +314,7 @@ func (a *app) fileTableInner(cols []ui.TableColumn) {
 		RowStyle(s.Of(s.BorderWidth(0, 0, 1, 0), s.BorderColor(cDivider),
 			s.Hover(s.Background(cHover))))
 	ui.Dynamic(func() {
-		if len(a.fileEntries()) > 0 || !a.fileReady.Get() {
+		if len(a.fileEntries()) > 0 || !a.fileReady.Get() || a.fileViewKey != "" {
 			return
 		}
 		if q := a.fileFilter.Get(); q != "" {
@@ -329,25 +329,70 @@ func (a *app) fileTableInner(cols []ui.TableColumn) {
 	})
 }
 
-// fileEntries 过滤+排序后的列表，带缓存：列表/过滤/排序没变不重算
-// （表数据函数每帧都可能被框架叫，大目录重排是浪费）。
-func (a *app) fileEntries() []files.Entry {
-	list := a.fileList.Get()
-	key := fmt.Sprintf("%p/%d/%s/%d", list, len(list), a.fileFilter.Get(), a.fileSort.Get())
-	if key == a.fileCacheKey && len(list) == len(a.fileCacheList) &&
-		(len(list) == 0 || &list[0] == &a.fileCacheList[0]) {
-		return a.fileCacheResult
-	}
-	entries := files.FilterEntries(list, a.fileFilter.Get())
+// fileViewSyncMax 不超过这个条目数同步过滤/排序，超过走防抖+后台。
+const fileViewSyncMax = 2000
+
+func computeFileView(list []files.Entry, query string, sortV int) []files.Entry {
+	entries := files.FilterEntries(list, query)
 	if len(entries) > 0 {
 		sorted := make([]files.Entry, len(entries))
 		copy(sorted, entries)
-		v := a.fileSort.Get()
-		files.SortBy(sorted, files.SortKey(v/2), v%2 == 1)
+		files.SortBy(sorted, files.SortKey(sortV/2), sortV%2 == 1)
 		entries = sorted
 	}
-	a.fileCacheKey, a.fileCacheList, a.fileCacheResult = key, list, entries
 	return entries
+}
+
+// fileEntries 过滤+排序后的列表，带缓存：列表/过滤/排序没变不重算。
+// 大目录搜索输入防抖后后台算，期间同列表先给旧结果、新列表先给空，
+// 序号作废过期结果，不在主线程逐键全量过滤排序。
+func (a *app) fileEntries() []files.Entry {
+	if a.fileViewVer != nil {
+		a.fileViewVer.Get()
+	}
+	list := a.fileList.Get()
+	query, sortV := a.fileFilter.Get(), a.fileSort.Get()
+	key := fmt.Sprintf("%p/%d/%s/%d", list, len(list), query, sortV)
+	sameList := len(list) == len(a.fileCacheList) &&
+		(len(list) == 0 || &list[0] == &a.fileCacheList[0])
+	if key == a.fileCacheKey && sameList {
+		return a.fileCacheResult
+	}
+	if len(list) <= fileViewSyncMax {
+		a.fileViewSeq++
+		a.fileViewKey = ""
+		if a.fileViewTimer != nil {
+			a.fileViewTimer.Stop()
+		}
+		entries := computeFileView(list, query, sortV)
+		a.fileCacheKey, a.fileCacheList, a.fileCacheResult = key, list, entries
+		return entries
+	}
+	if a.fileViewKey != key {
+		a.fileViewSeq++
+		seq := a.fileViewSeq
+		a.fileViewKey = key
+		if a.fileViewTimer != nil {
+			a.fileViewTimer.Stop()
+		}
+		a.fileViewTimer = time.AfterFunc(120*time.Millisecond, func() {
+			entries := computeFileView(list, query, sortV)
+			runOnMain(func() {
+				if a.fileViewSeq != seq {
+					return
+				}
+				a.fileViewKey = ""
+				a.fileCacheKey, a.fileCacheList, a.fileCacheResult = key, list, entries
+				if a.fileViewVer != nil {
+					a.fileViewVer.Set(a.fileViewVer.Peek() + 1)
+				}
+			})
+		})
+	}
+	if sameList {
+		return a.fileCacheResult
+	}
+	return nil
 }
 
 func (a *app) openEntry(e files.Entry) {

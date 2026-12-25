@@ -164,6 +164,7 @@ func (a *app) shutdown() {
 	if !a.closed.CompareAndSwap(false, true) {
 		return
 	}
+	a.flushSettings()
 	a.cancelAllTransfers()
 	a.cancelAllOneOffs()
 	for _, t := range a.tabs.Peek() {
