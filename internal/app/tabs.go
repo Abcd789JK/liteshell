@@ -219,11 +219,14 @@ func (a *app) wakeMonitor() { a.wakeMonitorMode(true) }
 func (a *app) wakeMonitorLight() { a.wakeMonitorMode(false) }
 
 func (a *app) wakeMonitorMode(full bool) {
+	if full {
+		a.monFull.Store(true) // 全采永不被已排队的轻采覆盖
+	}
 	if a.monWake == nil {
 		return
 	}
 	select {
-	case a.monWake <- full:
+	case a.monWake <- struct{}{}:
 	default:
 	}
 }

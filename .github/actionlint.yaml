@@ -2,3 +2,9 @@
 self-hosted-runner:
   labels:
     - ubuntu-26.04
+# actionlint 1.7.12 还不认 GitHub 已支持的 concurrency.queue，
+# 只忽略 release.yml 这一条，升级 actionlint 后删掉。
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

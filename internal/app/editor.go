@@ -26,8 +26,9 @@ import (
 // openEditor 双击/右键编辑远程文本文件。
 func (a *app) openEditor(t *tab, e files.Entry) {
 	snap := t.snapshot()
-	fc := t.filesClientFor(snap)
+	fc, release := t.filesClientForAcquire(snap)
 	if fc == nil || e.IsDir {
+		release()
 		return
 	}
 	remote := files.Join(t.fileDir, e.Name)
@@ -39,8 +40,10 @@ func (a *app) openEditor(t *tab, e files.Entry) {
 	}
 	go func() {
 		defer recoverPanic("编辑")
-		defer t.acquireFilesUse(fc)()
-		data, err := fc.ReadFile(remote, textfile.MaxSize)
+		defer release()
+		ctx, cancel := context.WithTimeout(context.Background(), editorSaveTimeout)
+		defer cancel()
+		data, err := fc.ReadFileCtx(ctx, remote, textfile.MaxSize)
 		if err != nil {
 			a.onMainIfCurrent(t, snap, func() {
 				errorDialogRaw("打开失败 "+e.Name, errHuman, err.Error())
@@ -210,13 +213,13 @@ func (ed *editorWin) save(closeAfter bool) {
 			runOnMain(func() { ed.status.Set("保存失败：连接已切换") })
 			return
 		}
-		fc := ed.tab.filesClientFor(snap)
+		fc, release := ed.tab.filesClientForAcquire(snap)
 		if fc == nil {
 			ed.alerts.error("保存失败", "连接已断开，内容还在编辑器里，复制出来再处理。")
 			runOnMain(func() { ed.status.Set("保存失败：连接已断开") })
 			return
 		}
-		defer ed.tab.acquireFilesUse(fc)()
+		defer release()
 		id := ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
 		err := ed.writeWithTimeout(fc, data, ed.baseline)
 		if errors.Is(err, files.ErrRemoteChanged) {
@@ -266,8 +269,8 @@ func (ed *editorWin) save(closeAfter bool) {
 // editorSaveTimeout 编辑器保存上限，服务器假死不无限挂。
 var editorSaveTimeout = 60 * time.Second
 
-// writeWithTimeout 保存带超时：超时毒化并关文件客户端真打断阻塞写，
-// 内容还在编辑器里可重试（新操作会重建 SFTP 客户端）。
+// writeWithTimeout 保存带超时：独占通道随 ctx 超时关闭打断阻塞写，
+// 内容还在编辑器里可重试，不误伤共享客户端。
 func (ed *editorWin) writeWithTimeout(fc *files.Client, data []byte, baseline string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), editorSaveTimeout)
 	defer cancel()
@@ -277,10 +280,9 @@ func (ed *editorWin) writeWithTimeout(fc *files.Client, data []byte, baseline st
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		ed.tab.poisonFiles(fc)
-		fc.Close()
-		<-done // 关通道后写 goroutine 退出，不留悬空
-		return fmt.Errorf("保存超时（%s），已重置文件连接，内容还在编辑器里，请重试", editorSaveTimeout)
+		// 独占通道已由 ctx 超时关闭打断写，不关共享客户端误伤传输。
+		<-done
+		return fmt.Errorf("保存超时（%s），内容还在编辑器里，请重试", editorSaveTimeout)
 	}
 }
 

@@ -25,11 +25,11 @@ func CommandFor(withDisk bool) string {
 		"echo ===LOAD===; cat /proc/loadavg; " +
 		"echo ===UPTIME===; cat /proc/uptime; " + df +
 		"echo ===PAGE===; getconf PAGESIZE 2>/dev/null || echo 4096; " +
-		"echo ===PROC===; awk '{i=index($0,\"(\"); j=length($0); " +
+		// cat 先读，进程中途消失只少一行；awk 直接开文件遇消失进程会 fatal 截断整段。
+		"echo ===PROC===; cat /proc/[0-9]*/stat 2>/dev/null | awk '{i=index($0,\"(\"); j=length($0); " +
 		"while(j>i && substr($0,j,1)!=\")\") j--; " +
 		"split(substr($0,j+2),f,\" \"); " +
-		"if(f[22]>0) print $1, f[20], f[12]+f[13], f[22], substr($0,i+1,j-i-1)}' " +
-		"/proc/[0-9]*/stat 2>/dev/null"
+		"if(f[22]>0) print $1, f[20], f[12]+f[13], f[22], substr($0,i+1,j-i-1)}'"
 }
 
 // Command 全量采样命令（含磁盘），首轮和慢频轮用。

@@ -491,8 +491,9 @@ func dialClient(cfg *Config, via *ssh.Client) (*ssh.Client, string, error) {
 		}))
 	}
 	// 主机密钥弹窗确认期间暂停握手计时，用户想多久都行。
-	pause := make(chan struct{}, 1)
-	resume := make(chan struct{}, 1)
+	// pause/resume 走同一条有序通道：快速校验时两事件背靠背，
+	// 分开两条通道 select 可能先取 resume 再取 pause，计时器被永久停掉。
+	pauseEvents := make(chan bool, 4) // true=暂停 false=恢复
 	fingerprint := ""
 	clientCfg := &ssh.ClientConfig{
 		User:    cfg.User,
@@ -503,8 +504,8 @@ func dialClient(cfg *Config, via *ssh.Client) (*ssh.Client, string, error) {
 			if cfg.VerifyHostKey == nil {
 				return fmt.Errorf("未设置主机密钥校验，拒绝连接")
 			}
-			pause <- struct{}{}
-			defer func() { resume <- struct{}{} }()
+			pauseEvents <- true
+			defer func() { pauseEvents <- false }()
 			return cfg.VerifyHostKey(hostport, fingerprint)
 		},
 	}
@@ -541,6 +542,21 @@ func dialClient(cfg *Config, via *ssh.Client) (*ssh.Client, string, error) {
 	timer := time.NewTimer(cfg.stageTimeout())
 	defer timer.Stop()
 	var pauseStart time.Time
+	paused := false
+	applyPause := func(pause bool) {
+		if pause && !paused {
+			paused = true
+			pauseStart = time.Now()
+			timer.Stop()
+		} else if !pause && paused {
+			paused = false
+			// 确认花的时间不算进总截止，不然确认久了开 shell 只剩 1ms。
+			if !cfg.deadline.IsZero() && !pauseStart.IsZero() {
+				cfg.deadline = cfg.deadline.Add(time.Since(pauseStart))
+			}
+			timer.Reset(cfg.stageTimeout())
+		}
+	}
 	for {
 		select {
 		case r := <-resCh:
@@ -549,16 +565,19 @@ func dialClient(cfg *Config, via *ssh.Client) (*ssh.Client, string, error) {
 				return nil, "", fmt.Errorf("SSH 握手: %w", r.err)
 			}
 			return ssh.NewClient(r.conn, r.chans, r.reqs), fingerprint, nil
-		case <-pause:
-			pauseStart = time.Now()
-			timer.Stop()
-		case <-resume:
-			// 确认花的时间不算进总截止，不然确认久了开 shell 只剩 1ms。
-			if !cfg.deadline.IsZero() && !pauseStart.IsZero() {
-				cfg.deadline = cfg.deadline.Add(time.Since(pauseStart))
-			}
-			timer.Reset(cfg.stageTimeout())
+		case pause := <-pauseEvents:
+			applyPause(pause)
 		case <-timer.C:
+			// 计时与暂停同时就绪时先处理已排队的暂停事件，
+			// 不在弹窗刚出时误报握手超时。
+			select {
+			case pause := <-pauseEvents:
+				applyPause(pause)
+				if paused {
+					continue
+				}
+			default:
+			}
 			conn.Close()
 			return nil, "", fmt.Errorf("SSH 握手: 超时")
 		}

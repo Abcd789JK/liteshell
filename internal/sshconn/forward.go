@@ -7,6 +7,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -180,6 +181,7 @@ func (s *Session) listenForward(r ForwardRule, deadline time.Time, stageCap time
 }
 
 func (s *Session) acceptForward(ln net.Listener, r ForwardRule) {
+	backoff := 50 * time.Millisecond
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -191,9 +193,13 @@ func (s *Session) acceptForward(ln net.Listener, r ForwardRule) {
 			if closed {
 				return
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(backoff)
+			if backoff < 5*time.Second {
+				backoff *= 2
+			}
 			continue
 		}
+		backoff = 50 * time.Millisecond
 		release, ok := s.acquireForward()
 		if !ok {
 			c.Close() // 并发已满，拒绝新连接不堆 goroutine
@@ -271,24 +277,44 @@ func (s *Session) handleForward(c net.Conn, r ForwardRule) {
 }
 
 // proxyConns 双向转发；一方向读完只半关闭对端写端，等另一方向传完，
-// 不然客户端半关闭后服务端的响应会被截断。
+// 不然客户端半关闭后服务端的响应会被截断。空闲超时靠活动时间戳
+// 加看门狗关两端：SSH channel 不支持 deadline，只设 deadline 对它无效。
 func proxyConns(a, b net.Conn) {
+	var activity atomic.Int64
+	activity.Store(time.Now().UnixNano())
+	touch := func() { activity.Store(time.Now().UnixNano()) }
 	done := make(chan struct{}, 2)
-	touch := func() {
-		dl := time.Now().Add(forwardIdleTimeout)
-		a.SetDeadline(dl)
-		b.SetDeadline(dl)
-	}
-	touch()
+	stopWatch := make(chan struct{})
+	go func() {
+		tick := forwardIdleTimeout / 4
+		if tick < 10*time.Millisecond {
+			tick = 10 * time.Millisecond
+		}
+		ticker := time.NewTicker(tick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWatch:
+				return
+			case now := <-ticker.C:
+				if now.Sub(time.Unix(0, activity.Load())) > forwardIdleTimeout {
+					a.Close()
+					b.Close()
+					return
+				}
+			}
+		}
+	}()
 	copyHalf := func(dst, src net.Conn) {
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
-				touch() // 有进展就续空闲期限
+				touch()
 				if _, werr := dst.Write(buf[:n]); werr != nil {
 					break
 				}
+				touch()
 			}
 			if err != nil {
 				break
@@ -302,7 +328,20 @@ func proxyConns(a, b net.Conn) {
 	go copyHalf(a, b)
 	go copyHalf(b, a)
 	<-done
+	// 一方向已结束，另一方向只给有界宽限，不无限占转发槽。
+	grace := forwardIdleTimeout
+	if grace > 30*time.Second {
+		grace = 30 * time.Second
+	}
+	deadline := time.Now().Add(grace).UnixNano()
+	for {
+		old := activity.Load()
+		if old <= deadline || activity.CompareAndSwap(old, deadline) {
+			break
+		}
+	}
 	<-done
+	close(stopWatch)
 }
 
 // socksConnect 处理 SOCKS5 无认证 CONNECT，成功回成功应答并返回目标连接。

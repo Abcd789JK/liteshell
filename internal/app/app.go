@@ -416,8 +416,11 @@ type monitorState struct {
 	monIfaceSel  *ui.Signal[string]
 	monIfaceOpen *ui.Signal[bool]
 	monIfaces    *ui.Signal[[]string]
-	monDraws     []*ui.Element    // 占用条与历史图，数据变时 Repaint
-	monWake      chan bool        // 唤醒监控立即采集：true 全采（切标签），false 轻采（切网卡）
+	monDraws     []*ui.Element // 占用条与历史图，数据变时 Repaint
+	monWake      chan struct{} // 唤醒监控立即采集
+	monFull      atomic.Bool   // 待处理全采唤醒，轻采不覆盖
+	sysInfoSeq   atomic.Int64
+	sysInfoBusy  atomic.Bool
 	procSortCPU  *ui.Signal[bool] // 进程表按 CPU 排（默认按内存），不落盘
 	monHoverNet  *ui.Signal[int]  // 网络图悬停采样点下标，-1 为无
 	monHoverLat  *ui.Signal[int]  // 延迟图悬停采样点下标，-1 为无
@@ -648,7 +651,7 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 		},
 		monitorState: monitorState{
 			monData:      ui.NewSignal[*monView](nil),
-			monWake:      make(chan bool, 1),
+			monWake:      make(chan struct{}, 1),
 			procSortCPU:  ui.NewSignal(false),
 			monHoverNet:  ui.NewSignal(-1),
 			monHoverLat:  ui.NewSignal(-1),

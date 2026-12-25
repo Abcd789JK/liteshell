@@ -1098,10 +1098,11 @@ func (a *app) clearTransferUndo() {
 // transferJob 一条传输的身份与取消/重试入口。tab+gen 是入队时
 // 的会话身份；执行时按当前快照注入客户端，不捕获旧 fc/sess。
 type transferJob struct {
-	tab    *tab
-	gen    int64
-	cancel context.CancelFunc
-	retry  func()
+	tab     *tab
+	gen     int64
+	cancel  context.CancelFunc
+	retry   func()
+	retried bool
 }
 
 // queueTransfer 登记排队并在后台等槽运行，done 在收尾后调用（可空）。
@@ -1124,7 +1125,7 @@ func (a *app) queueTransfer(t *tab, expectGen int64, dir transfers.Direction, na
 		a.transferJobs = map[int64]*transferJob{}
 	}
 	a.transferJobs[id] = &transferJob{tab: t, gen: snap.gen, cancel: cancel, retry: func() {
-		a.queueTransfer(t, 0, dir, name, local, remote, size, run, nil)
+		a.queueTransfer(t, 0, dir, name, local, remote, size, run, done)
 	}}
 	a.transferJobsMu.Unlock()
 	a.refreshTransfers()
@@ -1383,10 +1384,14 @@ func (a *app) cancelTransfer(id int64) {
 func (a *app) retryTransfer(id int64) {
 	a.transferJobsMu.Lock()
 	job := a.transferJobs[id]
-	a.transferJobsMu.Unlock()
-	if job != nil && job.retry != nil {
-		job.retry()
+	if job == nil || job.retry == nil || job.retried {
+		a.transferJobsMu.Unlock()
+		return // 同一条记录只重试一次，连点不生成重复传输
 	}
+	job.retried = true
+	retry := job.retry
+	a.transferJobsMu.Unlock()
+	retry()
 }
 
 // transferNote 续传提示写进记录，状态列悬停可见。

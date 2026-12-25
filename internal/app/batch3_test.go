@@ -345,6 +345,9 @@ func TestTreePaneShowsAfterSyncTree(t *testing.T) {
 		t.Errorf("已连接只是树未建，不应显示未连接，现有 %v", tt.Texts())
 	}
 	runSyncMain(func() { a.syncTree(tb) })
+	// 后台加载回写经 runSyncMain 串行化；先等它收尾再渲染，
+	// 否则测试主线程与后台回写同时碰 Signal（真主线程不会）。
+	waitFor(t, "树子目录加载收尾", func() bool { return len(a.treeLoading) == 0 })
 	tt.Frame()
 	tt.Frame()
 	if tb.tree == nil {
@@ -356,7 +359,6 @@ func TestTreePaneShowsAfterSyncTree(t *testing.T) {
 	if tt.HasText("未连接") {
 		t.Errorf("建树后不应再显示未连接，现有 %v", tt.Texts())
 	}
-	waitFor(t, "树子目录加载收尾", func() bool { return len(a.treeLoading) == 0 })
 	tt.Close()
 }
 

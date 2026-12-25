@@ -42,6 +42,14 @@ func TestSetActiveShowsMonCacheAndWakes(t *testing.T) {
 	// wakeMonitor 不阻塞、多次合并。
 	a.wakeMonitor()
 	a.wakeMonitor()
+	// 轻采先排队时全采不被覆盖。
+	<-a.monWake
+	a.monFull.Store(false)
+	a.wakeMonitorLight()
+	a.wakeMonitor()
+	if !a.monFull.Load() {
+		t.Fatal("全采唤醒被轻采覆盖")
+	}
 }
 
 // 切网卡立刻用已采到的各网卡速率与该网卡自己的历史刷新显示，

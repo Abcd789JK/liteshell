@@ -356,6 +356,7 @@ type dirCacheEntry struct {
 type dirCall struct {
 	done    chan struct{}
 	gen     uint64
+	fresh   bool
 	entries []Entry
 	err     error
 }
@@ -518,7 +519,11 @@ func (c *Client) Cached(dir string) ([]Entry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.cache[dir]
-	if !ok || c.now().Sub(e.at) >= dirCacheTTL {
+	if !ok {
+		return nil, false
+	}
+	if c.now().Sub(e.at) >= dirCacheTTL {
+		delete(c.cache, dir)
 		return nil, false
 	}
 	return slices.Clone(e.entries), true
@@ -542,13 +547,15 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 		}
 	}
 	gen := c.gen[dir]
-	if call, ok := c.inflight[dir]; ok && call.gen == gen {
+	// fresh 不加入刷新前已开始的普通请求，不然拿到的是旧结果
+	// 还以完成时刻刷新 TTL，幽灵条目多活 30 秒。
+	if call, ok := c.inflight[dir]; ok && call.gen == gen && (!fresh || call.fresh) {
 		c.mu.Unlock()
 		locked = false
 		<-call.done
 		return slices.Clone(call.entries), call.err
 	}
-	call := &dirCall{done: make(chan struct{}), gen: gen}
+	call := &dirCall{done: make(chan struct{}), gen: gen, fresh: fresh}
 	c.inflight[dir] = call
 	c.mu.Unlock()
 	locked = false
@@ -643,6 +650,12 @@ func (c *Client) invalidateTree(dir string) {
 		if cached == dir || strings.HasPrefix(cached, dir+"/") {
 			delete(c.cache, cached)
 			c.gen[cached]++
+		}
+	}
+	// 在途未缓存的子目录也要作废，不然完成后陈旧结果入缓存。
+	for inflight := range c.inflight {
+		if inflight == dir || strings.HasPrefix(inflight, dir+"/") {
+			c.gen[inflight]++
 		}
 	}
 	parent := Parent(dir)
@@ -1032,6 +1045,22 @@ func (c *Client) uploadDir(scope *transferScope, local, remoteBase string, progr
 
 // ReadFile 读远程文件全文（编辑器用），超过 limit 直接报错不读。
 func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
+	return c.ReadFileCtx(context.Background(), remote, limit)
+}
+
+// ReadFileCtx 同 ReadFile，走独占通道，ctx 取消/超时能打断阻塞读，
+// 不误伤文件面板客户端。
+func (c *Client) ReadFileCtx(ctx context.Context, remote string, limit int64) ([]byte, error) {
+	scope, err := c.beginTransfer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer scope.close()
+	data, err := scope.client.readFile(scope, remote, limit)
+	return data, scope.mapErr(err)
+}
+
+func (c *Client) readFile(scope *transferScope, remote string, limit int64) ([]byte, error) {
 	info, err := c.c.Stat(remote)
 	if err != nil {
 		return nil, err
@@ -1050,7 +1079,11 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s 不是普通文件，不能打开", remote)
 	}
+	if err := scope.check(); err != nil {
+		return nil, err
+	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	scope.touch()
 	if err == nil && int64(len(data)) > limit {
 		return nil, fmt.Errorf("文件超过 %s", FormatSize(limit))
 	}
@@ -1061,10 +1094,20 @@ func (c *Client) ReadFile(remote string, limit int64) ([]byte, error) {
 // 中途断线原文件完好；原权限位套回临时文件再改名。临时文件替换会
 // 断开硬链接、丢 ACL/xattr（取舍，README 已说明）。
 func (c *Client) WriteFile(remote string, data []byte) error {
-	return c.writeFile(remote, data, 0, map[string]bool{})
+	scope, err := c.beginTransfer(context.Background())
+	if err != nil {
+		return err
+	}
+	defer scope.close()
+	err = scope.client.writeFile(scope, remote, data, 0, map[string]bool{})
+	c.Invalidate(Parent(remote))
+	return scope.mapErr(err)
 }
 
-func (c *Client) writeFile(remote string, data []byte, depth int, seen map[string]bool) error {
+func (c *Client) writeFile(scope *transferScope, remote string, data []byte, depth int, seen map[string]bool) error {
+	if err := scope.check(); err != nil {
+		return err
+	}
 	if depth > 10 || seen[remote] {
 		return fmt.Errorf("符号链接环或链太深，拒绝保存：%s", remote)
 	}
@@ -1078,7 +1121,7 @@ func (c *Client) writeFile(remote string, data []byte, depth int, seen map[strin
 		if !path.IsAbs(target) {
 			target = path.Join(Parent(remote), target)
 		}
-		return c.writeFile(path.Clean(target), data, depth+1, seen)
+		return c.writeFile(scope, path.Clean(target), data, depth+1, seen)
 	}
 	perm := uint32(0o644)
 	exists := false
@@ -1140,24 +1183,30 @@ func (c *Client) WriteFileChecked(remote string, data []byte, baseline string) e
 	return c.WriteFileCheckedCtx(context.Background(), remote, data, baseline)
 }
 
-// WriteFileCheckedCtx 同 WriteFileChecked，阶段间查 ctx。
+// WriteFileCheckedCtx 同 WriteFileChecked，走独占通道，
+// ctx 超时关通道打断阻塞读写，不误伤文件面板与在途传输。
 func (c *Client) WriteFileCheckedCtx(ctx context.Context, remote string, data []byte, baseline string) error {
-	if err := ctx.Err(); err != nil {
+	scope, err := c.beginTransfer(ctx)
+	if err != nil {
 		return err
 	}
+	defer scope.close()
+	ec := scope.client
 	if baseline != "" {
-		cur, err := c.ReadFile(remote, 8<<20)
+		cur, err := ec.readFile(scope, remote, 8<<20)
 		if err != nil {
-			return fmt.Errorf("复查远程文件失败，未保存：%w", err)
+			return scope.mapErr(fmt.Errorf("复查远程文件失败，未保存：%w", err))
 		}
 		if ContentHash(cur) != baseline {
 			return ErrRemoteChanged
 		}
 	}
-	if err := ctx.Err(); err != nil {
+	if err := scope.check(); err != nil {
 		return err
 	}
-	return c.WriteFile(remote, data)
+	err = ec.writeFile(scope, remote, data, 0, map[string]bool{})
+	c.Invalidate(Parent(remote))
+	return scope.mapErr(err)
 }
 
 // checkCollisions 目录传输预检：净化/大小写折叠后目标重名的先报错，

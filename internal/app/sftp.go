@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Abcd789JK/liteshell/internal/files"
@@ -556,7 +557,7 @@ func (a *app) loadDirModeMain(t *tab, dir string, mode navMode) {
 		var entries []files.Entry
 		if err == nil {
 			dir = resolveLoadDir(dir, termDir, home)
-			entries, err = listWithTimeout(t, fc, dir, fresh)
+			entries, err = listWithTimeoutSeq(t, fc, dir, fresh, seq)
 		}
 		a.onMainIfCurrent(t, snap, func() { a.applyLoadDir(t, dir, home, entries, err, mode, seq) })
 	}()
@@ -633,6 +634,12 @@ var listTimeout = 30 * time.Second
 // 超时毒化该客户端：摘下让新操作重建，在途传输用完才真关，
 // 不误伤共用同一客户端的传输/编辑器保存。
 func listWithTimeout(t *tab, fc *files.Client, dir string, fresh bool) ([]files.Entry, error) {
+	return listWithTimeoutSeq(t, fc, dir, fresh, 0)
+}
+
+// listWithTimeoutSeq 同 listWithTimeout，seq>0 时只有仍是当前导航
+// 意图才毒化客户端，已被新导航取代的慢请求超时不误杀健康客户端。
+func listWithTimeoutSeq(t *tab, fc *files.Client, dir string, fresh bool, seq int64) ([]files.Entry, error) {
 	if fc == nil {
 		return nil, fmt.Errorf("连接已断开")
 	}
@@ -662,7 +669,9 @@ func listWithTimeout(t *tab, fc *files.Client, dir string, fresh bool) ([]files.
 	case r := <-ch:
 		return r.entries, r.err
 	case <-timer.C:
-		t.poisonFiles(fc)
+		if seq == 0 || t.fileSeq.Load() == seq {
+			t.poisonFiles(fc)
+		}
 		return nil, fmt.Errorf("列目录超时（%s），已重置文件连接，请重试", listTimeout)
 	}
 }
@@ -688,6 +697,44 @@ func (t *tab) filesClientFor(snap sessSnap) *files.Client {
 	return t.files
 }
 
+// filesClientForAcquire 取客户端并在同一把锁内登记使用，
+// 毒化不会发生在取与登记之间把刚取到的客户端关掉。
+func (t *tab) filesClientForAcquire(snap sessSnap) (*files.Client, func()) {
+	t.filesMu.Lock()
+	defer t.filesMu.Unlock()
+	if t.filesGen != snap.gen || t.filesPoisoned[t.files] || t.files == nil {
+		return nil, func() {}
+	}
+	fc := t.files
+	if t.filesUse == nil {
+		t.filesUse = map[*files.Client]int{}
+	}
+	t.filesUse[fc]++
+	return fc, t.releaseFilesUse(fc)
+}
+
+func (t *tab) releaseFilesUse(fc *files.Client) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.filesMu.Lock()
+			t.filesUse[fc]--
+			last := t.filesUse[fc] <= 0
+			if last {
+				delete(t.filesUse, fc)
+			}
+			closeIt := last && t.filesPoisoned[fc]
+			if closeIt {
+				delete(t.filesPoisoned, fc)
+			}
+			t.filesMu.Unlock()
+			if closeIt {
+				fc.Close()
+			}
+		})
+	}
+}
+
 // acquireFilesUse 登记在途使用（传输/编辑器保存/一次性文件操作），
 // 返回释放函数。毒化客户端等计数归零才真关。
 func (t *tab) acquireFilesUse(fc *files.Client) func() {
@@ -700,22 +747,7 @@ func (t *tab) acquireFilesUse(fc *files.Client) func() {
 	}
 	t.filesUse[fc]++
 	t.filesMu.Unlock()
-	return func() {
-		t.filesMu.Lock()
-		t.filesUse[fc]--
-		last := t.filesUse[fc] <= 0
-		if last {
-			delete(t.filesUse, fc)
-		}
-		closeIt := last && t.filesPoisoned[fc]
-		if closeIt {
-			delete(t.filesPoisoned, fc)
-		}
-		t.filesMu.Unlock()
-		if closeIt {
-			fc.Close()
-		}
-	}
+	return t.releaseFilesUse(fc)
 }
 
 // poisonFiles 列目录超时毒化客户端：从标签摘下（新操作走 ensureFiles

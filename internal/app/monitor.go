@@ -847,25 +847,38 @@ func (a *app) drawLatChart(p *ui.Painter, r ui.Rect) {
 // showSysInfo 点「系统信息」：exec 一次拉取，弹窗两列键值显示。
 func (a *app) showSysInfo() {
 	t := a.active()
-	snap := t.snapshot()
-	if t == nil || snap.sess == nil {
+	if t == nil {
 		return
 	}
+	snap := t.snapshot()
+	if snap.sess == nil || !a.sysInfoBusy.CompareAndSwap(false, true) {
+		return // 已有一次在拉，不重复起
+	}
+	seq := a.sysInfoSeq.Add(1)
 	go func() {
 		defer recoverPanic("系统信息")
+		defer a.sysInfoBusy.Store(false)
 		out, runErr := snap.sess.Run(monitor.SysInfoCommand)
 		// 某个探针失败不全盘失败：有输出就先解析，拿到多少显示多少。
 		info, err := monitor.ParseSysInfo(out)
 		if err != nil {
 			msg := "没能从服务器拿到系统信息。确认连接正常后，再点一次「系统信息」重试。"
-			if runErr != nil {
-				errorDialogRaw("系统信息拉取失败", msg, runErr.Error())
-			} else {
-				errorDialog("系统信息拉取失败", msg)
-			}
+			runOnMain(func() {
+				if a.sysInfoSeq.Load() != seq || a.active() != t {
+					return // 已切标签，旧结果不弹窗
+				}
+				if runErr != nil {
+					errorDialogRaw("系统信息拉取失败", msg, runErr.Error())
+				} else {
+					errorDialog("系统信息拉取失败", msg)
+				}
+			})
 			return
 		}
 		a.onMainIfCurrent(t, snap, func() {
+			if a.sysInfoSeq.Load() != seq || a.active() != t {
+				return
+			}
 			a.sysInfoData.Set(&info)
 			a.sysInfoScroll.ScrollTo(0, 0)
 			a.sysInfoOpen.Set(true)
@@ -1014,15 +1027,17 @@ func (a *app) monitorLoop() {
 		full, light := first, false
 		if !first {
 			if wakeOnly {
-				full = <-a.monWake
+				<-a.monWake
+				full = a.monFull.Swap(false)
 				light = !full
 			} else {
 				timer := time.NewTimer(wait)
 				select {
 				case <-timer.C:
-				case w := <-a.monWake:
+				case <-a.monWake:
 					timer.Stop()
-					full, light = w, !w
+					full = a.monFull.Swap(false)
+					light = !full
 				}
 			}
 		}
@@ -1030,12 +1045,15 @@ func (a *app) monitorLoop() {
 			return
 		}
 		roundStart := time.Now()
+		lightNoPrev := false
 		// finish 定下一轮调度：全唤醒采过一轮就排补采，补采轮过后
 		// 回设置间隔；轻唤醒插队不取消待补采。
 		finish := func(attempted bool) {
 			switch {
 			case full && attempted:
 				boost = true
+			case light && attempted && lightNoPrev:
+				boost = true // 轻采没差值基线，补采一轮补齐速率/磁盘/服务
 			case boost && !light:
 				boost = false
 			}
@@ -1139,6 +1157,7 @@ func (a *app) monitorLoop() {
 		var rates []monitor.IfaceRate
 		// 切走太久的上次采样过期：速率/CPU 先空一轮，不算期间平均。
 		hasPrev := st.hasPrev && !prevStale(now.Sub(st.prevAt), a.getSettings().MonitorIntervalSec)
+		lightNoPrev = !hasPrev
 		if hasPrev {
 			dt := now.Sub(st.prevAt)
 			r := monitor.Rates(st.prev, cur, dt)

@@ -42,3 +42,27 @@ func TestForwardSemaphoreLimit(t *testing.T) {
 		t.Fatal("释放后应放行")
 	}
 }
+
+type noDeadlineConn struct{ net.Conn }
+
+func (noDeadlineConn) SetDeadline(time.Time) error      { return net.ErrClosed }
+func (noDeadlineConn) SetReadDeadline(time.Time) error  { return net.ErrClosed }
+func (noDeadlineConn) SetWriteDeadline(time.Time) error { return net.ErrClosed }
+
+// SSH channel 不支持 deadline，空闲超时也要靠看门狗断开。
+func TestProxyConnsIdleTimeoutNoDeadline(t *testing.T) {
+	old := forwardIdleTimeout
+	forwardIdleTimeout = 100 * time.Millisecond
+	defer func() { forwardIdleTimeout = old }()
+	a1, a2 := net.Pipe()
+	b1, b2 := net.Pipe()
+	defer a2.Close()
+	defer b2.Close()
+	done := make(chan struct{})
+	go func() { proxyConns(noDeadlineConn{a1}, noDeadlineConn{b1}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("不支持 deadline 的连接空闲未超时断开")
+	}
+}
