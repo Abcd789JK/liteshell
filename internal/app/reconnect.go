@@ -314,9 +314,10 @@ func (a *app) scheduleAutoReconnect(t *tab, attempt int) {
 	t.autoAttempt.Set(attempt)
 	t.autoGen++
 	gen := t.autoGen
+	onMain := runOnMain // 先捕获，后台 goroutine 不读全局
 	go func() {
 		time.Sleep(autoReconnectDelay)
-		runOnMain(func() {
+		onMain(func() {
 			if !a.autoReconnectValid(t, gen) {
 				if a.tabAlive(t) && t.autoGen == gen {
 					t.autoAttempt.Set(0)

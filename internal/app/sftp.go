@@ -375,9 +375,10 @@ func (a *app) fileEntries() []files.Entry {
 		if a.fileViewTimer != nil {
 			a.fileViewTimer.Stop()
 		}
+		onMain := runOnMain
 		a.fileViewTimer = time.AfterFunc(120*time.Millisecond, func() {
 			entries := computeFileView(list, query, sortV)
-			runOnMain(func() {
+			onMain(func() {
 				if a.fileViewSeq != seq {
 					return
 				}
