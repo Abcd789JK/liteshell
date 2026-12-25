@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/pkg/sftp"
@@ -40,6 +41,9 @@ func TestPermBitsRoundTrip(t *testing.T) {
 // 真实文件系统 SFTP server（内存 handler 权限固定、目录 Setstat 失败，
 // 验不了 chmod）：单改、递归改、计数、特殊位保留、符号链接不跟进。
 func TestChmodRecursive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 无 POSIX 权限位，远程 chmod 语义在 Linux 测")
+	}
 	root := t.TempDir()
 	work := filepath.Join(root, "work")
 	if err := os.MkdirAll(filepath.Join(work, "sub"), 0o755); err != nil {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -42,7 +43,7 @@ func TestRoundTrip(t *testing.T) {
 	if want := []string{"ls -la", "cd /etc", "docker ps"}; !reflect.DeepEqual(disk.Commands, want) {
 		t.Fatalf("文件 commands = %v, want %v", disk.Commands, want)
 	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("权限 = %v, err = %v, want 0600", info.Mode().Perm(), err)
 	}
 	s2, err := Load(path)

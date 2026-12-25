@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -243,7 +244,7 @@ func TestDownloadSuccessAndDirPerm(t *testing.T) {
 	if parts, _ := filepath.Glob(path + ".part-*"); len(parts) > 0 {
 		t.Error("成功后不应残留 .part")
 	}
-	if fi, err := os.Stat(dir); err == nil && fi.Mode().Perm() != 0o700 {
+	if fi, err := os.Stat(dir); err == nil && runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
 		t.Errorf("update 目录权限 = %o，期望 700", fi.Mode().Perm())
 	}
 	if _, err := Download(context.Background(), srv.URL, dir, "../evil.zip", nil); err == nil {

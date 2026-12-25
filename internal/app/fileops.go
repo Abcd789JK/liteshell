@@ -737,7 +737,8 @@ func (c *ctxReader) Read(p []byte) (int, error) {
 
 // unsafeArchivePath 路径是不是绝对路径或含 .. 段。
 func unsafeArchivePath(p string) bool {
-	if p == "" || strings.HasPrefix(p, "/") {
+	p = strings.ReplaceAll(p, `\`, "/")
+	if p == "" || strings.HasPrefix(p, "/") || (len(p) >= 2 && p[1] == ':') {
 		return true
 	}
 	for _, seg := range strings.Split(p, "/") {

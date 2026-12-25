@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -189,6 +190,9 @@ func TestDownloadDirSymlinkPrecheck(t *testing.T) {
 
 // 经符号链接别名上传同一文件也要串行，锁键按解析后的父目录算。
 func TestConcurrentUploadAliasSerializes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("别名解析是远程 POSIX 路径语义，本地 Windows 文件系统不适用")
+	}
 	c := realSFTPClient(t)
 	root := t.TempDir()
 	realDir := filepath.Join(root, "real")

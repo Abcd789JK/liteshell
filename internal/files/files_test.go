@@ -372,7 +372,8 @@ func TestSafeLocalName(t *testing.T) {
 			t.Errorf("SafeLocalName(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if got := LocalJoin("/dl", `..\..\evil.txt`); filepath.Dir(got) != "/dl" {
+	dl := filepath.Join(t.TempDir(), "dl")
+	if got := LocalJoin(dl, `..\..\evil.txt`); filepath.Dir(got) != dl {
 		t.Errorf("LocalJoin 穿越: %q", got)
 	}
 }

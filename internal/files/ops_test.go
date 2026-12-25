@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -116,6 +117,9 @@ func TestTarExtractCmdStaging(t *testing.T) {
 
 // 真跑 sh 解压：目标侧目录链接被真实目录替换，不写到链接外；staging 不残留。
 func TestTarExtractCmdRealShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("解压命令跑在远程 POSIX shell，本地 Windows tar 语义不同")
+	}
 	if _, err := exec.LookPath("tar"); err != nil {
 		t.Skip("无 tar")
 	}

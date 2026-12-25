@@ -261,7 +261,7 @@ func TestWriteFileAtomicKeepsMode(t *testing.T) {
 	if data, _ := os.ReadFile(target); string(data) != "new content" {
 		t.Errorf("内容 = %q", data)
 	}
-	if info, _ := os.Stat(target); info.Mode().Perm() != 0o640 {
+	if info, _ := os.Stat(target); runtime.GOOS != "windows" && info.Mode().Perm() != 0o640 {
 		t.Errorf("权限 = %o, want 640", info.Mode().Perm())
 	}
 	entries, _ := os.ReadDir(root)
