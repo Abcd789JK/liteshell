@@ -352,48 +352,116 @@ func (c *Client) writeRemoteMeta(part string, m partMeta) error {
 	return renameReplace(c.c, tmp, part+".meta", statErr == nil)
 }
 
-// 同一目标的 .part/.meta 只能一个传输在写：重复下载/上传同一目标、
-// 连点重试时第二个排队等，等待中取消直接退出，不碰 .part。
-var partLocks = struct {
-	mu sync.Mutex
-	m  map[string]*partLock
-}{m: map[string]*partLock{}}
-
-type partLock struct {
-	sem  chan struct{}
-	refs int
+// 同一目标及嵌套目标的 .part/.meta 只能一个传输在写。锁按
+// 服务器身份/本地命名空间加规范路径判祖先关系，目录传输与
+// 嵌套单文件互斥；同一传输内部重入不自锁。
+type pathLockEntry struct {
+	owner uint64
+	ns    string
+	paths []string
 }
 
-func lockPartTarget(ctx context.Context, key string) (func(), error) {
+var partLocks = struct {
+	mu      sync.Mutex
+	held    []*pathLockEntry
+	waiters []*pathLockEntry
+	changed chan struct{}
+}{changed: make(chan struct{})}
+
+func lockPaths(ctx context.Context, owner uint64, ns string, paths []string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entry := &pathLockEntry{owner: owner, ns: ns, paths: append([]string(nil), paths...)}
 	partLocks.mu.Lock()
-	l, ok := partLocks.m[key]
-	if !ok {
-		l = &partLock{sem: make(chan struct{}, 1)}
-		partLocks.m[key] = l
-	}
-	l.refs++
-	partLocks.mu.Unlock()
-	release := func() {
-		<-l.sem
-		partLocks.mu.Lock()
-		l.refs--
-		if l.refs == 0 {
-			delete(partLocks.m, key)
+	partLocks.waiters = append(partLocks.waiters, entry)
+	for {
+		if err := ctx.Err(); err != nil {
+			removePathLock(&partLocks.waiters, entry)
+			broadcastPathLocksLocked()
+			partLocks.mu.Unlock()
+			return nil, err
 		}
-		partLocks.mu.Unlock()
-	}
-	select {
-	case l.sem <- struct{}{}:
-		return release, nil
-	case <-ctx.Done():
-		partLocks.mu.Lock()
-		l.refs--
-		if l.refs == 0 {
-			delete(partLocks.m, key)
+		if !pathLockConflictLocked(entry) {
+			removePathLock(&partLocks.waiters, entry)
+			partLocks.held = append(partLocks.held, entry)
+			partLocks.mu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					partLocks.mu.Lock()
+					removePathLock(&partLocks.held, entry)
+					broadcastPathLocksLocked()
+					partLocks.mu.Unlock()
+				})
+			}, nil
 		}
+		changed := partLocks.changed
 		partLocks.mu.Unlock()
-		return nil, ctx.Err()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
+		partLocks.mu.Lock()
 	}
+}
+
+func broadcastPathLocksLocked() {
+	close(partLocks.changed)
+	partLocks.changed = make(chan struct{})
+}
+
+func removePathLock(list *[]*pathLockEntry, entry *pathLockEntry) {
+	for i, e := range *list {
+		if e == entry {
+			*list = append((*list)[:i], (*list)[i+1:]...)
+			return
+		}
+	}
+}
+
+func pathLockConflictLocked(entry *pathLockEntry) bool {
+	for _, other := range partLocks.held {
+		if pathLockEntriesConflict(entry, other) {
+			return true
+		}
+	}
+	// 只让排在前面的等待者挡路，避免后来的嵌套目标插队饿死先行者。
+	for _, other := range partLocks.waiters {
+		if other == entry {
+			break
+		}
+		if pathLockEntriesConflict(entry, other) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathLockEntriesConflict(a, b *pathLockEntry) bool {
+	if a.owner == b.owner || a.ns != b.ns {
+		return false
+	}
+	for _, pa := range a.paths {
+		for _, pb := range b.paths {
+			if pathsOverlap(pa, pb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pathsOverlap(a, b string) bool {
+	a = strings.TrimSuffix(a, "/")
+	b = strings.TrimSuffix(b, "/")
+	if a == "" {
+		a = "/"
+	}
+	if b == "" {
+		b = "/"
+	}
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 // permOrDefault 权限位为 0（服务器不给）时用 0644，不把文件改成不可读。
@@ -442,6 +510,11 @@ func downKeyFor(goos, local string) string {
 	}
 	key = strings.ToLower(strings.ReplaceAll(path.Clean(key), "/", `\`))
 	return "down:" + key
+}
+
+// downLockPath 下载锁用的规范本地路径（正斜杠）。
+func downLockPath(local string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(downKey(local), "down:"), `\`, "/")
 }
 
 type renamer interface {
@@ -521,7 +594,7 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 }
 
 func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress Progress, note NoteFunc) error {
-	release, err := scope.lockPart("up:" + scope.lockID + ":" + remote)
+	release, err := scope.lockFile("up:"+scope.lockID, scope.remoteLockPath(remote))
 	if err != nil {
 		return err
 	}
@@ -688,7 +761,7 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 }
 
 func (c *Client) downloadCtx(scope *transferScope, remote, local string, progress Progress, note NoteFunc) error {
-	release, err := scope.lockPart(downKey(local))
+	release, err := scope.lockFile("down", localLockPath(local))
 	if err != nil {
 		return err
 	}
@@ -845,6 +918,11 @@ func (c *Client) UploadDirCtx(ctx context.Context, local, remoteBase string, pro
 		return err
 	}
 	defer scope.close()
+	release, err := scope.lockTree("up:"+scope.lockID, scope.remoteLockPath(RemoteTarget(remoteBase, local, local)))
+	if err != nil {
+		return scope.mapErr(err)
+	}
+	defer release()
 	err = scope.client.uploadDir(scope, local, remoteBase, progress, note)
 	c.invalidateTree(remoteBase)
 	return scope.mapErr(err)
@@ -857,5 +935,10 @@ func (c *Client) DownloadDirCtx(ctx context.Context, remote, localBase string, p
 		return err
 	}
 	defer scope.close()
+	release, err := scope.lockTree("down", localLockPath(LocalTarget(localBase, remote, remote)))
+	if err != nil {
+		return scope.mapErr(err)
+	}
+	defer release()
 	return scope.mapErr(scope.client.downloadDir(scope, remote, localBase, progress, note))
 }

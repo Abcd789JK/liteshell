@@ -119,7 +119,12 @@ func removeTmpTimeout(fc *files.Client, tmp string) {
 	if fc == nil || tmp == "" {
 		return
 	}
-	cleanupWithTimeout(10*time.Second, func() error { return fc.RemoveAll(tmp) })
+	cleanupWithTimeout(10*time.Second, func() error {
+		// 连带清上传保留的 .part/.meta，随机临时名重试不会再用它们。
+		_ = fc.RemoveAll(tmp + ".part")
+		_ = fc.RemoveAll(tmp + ".part.meta")
+		return fc.RemoveAll(tmp)
+	})
 }
 
 // existsTimeout 查远程路径存在带超时：假死连接不无限挂住一次性操作。

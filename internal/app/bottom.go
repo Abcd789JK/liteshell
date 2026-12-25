@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -1234,20 +1235,23 @@ func (a *app) cancelAllTransfers() {
 	}
 }
 
-// targetGate 同一本地目标的传输串行门：按归一后的路径认目标，
-// 大小写与斜杠方向不同也算同一个（Windows 路径两种写法都可能出现）。
+// targetGate 目标串行门：同一目标与嵌套目标（目录传输与其中
+// 单文件）在队列层先串行，不占传输槽等 .part 锁。下载路径按
+// 本地文件系统归一（Windows 不分大小写），上传远程路径保留大小写。
 type targetGate struct {
-	mu sync.Mutex
-	m  map[string]*gateSlot
+	mu      sync.Mutex
+	held    []*gateEntry
+	waiters []*gateEntry
+	changed chan struct{}
 }
 
-type gateSlot struct {
-	sem  chan struct{}
-	refs int
+type gateEntry struct {
+	ns    string
+	paths []string
 }
 
 func newTargetGate() *targetGate {
-	return &targetGate{m: map[string]*gateSlot{}}
+	return &targetGate{changed: make(chan struct{})}
 }
 
 func (a *app) targetGate() *targetGate {
@@ -1259,31 +1263,110 @@ func (a *app) targetGate() *targetGate {
 	return a.transferGate
 }
 
-func (g *targetGate) acquire(ctx context.Context, local string) (func(), error) {
-	key := strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(local, `\`, "/"))))
+func gateKeyParts(key string) (string, string) {
+	if strings.HasPrefix(key, "dl:") || !strings.HasPrefix(key, "up:") {
+		// 本地目标保守按不分大小写认（Windows 为主），宁可多等。
+		p := strings.ReplaceAll(strings.TrimPrefix(key, "dl:"), `\`, "/")
+		return "dl", strings.ToLower(path.Clean(p))
+	}
+	p := strings.TrimPrefix(key, "up:")
+	return "up", path.Clean(p)
+}
+
+func (g *targetGate) acquire(ctx context.Context, key string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ns, p := gateKeyParts(key)
+	entry := &gateEntry{ns: ns, paths: []string{p, p + ".part", p + ".part.meta"}}
 	g.mu.Lock()
-	slot, ok := g.m[key]
-	if !ok {
-		slot = &gateSlot{sem: make(chan struct{}, 1)}
-		g.m[key] = slot
-	}
-	slot.refs++
-	g.mu.Unlock()
-	drop := func() {
-		g.mu.Lock()
-		slot.refs--
-		if slot.refs == 0 {
-			delete(g.m, key)
+	g.waiters = append(g.waiters, entry)
+	for {
+		if err := ctx.Err(); err != nil {
+			removeGateEntry(&g.waiters, entry)
+			g.broadcastLocked()
+			g.mu.Unlock()
+			return nil, err
 		}
+		if !g.conflictLocked(entry) {
+			removeGateEntry(&g.waiters, entry)
+			g.held = append(g.held, entry)
+			g.mu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					g.mu.Lock()
+					removeGateEntry(&g.held, entry)
+					g.broadcastLocked()
+					g.mu.Unlock()
+				})
+			}, nil
+		}
+		changed := g.changed
 		g.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
+		g.mu.Lock()
 	}
-	select {
-	case slot.sem <- struct{}{}:
-		return func() { <-slot.sem; drop() }, nil
-	case <-ctx.Done():
-		drop()
-		return nil, ctx.Err()
+}
+
+func (g *targetGate) broadcastLocked() {
+	close(g.changed)
+	g.changed = make(chan struct{})
+}
+
+func removeGateEntry(list *[]*gateEntry, entry *gateEntry) {
+	for i, e := range *list {
+		if e == entry {
+			*list = append((*list)[:i], (*list)[i+1:]...)
+			return
+		}
 	}
+}
+
+func (g *targetGate) conflictLocked(entry *gateEntry) bool {
+	for _, other := range g.held {
+		if gateEntriesConflict(entry, other) {
+			return true
+		}
+	}
+	for _, other := range g.waiters {
+		if other == entry {
+			break
+		}
+		if gateEntriesConflict(entry, other) {
+			return true
+		}
+	}
+	return false
+}
+
+func gateEntriesConflict(a, b *gateEntry) bool {
+	if a.ns != b.ns {
+		return false
+	}
+	for _, pa := range a.paths {
+		for _, pb := range b.paths {
+			if gatePathsOverlap(pa, pb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func gatePathsOverlap(a, b string) bool {
+	a = strings.TrimSuffix(a, "/")
+	b = strings.TrimSuffix(b, "/")
+	if a == "" {
+		a = "/"
+	}
+	if b == "" {
+		b = "/"
+	}
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 // cancelTransfer 取消一条排队/进行中的传输，已传部分留 .part。

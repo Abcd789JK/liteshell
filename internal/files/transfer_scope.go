@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +22,7 @@ type transferScope struct {
 	client    *Client
 	exclusive bool
 	lockID    string
+	owner     uint64
 
 	stall         time.Duration
 	done          chan struct{}
@@ -32,6 +37,8 @@ type transferScope struct {
 	localClosers map[io.Closer]struct{}
 }
 
+var transferOwnerSeq atomic.Uint64
+
 func (c *Client) beginTransfer(ctx context.Context) (*transferScope, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -45,6 +52,7 @@ func (c *Client) beginTransfer(ctx context.Context) (*transferScope, error) {
 		parent:       c,
 		client:       c,
 		lockID:       lockID,
+		owner:        transferOwnerSeq.Add(1),
 		stall:        stallTimeout,
 		done:         make(chan struct{}),
 		watchDone:    make(chan struct{}),
@@ -178,10 +186,81 @@ func (s *transferScope) addLocalCloser(c io.Closer) func() {
 	}
 }
 
-// lockPart 等 .part 锁期间暂停停滞判定，排队不算假死。
-func (s *transferScope) lockPart(key string) (func(), error) {
+// remoteLockPath 解析远程父目录的真实路径，别名路径算同一把锁。
+// 解析失败（父目录不存在等）退回规范路径，不挡传输本身。
+func (s *transferScope) remoteLockPath(remote string) string {
+	clean := path.Clean(remote)
+	real := s.resolveRemoteDir(path.Dir(clean))
+	s.touch()
+	if real == "" {
+		return clean
+	}
+	return path.Join(real, path.Base(clean))
+}
+
+// resolveRemoteDir 逐级解析父目录符号链接（部分 SFTP 服务的
+// RealPath 不解析链接），失败退回原路径。
+func (s *transferScope) resolveRemoteDir(dir string) string {
+	cur := path.Clean(dir)
+	for range 40 {
+		parts := strings.Split(strings.TrimPrefix(cur, "/"), "/")
+		resolved := "/"
+		changed := false
+		for i, part := range parts {
+			if part == "" || part == "." {
+				continue
+			}
+			candidate := path.Join(resolved, part)
+			info, err := s.client.c.Lstat(candidate)
+			if err != nil {
+				return cur
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				resolved = candidate
+				continue
+			}
+			target, err := s.client.c.ReadLink(candidate)
+			if err != nil {
+				return cur
+			}
+			if !path.IsAbs(target) {
+				target = path.Join(resolved, target)
+			}
+			rest := strings.Join(parts[i+1:], "/")
+			cur = path.Clean(path.Join(target, rest))
+			changed = true
+			break
+		}
+		if !changed {
+			return resolved
+		}
+	}
+	return cur
+}
+
+// localLockPath 解析本地父目录的真实路径，别名路径算同一把锁。
+func localLockPath(local string) string {
+	clean := filepath.Clean(local)
+	real, err := filepath.EvalSymlinks(filepath.Dir(clean))
+	if err != nil {
+		return downLockPath(clean)
+	}
+	return downLockPath(filepath.Join(real, filepath.Base(clean)))
+}
+
+// lockFile 锁目标及 .part/.meta，等锁期间暂停停滞判定。
+func (s *transferScope) lockFile(ns, target string) (func(), error) {
+	return s.lockPaths(ns, []string{target, target + ".part", target + ".part.meta"})
+}
+
+// lockTree 锁整棵目录目标，与嵌套单文件互斥。
+func (s *transferScope) lockTree(ns, root string) (func(), error) {
+	return s.lockPaths(ns, []string{root})
+}
+
+func (s *transferScope) lockPaths(ns string, paths []string) (func(), error) {
 	s.stallPaused.Add(1)
-	release, err := lockPartTarget(s.ctx, key)
+	release, err := lockPaths(s.ctx, s.owner, ns, paths)
 	s.stallPaused.Add(-1)
 	s.touch()
 	return release, err

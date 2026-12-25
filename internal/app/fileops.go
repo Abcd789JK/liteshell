@@ -673,6 +673,10 @@ func tarLocalDirCtx(ctx context.Context, local string) (string, error) {
 		if err != nil {
 			return err
 		}
+		// 本地生成包统一剥特殊位与 owner，解压侧不落特权文件。
+		hdr.Mode &= 0o777
+		hdr.Uid, hdr.Gid = 0, 0
+		hdr.Uname, hdr.Gname = "", ""
 		hdr.Name = filepath.ToSlash(rel)
 		if d.IsDir() {
 			hdr.Name += "/"
@@ -794,6 +798,9 @@ func checkArchiveEntries(archive string) error {
 		}
 		if unsafeArchivePath(hdr.Name) {
 			return fmt.Errorf("包里有越界路径 %q，拒绝解压。", hdr.Name)
+		}
+		if hdr.Mode&0o7000 != 0 {
+			return fmt.Errorf("包里 %q 带 setuid/setgid/sticky 特殊权限位，拒绝解压。", hdr.Name)
 		}
 		name := path.Clean(hdr.Name)
 		names = append(names, name)

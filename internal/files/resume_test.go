@@ -323,23 +323,23 @@ func TestRenameReplaceFallbackKeepsBoth(t *testing.T) {
 
 // 同一目标的传输锁：第二个要等第一个释放，等待中取消能退出。
 func TestLockPartTargetSerializes(t *testing.T) {
-	release1, err := lockPartTarget(context.Background(), "down:/tmp/x.bin")
+	release1, err := lockPaths(context.Background(), 101, "down", []string{"/tmp/x.bin"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := lockPartTarget(ctx, "down:/tmp/x.bin"); err == nil {
+	if _, err := lockPaths(ctx, 102, "down", []string{"/tmp/x.bin"}); err == nil {
 		t.Error("同目标第二个锁应等到超时")
 	}
 	// 不同目标不互等。
-	releaseOther, err := lockPartTarget(context.Background(), "down:/tmp/y.bin")
+	releaseOther, err := lockPaths(context.Background(), 103, "down", []string{"/tmp/y.bin"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	releaseOther()
 	release1()
-	release2, err := lockPartTarget(context.Background(), "down:/tmp/x.bin")
+	release2, err := lockPaths(context.Background(), 101, "down", []string{"/tmp/x.bin"})
 	if err != nil {
 		t.Fatal(err)
 	}

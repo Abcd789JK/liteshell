@@ -773,19 +773,40 @@ func LocalJoin(dir, name string) string {
 }
 
 // LocalTarget 递归下载时远程路径对应的本地路径，保留目录结构。
+// 根目录 "/" 落到占位子目录 "_"，子项也都在 "_" 之下，
+// 与覆盖确认检查的落点一致，不平铺覆盖下载目录。
 func LocalTarget(localBase, remoteRoot, remotePath string) string {
-	rel := strings.TrimPrefix(remotePath, path.Dir(path.Clean(remoteRoot)))
-	rel = strings.TrimPrefix(rel, "/")
+	root := path.Clean(remoteRoot)
+	p := path.Clean(remotePath)
+	var rel string
+	if root == "/" {
+		rel = "_" + strings.TrimPrefix(p, "/")
+		if p != "/" {
+			rel = "_/" + strings.TrimPrefix(p, "/")
+		}
+	} else {
+		rel = strings.TrimPrefix(p, path.Dir(root))
+		rel = strings.TrimPrefix(rel, "/")
+	}
 	parts := strings.Split(rel, "/")
-	for i, p := range parts {
-		parts[i] = SafeLocalName(p)
+	for i, part := range parts {
+		parts[i] = SafeLocalName(part)
 	}
 	return filepath.Join(append([]string{localBase}, parts...)...)
 }
 
 // RemoteTarget 递归上传时本地路径对应的远程路径，保留目录结构。
+// 本地根目录（/、C:\）同样落到占位子目录 "_" 之下。
 func RemoteTarget(remoteBase, localRoot, localPath string) string {
-	rel, err := filepath.Rel(filepath.Dir(localRoot), localPath)
+	root := filepath.Clean(localRoot)
+	if filepath.Dir(root) == root {
+		rel, err := filepath.Rel(root, localPath)
+		if err != nil || rel == "." {
+			return path.Join(remoteBase, "_")
+		}
+		return path.Join(remoteBase, "_", filepath.ToSlash(rel))
+	}
+	rel, err := filepath.Rel(filepath.Dir(root), localPath)
 	if err != nil {
 		rel = filepath.Base(localPath)
 	}
@@ -839,13 +860,30 @@ func (c *Client) downloadDir(scope *transferScope, remote, localBase string, pro
 			return fmt.Errorf("目录条目太多（超过 %d 项），拒绝整目录下载", maxTreeEntries)
 		}
 		info := walker.Stat()
-		// 链接指向普通文件/目录由 DownloadCtx/Stat 判；特殊文件直接报错。
-		if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+		size := info.Size()
+		perm := PermBits(info.Mode())
+		if info.Mode()&os.ModeSymlink != 0 {
+			// 预扫描就定性：指向目录/特殊文件/断链整单拒绝，
+			// 不传一半才失败；指向文件按目标大小计进度。
+			target, err := c.c.Stat(walker.Path())
+			if err != nil {
+				return fmt.Errorf("%s 是符号链接，目标查不清，拒绝下载：%w", walker.Path(), err)
+			}
+			if target.IsDir() {
+				return fmt.Errorf("%s 是指向目录的符号链接，整目录下载不跟随，先单独下载目标目录", walker.Path())
+			}
+			if !target.Mode().IsRegular() {
+				return fmt.Errorf("%s 是指向特殊文件的符号链接，拒绝下载", walker.Path())
+			}
+			size = target.Size()
+			perm = PermBits(target.Mode())
+			scope.touch()
+		} else if !info.IsDir() && !info.Mode().IsRegular() {
 			return fmt.Errorf("%s 是特殊文件，拒绝下载", walker.Path())
 		}
-		items = append(items, dirItem{walker.Path(), info.Size(), info.IsDir(), PermBits(info.Mode()), info.Mode()})
+		items = append(items, dirItem{walker.Path(), size, info.IsDir(), perm, info.Mode()})
 		if !info.IsDir() {
-			total += info.Size()
+			total += size
 		}
 	}
 	if err := checkCollisions(items, func(it dirItem) string {

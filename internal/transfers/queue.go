@@ -75,11 +75,25 @@ func (q *Queue) RunContext(ctx context.Context, fn func() error) error {
 		q.startPollerLocked()
 		q.cond.Wait()
 	}
+	if err := ctx.Err(); err != nil {
+		q.waiting--
+		q.admitted++
+		q.cond.Broadcast()
+		q.mu.Unlock()
+		return err
+	}
 	q.waiting--
 	q.admitted++
 	q.running++
 	q.cond.Broadcast() // 队首换人，有空槽时下一个立刻复查
 	q.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		q.mu.Lock()
+		q.running--
+		q.cond.Broadcast()
+		q.mu.Unlock()
+		return err
+	}
 
 	defer func() {
 		q.mu.Lock()

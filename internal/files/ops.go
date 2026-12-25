@@ -45,9 +45,9 @@ func TarExtractCmd(dir, tmp string) string {
 	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
 		"umask 077; staging=$(mktemp -d " + ShellQuote(dir+"/.liteshell-staging.XXXXXX") + ") || exit 1; " +
 		"merge=$(mktemp " + ShellQuote(dir+"/.liteshell-merge.XXXXXX") + ") || { rm -rf -- \"$staging\"; exit 1; }; " +
-		"tar -xzf " + ShellQuote(tmp) + " -C \"$staging\" && " +
+		"tar -xozf " + ShellQuote(tmp) + " -C \"$staging\" && " +
 		"tar -cf \"$merge\" -C \"$staging\" . && " +
-		"tar -xf \"$merge\" -C " + ShellQuote(dir) +
+		"tar -xof \"$merge\" -C " + ShellQuote(dir) +
 		"; rc=$?; rm -rf -- \"$staging\"; rm -f -- \"$merge\"; exit $rc"
 }
 
@@ -58,9 +58,9 @@ func TarExtractCmdToken(dir, tmp, token string) string {
 	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
 		"umask 077; staging=" + ShellQuote(staging) + "; mkdir -- \"$staging\" || exit 1; " +
 		"merge=$(mktemp " + ShellQuote(dir+"/.liteshell-merge-"+token+".XXXXXX") + ") || { rm -rf -- \"$staging\"; exit 1; }; " +
-		"tar -xzf " + ShellQuote(tmp) + " -C \"$staging\" && " +
+		"tar -xozf " + ShellQuote(tmp) + " -C \"$staging\" && " +
 		"tar -cf \"$merge\" -C \"$staging\" . && " +
-		"tar -xf \"$merge\" -C " + ShellQuote(dir) +
+		"tar -xof \"$merge\" -C " + ShellQuote(dir) +
 		"; rc=$?; rm -rf -- \"$staging\"; rm -f -- \"$merge\"; exit $rc"
 }
 
