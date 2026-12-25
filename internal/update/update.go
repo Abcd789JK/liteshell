@@ -184,13 +184,19 @@ var downloadAllowedHosts = []string{
 // httpClient 测试可注入（自签证书的测试服务器）。
 var httpClient *http.Client
 
-func client() *http.Client {
-	c := &http.Client{Timeout: 30 * time.Second}
+// downloadTimeout 包体下载专用：9MB 包在慢网下 30 秒不够。
+// 仍有总上限防挂死，ctx 取消可随时打断。
+const downloadTimeout = 10 * time.Minute
+
+func client() *http.Client { return clientTimeout(30 * time.Second) }
+
+func clientTimeout(timeout time.Duration) *http.Client {
+	c := &http.Client{Timeout: timeout}
 	if httpClient != nil {
 		cc := *httpClient
 		c = &cc
 		if c.Timeout == 0 {
-			c.Timeout = 30 * time.Second
+			c.Timeout = timeout
 		}
 	}
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -359,7 +365,7 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 		return "", err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := client().Do(req)
+	resp, err := clientTimeout(downloadTimeout).Do(req)
 	if err != nil {
 		return "", err
 	}

@@ -27,6 +27,7 @@ func (a *app) formJumpLabel(v string) string {
 
 // openForm 打开新建（c 为 nil，可预选文件夹）或编辑连接的表单。
 func (a *app) openForm(c *store.Connection, presetGroup string) {
+	a.fwdWarnAck, a.hostWarnAck, a.proxyWarnAck = "", "", "" // 警告确认不跨表单复用
 	a.editingID = ""
 	a.formNeedsPassword = false
 	a.formPage.Set(0)
@@ -589,7 +590,7 @@ func (a *app) saveForm() {
 	var warnSig string
 	for _, r := range a.fwdRules {
 		if !r.Disabled && !sshconn.IsLoopbackListen(r.ListenAddr) {
-			warnSig += r.Type + r.ListenAddr + ";"
+			warnSig += a.editingID + "|" + r.Type + r.ListenAddr + strconv.Itoa(r.ListenPort) + ";"
 		}
 	}
 	if warnSig != "" && a.fwdWarnAck != warnSig {
@@ -602,7 +603,7 @@ func (a *app) saveForm() {
 	if old := a.cfg.Find(a.editingID); old != nil && a.fAuth.Peek() != 1 &&
 		a.fPassword.Peek() == "" &&
 		(old.Host != c.Host || old.Port != c.Port || old.User != c.User) {
-		sig := c.Host + strconv.Itoa(c.Port) + c.User
+		sig := a.editingID + "|" + old.Host + strconv.Itoa(old.Port) + old.User + ">" + c.Host + strconv.Itoa(c.Port) + c.User
 		if a.hostWarnAck != sig {
 			a.hostWarnAck = sig
 			a.formErr.Set("主机地址改了，密码框留空会把原来保存的密码发给新主机。确认是同一台机器，再点一次保存；要换密码就填新密码。")
@@ -615,7 +616,7 @@ func (a *app) saveForm() {
 		a.fProxyPassword.Peek() == "" && c.ProxyUser != "" &&
 		(old.ProxyType != c.ProxyType || old.ProxyHost != c.ProxyHost ||
 			old.ProxyPort != c.ProxyPort || old.ProxyUser != c.ProxyUser) {
-		sig := c.ProxyType + c.ProxyHost + strconv.Itoa(c.ProxyPort) + c.ProxyUser
+		sig := a.editingID + "|" + old.ProxyType + old.ProxyHost + strconv.Itoa(old.ProxyPort) + old.ProxyUser + ">" + c.ProxyType + c.ProxyHost + strconv.Itoa(c.ProxyPort) + c.ProxyUser
 		if a.proxyWarnAck != sig {
 			a.proxyWarnAck = sig
 			a.formErr.Set("代理地址改了，密码框留空会把原来保存的代理密码发给新代理。确认是同一个代理的密码，再点一次保存；要换密码就填新密码。")
@@ -667,7 +668,7 @@ func (a *app) saveForm() {
 			a.connErrorRaw("读不到旧密码", "系统凭据库读失败，为防覆盖旧密码本次没保存。", terr.Error())
 			return
 		}
-		if err := credstore.Set(c.ID, password); err != nil {
+		if err := credstore.SetBound(c.ID, connEndpoint(c), password); err != nil {
 			credDegraded, credErr = true, err
 			degradedDeletes = append(degradedDeletes, func() {
 				if derr := credstore.Delete(c.ID); derr != nil {
@@ -693,7 +694,7 @@ func (a *app) saveForm() {
 			a.connErrorRaw("读不到旧代理密码", "系统凭据库读失败，为防覆盖旧代理密码本次没保存。", terr.Error())
 			return
 		}
-		if err := credstore.SetProxyPassword(c.ID, proxyPassword); err != nil {
+		if err := credstore.SetProxyBound(c.ID, proxyEndpoint(c), proxyPassword); err != nil {
 			credDegraded, credErr = true, err
 			degradedDeletes = append(degradedDeletes, func() {
 				if derr := credstore.DeleteProxyPassword(c.ID); derr != nil {

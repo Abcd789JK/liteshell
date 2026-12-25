@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Abcd789JK/liteshell/internal/cmdhist"
 	"github.com/Abcd789JK/liteshell/internal/commands"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -53,6 +54,7 @@ func (a *app) fixCmdSelection() {
 
 // openCmdForm 新建（editName 空）或编辑一条命令。
 func (a *app) openCmdForm(group string, c *commands.Command) {
+	a.cmdSecretAck = ""
 	a.cmdEditGroup, a.cmdEditName = group, ""
 	a.fCmdName.Set("")
 	a.fCmdBody.Set("")
@@ -95,6 +97,12 @@ func (a *app) saveCmdForm() {
 	}
 	if err != nil {
 		errorDialog("保存不了", err.Error()+"，改好再保存。")
+		return
+	}
+	// 命令里像带密码/令牌：会明文存进 commands.json，先警告再点一次才存。
+	if cmdhist.LooksSensitive(c.Command) && a.cmdSecretAck != c.Command {
+		a.cmdSecretAck = c.Command
+		errorDialog("命令里像带密钥", "这条命令看起来含密码或令牌，保存后会明文写进 commands.json，拷走配置目录就带走。确认要存，再点一次保存；建议改成运行时输入。")
 		return
 	}
 	if a.persistCommands(out) {

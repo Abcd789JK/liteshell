@@ -707,17 +707,32 @@ The copyright/license for each individual theme belongs to the author of that th
 | `iconServer` | `server` |
 | `iconPlus` | `plus` |
 | `iconClose` | `x` |
-| `iconSortAsc` | `arrow-up-narrow-wide` |
-| `iconSortDesc` | `arrow-down-wide-narrow` |
 | `iconKey` | `key-round` |
 | `iconChevR` | `chevron-right` |
 | `iconChevD` | `chevron-down` |
 | `iconRestore` | `rotate-ccw` |
 | `iconConnect` | `play` |
-| `iconEnter` | `corner-down-left` |
 | `iconHistory` | `history` |
 | `iconPlug` | `plug` |
 | `iconUnplug` | `unplug` |
+| `iconExpandAll` | `chevrons-up-down` |
+| `iconCollapseAll` | `chevrons-down-up` |
+| `iconChevL` | `chevron-left` |
+| `iconChevU` | `chevron-up` |
+| `iconTerminal` | `terminal` |
+| `iconTransfer` | `arrow-down-up` |
+| `iconPalette` | `palette` |
+| `iconActivity` | `activity` |
+| `iconCommand` | `command` |
+| `iconPlug` | `plug` |
+| `iconUnplug` | `unplug` |
+| `iconInfo` | `info` |
+| `iconPaste` | `clipboard-check` |
+| `iconPackage` | `package` |
+| `iconLock` | `lock` |
+| `iconCheck` | `check` |
+| `iconClock` | `clock` |
+| `iconFolderOpen` | `folder-open` |
 
 Lucide 许可全文（取自官方仓库 `LICENSE`；其中部分图标源自 Feather 项目，
 附带 MIT 许可一并保留）：

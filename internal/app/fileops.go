@@ -503,7 +503,7 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 	go func() {
 		defer recoverPanic("打包上传")
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent: a.win, Title: "选要上传解压的压缩包（tar.gz）",
+			Parent: a.win, Title: "选要上传解压的压缩包（tar.gz/tgz/tar）",
 		})
 		if err != nil || len(paths) == 0 {
 			return
@@ -595,7 +595,12 @@ func (a *app) uploadAndExtract(ctx context.Context, t *tab, fc *files.Client, se
 	var tb [6]byte
 	_, _ = rand.Read(tb[:])
 	token := hex.EncodeToString(tb[:])
-	out, err := sess.RunCtx(ctx, files.TarExtractCmdToken(dir, tmp, token))
+	gz, err := archiveIsGzip(archive)
+	if err != nil {
+		removeTmpTimeout(fc, tmp)
+		return err
+	}
+	out, err := sess.RunCtx(ctx, files.TarExtractCmdToken(dir, tmp, token, gz))
 	if ctx.Err() != nil {
 		// 尽量清远程 staging/merge/临时包（关通道可能已杀 tar，
 		// 清理命令再兜底；会话已死则清不掉，staging 是随机名目录）。
@@ -749,6 +754,19 @@ var (
 	maxArchiveBytes   = int64(16 << 30)
 )
 
+// archiveIsGzip 按魔数判 gzip，不看后缀：.tar 改名 .tar.gz、
+// gzip 改名 .tar 都能正确解。
+func archiveIsGzip(archive string) (bool, error) {
+	f, err := os.Open(archive)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var magic [2]byte
+	n, _ := io.ReadFull(f, magic[:])
+	return n == 2 && magic[0] == 0x1f && magic[1] == 0x8b, nil
+}
+
 // checkArchiveEntries 解压前扫一遍包内路径：越界路径、指向包外的链接、
 // 链接名之下的条目、设备文件一律拒绝，防写到目标目录外。
 func checkArchiveEntries(archive string) error {
@@ -761,8 +779,9 @@ func checkArchiveEntries(archive string) error {
 		return fmt.Errorf("%s 不是普通文件", archive)
 	}
 	var r io.Reader = f
-	if strings.HasSuffix(strings.ToLower(archive), ".gz") ||
-		strings.HasSuffix(strings.ToLower(archive), ".tgz") {
+	if gz, err := archiveIsGzip(archive); err != nil {
+		return err
+	} else if gz {
 		gz, err := gzip.NewReader(f)
 		if err != nil {
 			return fmt.Errorf("读不了这个压缩包：%v", err)

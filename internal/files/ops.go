@@ -42,26 +42,38 @@ func TarPackCmd(dir, name, tmp string) string {
 // 替换，不跟随写到目录外），失败清理 staging 不留半解压。不用管道：
 // POSIX sh 无 pipefail，管道只取后一个 tar 的 rc 会掩盖前者失败。
 func TarExtractCmd(dir, tmp string) string {
+	return tarExtractCmd(dir, tmp, "", true)
+}
+
+func tarExtractCmd(dir, tmp, token string, gzip bool) string {
+	extract := "tar -xof "
+	if gzip {
+		extract = "tar -xozf "
+	}
+	if token != "" {
+		staging := dir + "/.liteshell-staging-" + token
+		return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
+			"umask 077; staging=" + ShellQuote(staging) + "; mkdir -- \"$staging\" || exit 1; " +
+			"merge=$(mktemp " + ShellQuote(dir+"/.liteshell-merge-"+token+".XXXXXX") + ") || { rm -rf -- \"$staging\"; exit 1; }; " +
+			extract + ShellQuote(tmp) + " -C \"$staging\" && " +
+			"tar -cf \"$merge\" -C \"$staging\" . && " +
+			"tar -xof \"$merge\" -C " + ShellQuote(dir) +
+			"; rc=$?; rm -rf -- \"$staging\"; rm -f -- \"$merge\"; exit $rc"
+	}
 	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
 		"umask 077; staging=$(mktemp -d " + ShellQuote(dir+"/.liteshell-staging.XXXXXX") + ") || exit 1; " +
 		"merge=$(mktemp " + ShellQuote(dir+"/.liteshell-merge.XXXXXX") + ") || { rm -rf -- \"$staging\"; exit 1; }; " +
-		"tar -xozf " + ShellQuote(tmp) + " -C \"$staging\" && " +
+		extract + ShellQuote(tmp) + " -C \"$staging\" && " +
 		"tar -cf \"$merge\" -C \"$staging\" . && " +
 		"tar -xof \"$merge\" -C " + ShellQuote(dir) +
 		"; rc=$?; rm -rf -- \"$staging\"; rm -f -- \"$merge\"; exit $rc"
 }
 
 // TarExtractCmdToken 同 TarExtractCmd，staging 带任务 token，
-// 取消时可用 TarCleanupCmd 精确清理。
-func TarExtractCmdToken(dir, tmp, token string) string {
-	staging := dir + "/.liteshell-staging-" + token
-	return "command -v tar >/dev/null 2>&1 || { echo " + NoTarMarker + "; exit 127; }; " +
-		"umask 077; staging=" + ShellQuote(staging) + "; mkdir -- \"$staging\" || exit 1; " +
-		"merge=$(mktemp " + ShellQuote(dir+"/.liteshell-merge-"+token+".XXXXXX") + ") || { rm -rf -- \"$staging\"; exit 1; }; " +
-		"tar -xozf " + ShellQuote(tmp) + " -C \"$staging\" && " +
-		"tar -cf \"$merge\" -C \"$staging\" . && " +
-		"tar -xof \"$merge\" -C " + ShellQuote(dir) +
-		"; rc=$?; rm -rf -- \"$staging\"; rm -f -- \"$merge\"; exit $rc"
+// 取消时可用 TarCleanupCmd 精确清理。gzip 按包魔数判定传入，
+// 普通 .tar 不带 z。
+func TarExtractCmdToken(dir, tmp, token string, gzip bool) string {
+	return tarExtractCmd(dir, tmp, token, gzip)
 }
 
 // TarCleanupCmd 清理取消解压残留的 staging/merge/临时包。

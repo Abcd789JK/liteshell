@@ -355,7 +355,8 @@ type filePaneState struct {
 	chmodDir        string // 改权限目标所在目录，空为当前目录
 	chmodTab        *tab
 	chmodGen        int64
-	chmodBits       [9]*ui.Signal[bool] // rwxrwxrwx，特殊位不显示、保存时保留原值
+	chmodBits       [9]*ui.Signal[bool] // rwxrwxrwx
+	chmodSpecial    [3]*ui.Signal[bool] // setuid/setgid/sticky，显式显示可改
 	chmodCount      *ui.Signal[int]     // 递归项数，-1 未知/统计中
 	chmodConfirm    *ui.Signal[bool]
 }
@@ -368,6 +369,7 @@ type cmdState struct {
 	cmdGroupNames *ui.Signal[[]string]
 	cmdFormOpen   *ui.Signal[bool]
 	cmdEditGroup  string
+	cmdSecretAck  string
 	cmdEditName   string
 	fCmdName      *ui.Signal[string]
 	fCmdBody      *ui.Signal[string]
@@ -710,6 +712,9 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 	for i := range a.chmodBits {
 		a.chmodBits[i] = ui.NewSignal(false)
 	}
+	for i := range a.chmodSpecial {
+		a.chmodSpecial[i] = ui.NewSignal(false)
+	}
 	if set.BottomHidden {
 		// 重启保持收起：记下展开高度，底栏只留页签条高。
 		a.bottomHPrev = set.Window.BottomH
@@ -735,6 +740,56 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 	return a
 }
 
+// openCrashLog 打开 crash.log：预置的符号链接/FIFO 等非普通文件
+// 先改名挪开不跟随（FIFO 会卡住启动、链接会把日志写到别处），
+// 超 1MB 轮转到 .old。
+func openCrashLog(crashPath string) (*os.File, error) {
+	if fi, err := os.Lstat(crashPath); err == nil {
+		if !fi.Mode().IsRegular() {
+			_ = os.Rename(crashPath, crashPath+".bad")
+		} else if fi.Size() > 1<<20 {
+			_ = os.Remove(crashPath + ".old")
+			_ = os.Rename(crashPath, crashPath+".old")
+		}
+	}
+	f, err := os.OpenFile(crashPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, os.ErrInvalid
+	}
+	_ = f.Chmod(0o600)
+	return f, nil
+}
+
+// rotatingLogWriter 运行期日志超限截断重写，不无限长。
+type rotatingLogWriter struct {
+	mu    sync.Mutex
+	f     *os.File
+	limit int64
+	n     int64
+}
+
+func (w *rotatingLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.n == 0 {
+		if fi, err := w.f.Stat(); err == nil {
+			w.n = fi.Size()
+		}
+	}
+	if w.n+int64(len(p)) > w.limit {
+		_ = w.f.Truncate(0)
+		_, _ = w.f.Seek(0, 0)
+		w.n = 0
+	}
+	n, err := w.f.Write(p)
+	w.n += int64(n)
+	return n, err
+}
+
 // Run 启动应用；iconPNG 与 licenseText 由入口嵌入仓库根文件传入。
 func Run(iconPNG []byte, licenseText string) {
 	appIconPNG = iconPNG
@@ -745,14 +800,8 @@ func Run(iconPNG []byte, licenseText string) {
 	mygo.App.SetLocale("zh-Hans")
 	// 崩溃和 panic 都写到配置目录的 crash.log，GUI 程序没有控制台可看。
 	if dir, err := store.Dir(); err == nil {
-		crashPath := filepath.Join(dir, "crash.log")
-		if fi, err := os.Stat(crashPath); err == nil && fi.Size() > 1<<20 {
-			_ = os.Rename(crashPath, crashPath+".old") // 超 1MB 轮转，不无限长
-		}
-		if f, err := os.OpenFile(crashPath,
-			os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			_ = f.Chmod(0o600) // 已有文件权限一并收紧
-			log.SetOutput(f)
+		if f, err := openCrashLog(filepath.Join(dir, "crash.log")); err == nil {
+			log.SetOutput(&rotatingLogWriter{f: f, limit: 1 << 20})
 			_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 		}
 	}

@@ -97,6 +97,15 @@ func (a *app) resolveDialFrom(snap *store.Config, c store.Connection, allowPromp
 	return dial, err
 }
 
+// connEndpoint 凭据绑定用的端点身份。
+func connEndpoint(c store.Connection) string {
+	return c.Host + ":" + strconv.Itoa(c.Port) + ":" + c.User
+}
+
+func proxyEndpoint(c store.Connection) string {
+	return c.ProxyType + ":" + c.ProxyHost + ":" + strconv.Itoa(c.ProxyPort) + ":" + c.ProxyUser
+}
+
 func (a *app) resolveDialPending(snap *store.Config, c store.Connection, allowPrompt bool) (sshconn.Config, []pendingCredSave, error) {
 	dial, pending, err := a.resolveOne(snap, c, allowPrompt)
 	if err != nil {
@@ -139,10 +148,10 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 	password, passphrase := "", ""
 	var pending []pendingCredSave
 	if c.Auth == store.AuthPassword {
-		pw, err := credstore.Get(c.ID)
+		pw, err := credstore.GetBound(c.ID, connEndpoint(c))
 		if err != nil {
 			if !allowPrompt {
-				if errors.Is(err, credstore.ErrNotFound) {
+				if errors.Is(err, credstore.ErrNotFound) || errors.Is(err, credstore.ErrEndpointMismatch) {
 					return sshconn.Config{}, nil, &dialError{title: "还没有保存密码", body: "编辑这个连接，把密码填上保存。"}
 				}
 				return sshconn.Config{}, nil, &dialError{title: "系统凭据库不可用", body: "密码不会改存到文件里。", raw: err.Error()}
@@ -155,8 +164,8 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 				return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入密码。"}
 			}
 			if save {
-				id, v := c.ID, pw
-				pending = append(pending, pendingCredSave{"密码", func() error { return credstore.Set(id, v) }})
+				id, v, ep := c.ID, pw, connEndpoint(c)
+				pending = append(pending, pendingCredSave{"密码", func() error { return credstore.SetBound(id, ep, v) }})
 			}
 		}
 		password = pw
@@ -187,10 +196,10 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 	}
 	proxyPassword := ""
 	if c.ProxyType != "" && c.ProxyUser != "" {
-		pw, err := credstore.GetProxyPassword(c.ID)
+		pw, err := credstore.GetProxyBound(c.ID, proxyEndpoint(c))
 		if err != nil {
 			if !allowPrompt {
-				if errors.Is(err, credstore.ErrNotFound) {
+				if errors.Is(err, credstore.ErrNotFound) || errors.Is(err, credstore.ErrEndpointMismatch) {
 					return sshconn.Config{}, nil, &dialError{title: "还没有保存代理密码",
 						body: "编辑这个连接，把代理密码填上保存，或手动连接时输入。"}
 				}
@@ -205,8 +214,8 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 				return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入代理密码。"}
 			}
 			if save {
-				id, v := c.ID, pw
-				pending = append(pending, pendingCredSave{"代理密码", func() error { return credstore.SetProxyPassword(id, v) }})
+				id, v, ep := c.ID, pw, proxyEndpoint(c)
+				pending = append(pending, pendingCredSave{"代理密码", func() error { return credstore.SetProxyBound(id, ep, v) }})
 			}
 		}
 		proxyPassword = pw

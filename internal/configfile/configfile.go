@@ -3,6 +3,8 @@ package configfile
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,8 +176,58 @@ func knownKeys(v any) map[string]bool {
 	return keys
 }
 
+// Lock 跨进程文件锁（path.lock 独占创建）：多实例同时改同一配置
+// 时串行化读-改-写。等 5 秒拿不到报错；锁文件超过 30 秒没动静
+// 视为上个进程崩了留下的，清掉重试。返回解锁函数。
+func Lock(path string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	lockPath := path + ".lock"
+	var tokenB [8]byte
+	_, _ = rand.Read(tokenB[:])
+	token := hex.EncodeToString(tokenB[:])
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = f.WriteString(token)
+			f.Close()
+			return func() {
+				// 只删自己那把锁，防误删别人刚拿到的。
+				if data, err := os.ReadFile(lockPath); err == nil && string(data) == token {
+					_ = os.Remove(lockPath)
+				}
+			}, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+		if fi, serr := os.Stat(lockPath); serr == nil &&
+			time.Since(fi.ModTime()) > 30*time.Second {
+			_ = os.Remove(lockPath) // 陈旧锁，崩溃残留
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("%s 正被另一个 LiteShell 实例占用，稍后再试", filepath.Base(path))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // WriteAtomic 写临时文件、落盘后再 rename 替换，失败不破坏原文件、不留临时文件。
+// 写本身跨进程串行；读-改-写全程防丢要用 Lock + WriteAtomicHeld。
 func WriteAtomic(path string, data []byte) error {
+	unlock, err := Lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return WriteAtomicHeld(path, data)
+}
+
+// WriteAtomicHeld 同 WriteAtomic，调用方已持有 Lock(path)。
+func WriteAtomicHeld(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

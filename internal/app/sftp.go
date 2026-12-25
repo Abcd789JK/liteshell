@@ -1148,12 +1148,18 @@ var chmodBitValues = [9]uint32{
 	0o400, 0o200, 0o100, 0o040, 0o020, 0o010, 0o004, 0o002, 0o001,
 }
 
-// chmodPerm 勾选的 rwx 位 + 目标原有特殊位（setuid/setgid/sticky
-// 弹窗不显示，保存时保留不清除）。
+var chmodSpecialValues = [3]uint32{0o4000, 0o2000, 0o1000}
+
+// chmodPerm 勾选的 rwx 位 + 勾选的特殊位（显式显示，不再暗中保留）。
 func (a *app) chmodPerm() uint32 {
-	p := files.PermBits(a.chmodTarget.Mode) & 0o7000
+	var p uint32
 	for i, v := range chmodBitValues {
 		if a.chmodBits[i].Get() {
+			p |= v
+		}
+	}
+	for i, v := range chmodSpecialValues {
+		if a.chmodSpecial[i] != nil && a.chmodSpecial[i].Get() {
 			p |= v
 		}
 	}
@@ -1164,6 +1170,17 @@ func (a *app) setChmodBits(p uint32) {
 	for i, v := range chmodBitValues {
 		a.chmodBits[i].Set(p&v != 0)
 	}
+	for i, v := range chmodSpecialValues {
+		if a.chmodSpecial[i] != nil {
+			a.chmodSpecial[i].Set(p&v != 0)
+		}
+	}
+}
+
+// chmodDanger 特殊位 + 组/其他可写：setuid 文件人人可改是提权洞。
+func (a *app) chmodDanger() bool {
+	p := a.chmodPerm()
+	return p&0o6000 != 0 && p&0o022 != 0
 }
 
 // openChmodIn 打开修改权限弹窗，勾选按当前权限初始化；
@@ -1229,6 +1246,22 @@ func (a *app) chmodDialog() {
 				})
 			})
 		}
+		ui.Column().Style(s.Gap(space2)).Children(func() {
+			ui.Text("特殊位").Style(s.FontSize(textBody),
+				s.TextColor(cText), s.Background(cPanel),
+				s.Padding(0, space2), s.NoShrink(true))
+			ui.Row().Style(s.Gap(space5), s.Align(s.Center), s.Justify(s.SpaceBetween),
+				s.Padding(12, 14), s.BorderWidth(1),
+				s.BorderColor(cBorder), s.Radius(radiusControl)).Children(func() {
+				ui.Checkbox(a.chmodSpecial[0], "setuid").Label("setuid")
+				ui.Checkbox(a.chmodSpecial[1], "setgid").Label("setgid")
+				ui.Checkbox(a.chmodSpecial[2], "sticky").Label("sticky")
+			})
+		})
+		ui.Show(func() bool { return a.chmodDanger() }, func() {
+			ui.Text("警告：setuid/setgid 与组/其他可写同时存在，其他用户能改这个文件并借所有者身份运行。").Style(s.FontSize(textCaption), s.TextColor(cOrange))
+
+		})
 		// 文件夹默认递归应用到子项，不设勾选；弹窗不写说明，应用时弹确认报项数。
 		dlgFooter(func() {
 			ui.Button("取消").Style(dlgBtn).OnClick(func() { a.chmodOpen.Set(false) })
@@ -1239,9 +1272,9 @@ func (a *app) chmodDialog() {
 		func() string {
 			if n := a.chmodCount.Get(); n >= 0 {
 				return a.chmodTarget.Name + " 及全部子项共 " + fmt.Sprint(n) +
-					" 项的权限都会改成所选权限，确认？"
+					" 项的 rwx 权限都会改成所选权限（子项各自保留原有特殊位，根目录特殊位按所选），确认？"
 			}
-			return a.chmodTarget.Name + " 及全部子项的权限都会改成所选权限，确认？"
+			return a.chmodTarget.Name + " 及全部子项的 rwx 权限都会改成所选权限（子项各自保留原有特殊位，根目录特殊位按所选），确认？"
 		},
 		ui.AlertButton{Label: "取消"},
 		ui.AlertButton{Label: "递归修改", Destructive: true, OnClick: a.doChmod})

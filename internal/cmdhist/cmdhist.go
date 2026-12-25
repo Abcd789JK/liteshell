@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -67,12 +68,18 @@ func Load(path string) (*Store, error) {
 	return s, nil
 }
 
-// sanitize 清洗读入的历史：去首尾空格、丢空条目与连续重复、截到上限。
+var sensitiveRe = regexp.MustCompile(`(?i)(password|passwd|token|secret|api[_-]?key|authorization|bearer)\s*[:= ]|://[^/\s:@]+:[^/\s@]+@|sshpass\s+-p`)
+
+// LooksSensitive 命令里像带密码/令牌：历史不落盘，快捷命令保存时提醒。
+func LooksSensitive(cmd string) bool { return sensitiveRe.MatchString(cmd) }
+
+// sanitize 清洗读入的历史：去首尾空格、丢空条目与连续重复、
+// 丢像带密钥的条目（旧版本已落盘的下次保存时清掉）、截到上限。
 func sanitize(cmds []string) []string {
 	out := make([]string, 0, len(cmds))
 	for _, c := range cmds {
 		c = strings.TrimSpace(c)
-		if c == "" || (len(out) > 0 && out[len(out)-1] == c) {
+		if c == "" || LooksSensitive(c) || (len(out) > 0 && out[len(out)-1] == c) {
 			continue
 		}
 		out = append(out, c)
@@ -102,11 +109,34 @@ func (s *Store) Add(cmd string) error {
 	if s.broken {
 		return errors.New("history.json 是坏的，命令只记在内存里（原文件未覆盖，修好或删掉后重启恢复保存）")
 	}
-	data, err := json.MarshalIndent(diskFile{Commands: s.cmds, extra: s.extra}, "", "  ")
+	// 跨进程锁内重读合并：另一实例刚记的历史不被覆盖；
+	// 像带密钥的只留内存不落盘。
+	unlock, err := configfile.Lock(s.path)
 	if err != nil {
 		return err
 	}
-	return configfile.WriteAtomic(s.path, append(data, '\n'))
+	defer unlock()
+	diskCmds := []string{}
+	extra := s.extra
+	if data, rerr := configfile.ReadLimited(s.path, 16<<20); rerr == nil {
+		var disk diskFile
+		if json.Unmarshal(data, &disk) == nil {
+			diskCmds = sanitize(disk.Commands)
+			extra = disk.extra
+		}
+	}
+	if !LooksSensitive(cmd) &&
+		(len(diskCmds) == 0 || diskCmds[len(diskCmds)-1] != cmd) {
+		diskCmds = append(diskCmds, cmd)
+	}
+	if len(diskCmds) > MaxEntries {
+		diskCmds = diskCmds[len(diskCmds)-MaxEntries:]
+	}
+	data, err := json.MarshalIndent(diskFile{Commands: diskCmds, extra: extra}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return configfile.WriteAtomicHeld(s.path, append(data, '\n'))
 }
 
 // List 返回历史副本，最新在前；没有历史返回 nil。

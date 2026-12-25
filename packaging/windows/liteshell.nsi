@@ -68,13 +68,57 @@ VIAddVersionKey "FileDescription" "${APPNAME} 安装程序"
 Section "LiteShell（必选）" SecMain
   SectionIn RO
   !insertmacro CheckNotRunning install
-    SetOutPath "$INSTDIR"
-  ; 覆盖升级只换程序文件，配置在安装目录同目录，不受影响
+  ; 先装到暂存目录校验齐全，再换入：中途失败不留 exe/dll 版本错配
+  SetOutPath "$INSTDIR\.liteshell-new"
   File "${SRCDIR}\LiteShell.exe"
   File "${SRCDIR}\ghostty-vt.dll"
-  ; 许可全文在设置「关于」里，升级时清掉旧版留下的松散许可文件
-  Delete "$INSTDIR\LICENSE"
-  Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"
+  IfFileExists "$INSTDIR\.liteshell-new\LiteShell.exe" exeStaged 0
+    Abort "安装文件不完整，已中止（旧版未动）"
+  exeStaged:
+  IfFileExists "$INSTDIR\.liteshell-new\ghostty-vt.dll" dllStaged 0
+    Abort "安装文件不完整，已中止（旧版未动）"
+  dllStaged:
+  SetOutPath "$INSTDIR"
+  Delete "$INSTDIR\LiteShell.exe.bak"
+  Delete "$INSTDIR\ghostty-vt.dll.bak"
+  IfFileExists "$INSTDIR\LiteShell.exe" 0 exeBakDone
+    Rename "$INSTDIR\LiteShell.exe" "$INSTDIR\LiteShell.exe.bak"
+  exeBakDone:
+  IfFileExists "$INSTDIR\ghostty-vt.dll" 0 dllBakDone
+    Rename "$INSTDIR\ghostty-vt.dll" "$INSTDIR\ghostty-vt.dll.bak"
+  dllBakDone:
+  ClearErrors
+  Rename "$INSTDIR\.liteshell-new\LiteShell.exe" "$INSTDIR\LiteShell.exe"
+  IfErrors exeSwapFailed dllSwap
+  exeSwapFailed:
+    Rename "$INSTDIR\LiteShell.exe.bak" "$INSTDIR\LiteShell.exe"
+    Rename "$INSTDIR\ghostty-vt.dll.bak" "$INSTDIR\ghostty-vt.dll"
+    Abort "换入新版失败，已恢复旧版"
+  dllSwap:
+  ClearErrors
+  Rename "$INSTDIR\.liteshell-new\ghostty-vt.dll" "$INSTDIR\ghostty-vt.dll"
+  IfErrors dllSwapFailed swapDone
+  dllSwapFailed:
+    Delete "$INSTDIR\LiteShell.exe"
+    Rename "$INSTDIR\LiteShell.exe.bak" "$INSTDIR\LiteShell.exe"
+    Rename "$INSTDIR\ghostty-vt.dll.bak" "$INSTDIR\ghostty-vt.dll"
+    Abort "换入新版失败，已恢复旧版"
+  swapDone:
+  Delete "$INSTDIR\LiteShell.exe.bak"
+  Delete "$INSTDIR\ghostty-vt.dll.bak"
+  RMDir "$INSTDIR\.liteshell-new"
+  ; 许可全文在设置「关于」里；只有旧版安装留下的松散许可才清
+  ;（有旧卸载程序或本安装标记才删，不误删用户同名文件）
+  IfFileExists "$INSTDIR\Uninstall.exe" cleanLicense checkMarker
+  checkMarker:
+  IfFileExists "$INSTDIR\.liteshell-installed" cleanLicense licenseDone
+  cleanLicense:
+    Delete "$INSTDIR\LICENSE"
+    Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"
+  licenseDone:
+  FileOpen $0 "$INSTDIR\.liteshell-installed" w
+  FileWrite $0 "${VERSION}"
+  FileClose $0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\LiteShell.lnk" "$INSTDIR\LiteShell.exe" "" "$INSTDIR\LiteShell.exe"
@@ -96,8 +140,14 @@ Section "Uninstall"
   !insertmacro CheckNotRunning uninstall
     Delete "$INSTDIR\LiteShell.exe"
   Delete "$INSTDIR\ghostty-vt.dll"
-  Delete "$INSTDIR\LICENSE"
-  Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"
+  Delete "$INSTDIR\LiteShell.exe.bak"
+  Delete "$INSTDIR\ghostty-vt.dll.bak"
+  RMDir /r "$INSTDIR\.liteshell-new"
+  IfFileExists "$INSTDIR\.liteshell-installed" 0 skipLicense
+    Delete "$INSTDIR\LICENSE"
+    Delete "$INSTDIR\THIRD_PARTY_LICENSES.md"
+  skipLicense:
+  Delete "$INSTDIR\.liteshell-installed"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$SMPROGRAMS\${APPNAME}\LiteShell.lnk"
   RMDir "$SMPROGRAMS\${APPNAME}"

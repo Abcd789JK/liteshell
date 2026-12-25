@@ -145,6 +145,11 @@ func (s *Store) Replace(hostport, oldFingerprint, fingerprint string) error {
 func (s *Store) update(apply func(keys map[string]string) (bool, error)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unlock, err := configfile.Lock(s.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if s.broken {
 		return errors.New("known_hosts 文件是坏的，修好或删掉它再连接（原文件未覆盖）")
 	}
@@ -181,7 +186,7 @@ func (s *Store) update(apply func(keys map[string]string) (bool, error)) error {
 	if err != nil {
 		return err
 	}
-	if err := configfile.WriteAtomic(s.path, append(out, '\n')); err != nil {
+	if err := configfile.WriteAtomicHeld(s.path, append(out, '\n')); err != nil {
 		return err
 	}
 	s.keys, s.extra = keys, extra

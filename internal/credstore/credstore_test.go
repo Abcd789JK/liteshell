@@ -73,3 +73,17 @@ func TestKeyPassphraseSeparate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBoundValueEndpoint(t *testing.T) {
+	stored := BindValue("example.com:22:root", "pw:with:colons")
+	pw, err := UnbindValue("example.com:22:root", stored)
+	if err != nil || pw != "pw:with:colons" {
+		t.Fatalf("同端点应解出密码: %q %v", pw, err)
+	}
+	if _, err := UnbindValue("other.com:22:root", stored); err != ErrEndpointMismatch {
+		t.Fatalf("异端点应拒绝，got %v", err)
+	}
+	if pw, err := UnbindValue("any:22:root", "legacy"); err != nil || pw != "legacy" {
+		t.Fatalf("旧版无前缀应照常可用: %q %v", pw, err)
+	}
+}

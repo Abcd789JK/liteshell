@@ -329,3 +329,24 @@ func mustUp(t *testing.T, n *Navigator, current string) string {
 	}
 	return got
 }
+
+func TestSensitiveNotPersisted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	s, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Add("ls -la")
+	s.Add("curl -H 'Authorization: Bearer abc123' https://example.com")
+	s.Add("export TOKEN=secretvalue")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "abc123") || strings.Contains(string(data), "secretvalue") {
+		t.Fatalf("敏感命令不应落盘: %s", data)
+	}
+	if !strings.Contains(string(data), "ls -la") {
+		t.Fatalf("普通命令应落盘: %s", data)
+	}
+}

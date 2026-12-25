@@ -176,9 +176,13 @@ func (c *Client) chmodRecursiveCtx(scope *transferScope, root string, perm uint3
 		if links[paths[i]] {
 			continue
 		}
-		// 只套 rwx 位，每项原有特殊位保留不清除。
+		// 子项只套 rwx 位、各自保留特殊位；根目录特殊位按所选。
+		p := perm&0o777 | modes[paths[i]]&0o7000
+		if paths[i] == root {
+			p = perm
+		}
 		changed++
-		if err := c.Chmod(paths[i], perm&0o777|modes[paths[i]]&0o7000); err != nil {
+		if err := c.Chmod(paths[i], p); err != nil {
 			if cerr := scope.check(); cerr != nil {
 				return changed, cerr
 			}
