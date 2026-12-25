@@ -103,7 +103,8 @@ func (s *Session) ForwardStatus() []ForwardStatus {
 }
 
 // startForwards 逐条启动转发，失败只记状态，不拖垮 SSH 连接。
-func (s *Session) startForwards(rules []ForwardRule) {
+// deadline 是拨号总截止，远程转发启动不许越过它无限等回复。
+func (s *Session) startForwards(rules []ForwardRule, deadline time.Time, stageCap time.Duration) {
 	for _, r := range rules {
 		st := ForwardStatus{Rule: r}
 		if r.Disabled {
@@ -112,13 +113,13 @@ func (s *Session) startForwards(rules []ForwardRule) {
 			s.fwdMu.Unlock()
 			continue
 		}
-		ln, err := s.listenForward(r)
+		ln, err := s.listenForward(r, deadline, stageCap)
 		if err != nil {
 			st.Err = err.Error()
 		} else {
 			st.Active = true
 			s.fwdMu.Lock()
-			s.fwdClosers = append(s.fwdClosers, ln)
+			s.fwdClosers = append(s.fwdClosers, forwardCloser{closer: ln, remote: r.Type == ForwardRemote})
 			s.fwdMu.Unlock()
 			go s.acceptForward(ln, r)
 		}
@@ -128,18 +129,48 @@ func (s *Session) startForwards(rules []ForwardRule) {
 	}
 }
 
-func (s *Session) listenForward(r ForwardRule) (net.Listener, error) {
+func (s *Session) listenForward(r ForwardRule, deadline time.Time, stageCap time.Duration) (net.Listener, error) {
 	addr := r.ListenAddr
 	if addr == "" {
 		addr = "127.0.0.1"
 	}
 	listen := net.JoinHostPort(addr, strconv.Itoa(r.ListenPort))
 	if r.Type == ForwardRemote {
-		ln, err := s.client.Listen("tcp", listen)
-		if err != nil {
-			return nil, fmt.Errorf("远程监听 %s 失败（服务器可能没开 AllowTcpForwarding）: %w", listen, err)
+		timeout := stageCap
+		if !deadline.IsZero() {
+			if remain := time.Until(deadline); remain < timeout {
+				timeout = remain
+			}
 		}
-		return ln, nil
+		if timeout <= 0 {
+			timeout = time.Millisecond
+		}
+		type result struct {
+			ln  net.Listener
+			err error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			ln, err := s.client.Listen("tcp", listen)
+			ch <- result{ln, err}
+		}()
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				return nil, fmt.Errorf("远程监听 %s 失败（服务器可能没开 AllowTcpForwarding）: %w", listen, res.err)
+			}
+			return res.ln, nil
+		case <-timer.C:
+			// 迟到的监听立即关掉，不留无人管理的远程端口。
+			go func() {
+				if res := <-ch; res.ln != nil {
+					res.ln.Close()
+				}
+			}()
+			return nil, fmt.Errorf("远程监听 %s 超时（服务器没回复转发请求）", listen)
+		}
 	}
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {

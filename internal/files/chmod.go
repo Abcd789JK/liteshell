@@ -73,7 +73,8 @@ func (c *Client) Chmod(p string, perm uint32) error {
 // collectRecursiveCtx 收集 root 及全部子项路径（目录在前、子项在后）；
 // 符号链接不跟进（只收它本身，递归时跳过改权限，免得改到目标）。
 // modes 记每项原权限位，递归时保留各自特殊位。
-func (c *Client) collectRecursiveCtx(ctx context.Context, root string) (paths []string, links map[string]bool, modes map[string]uint32, err error) {
+func (c *Client) collectRecursiveCtx(scope *transferScope, root string) (paths []string, links map[string]bool, modes map[string]uint32, err error) {
+	ctx := scope.ctx
 	links = map[string]bool{}
 	modes = map[string]uint32{}
 	var walk func(dir string) error
@@ -85,7 +86,9 @@ func (c *Client) collectRecursiveCtx(ctx context.Context, root string) (paths []
 		if err != nil {
 			return err
 		}
+		scope.touch()
 		for _, e := range entries {
+			scope.touch()
 			if len(paths) >= maxTreeEntries {
 				return fmt.Errorf("目录条目太多（超过 %d 项），拒绝递归操作", maxTreeEntries)
 			}
@@ -127,9 +130,14 @@ func (c *Client) CountRecursive(root string) (int, error) {
 
 // CountRecursiveCtx 同 CountRecursive，带 ctx 与条目上限。
 func (c *Client) CountRecursiveCtx(ctx context.Context, root string) (int, error) {
-	paths, _, _, err := c.collectRecursiveCtx(ctx, root)
+	scope, err := c.beginTransfer(ctx)
 	if err != nil {
 		return 0, err
+	}
+	defer scope.close()
+	paths, _, _, err := scope.client.collectRecursiveCtx(scope, root)
+	if err != nil {
+		return 0, scope.mapErr(err)
 	}
 	return len(paths), nil
 }
@@ -143,29 +151,43 @@ func (c *Client) ChmodRecursive(root string, perm uint32) (int, error) {
 
 // ChmodRecursiveCtx 同 ChmodRecursive，带 ctx 与条目上限。
 func (c *Client) ChmodRecursiveCtx(ctx context.Context, root string, perm uint32) (int, error) {
-	paths, links, modes, err := c.collectRecursiveCtx(ctx, root)
+	scope, err := c.beginTransfer(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer scope.close()
+	changed, err := scope.client.chmodRecursiveCtx(scope, root, perm)
+	c.invalidateTree(root)
+	return changed, scope.mapErr(err)
+}
+
+func (c *Client) chmodRecursiveCtx(scope *transferScope, root string, perm uint32) (int, error) {
+	paths, links, modes, err := c.collectRecursiveCtx(scope, root)
 	if err != nil {
 		return 0, err
 	}
 	failed, changed := 0, 0
 	var firstErr error
 	for i := len(paths) - 1; i >= 0; i-- {
-		if err := ctx.Err(); err != nil {
+		if err := scope.check(); err != nil {
 			return changed, err
 		}
+		scope.touch()
 		if links[paths[i]] {
 			continue
 		}
 		// 只套 rwx 位，每项原有特殊位保留不清除。
 		changed++
 		if err := c.Chmod(paths[i], perm&0o777|modes[paths[i]]&0o7000); err != nil {
+			if cerr := scope.check(); cerr != nil {
+				return changed, cerr
+			}
 			failed++
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s：%w", paths[i], err)
 			}
 		}
 	}
-	c.invalidateTree(root)
 	if failed > 0 {
 		return changed, fmt.Errorf("%d 项改权限失败，第一处 %v", failed, firstErr)
 	}

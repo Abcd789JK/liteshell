@@ -67,7 +67,7 @@ type Session struct {
 	client     *ssh.Client
 	jumpClient *ssh.Client
 	fwdMu      sync.Mutex
-	fwdClosers []io.Closer
+	fwdClosers []forwardCloser
 	fwdConns   map[net.Conn]struct{} // 已建立的转发连接，关闭时全断
 	fwdStatus  []ForwardStatus
 	fwdClosed  bool
@@ -101,21 +101,29 @@ func (s *Session) Resize(cols, rows int) error {
 // SSHClient 暴露底层连接，SFTP 在同一条连接上开通道用。
 func (s *Session) SSHClient() *ssh.Client { return s.client }
 
+// forwardCloser 转发监听关闭项；远程监听关闭要等服务器回复，单独标记异步关。
+type forwardCloser struct {
+	closer io.Closer
+	remote bool
+}
+
 // Close 关会话与连接并停保活；重复调用安全，返回第一次的结果。
+// 先关 SSH 连接打断半死连接上的全局请求，再关转发与 shell，
+// 不让 cancel-tcpip-forward 无回复时把关闭和重连一起堵住。
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		if s.done != nil {
 			close(s.done)
 		}
-		if s.sess != nil {
-			_ = s.sess.Close()
-		}
-		s.CloseForwards()
 		if s.client != nil {
 			s.closeErr = s.client.Close()
 		}
 		if s.jumpClient != nil {
 			s.jumpClient.Close()
+		}
+		s.CloseForwards()
+		if s.sess != nil {
+			_ = s.sess.Close()
 		}
 	})
 	return s.closeErr
@@ -132,16 +140,26 @@ func (s *Session) CloseForwards() {
 	s.fwdClosed = true
 	closers := s.fwdClosers
 	s.fwdClosers = nil
+	conns := make([]net.Conn, 0, len(s.fwdConns))
 	for c := range s.fwdConns {
-		closers = append(closers, c)
+		conns = append(conns, c)
 	}
 	s.fwdConns = nil
 	for i := range s.fwdStatus {
 		s.fwdStatus[i].Active = false
 	}
 	s.fwdMu.Unlock()
-	for _, c := range closers {
+	for _, c := range conns {
 		c.Close()
+	}
+	for _, c := range closers {
+		if c.remote {
+			// 远程监听 Close 要发 cancel 并等回复，半死连接永不回复；
+			// 异步关不堵主线程，连接本体关闭后它会自行报错退出。
+			go c.closer.Close()
+		} else {
+			c.closer.Close()
+		}
 	}
 }
 
@@ -368,7 +386,7 @@ func Dial(cfg Config) (*Session, error) {
 		s.Close()
 		return nil, err
 	}
-	s.startForwards(cfg.Forwards)
+	s.startForwards(cfg.Forwards, cfg.deadline, cfg.timeout())
 	s.startKeepalive(cfg.Keepalive)
 	return s, nil
 }

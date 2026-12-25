@@ -334,8 +334,9 @@ func FormatSize(n int64) string {
 // 目录列表带缓存：文件表与目录树共用，同目录并发请求合并成一次。
 type Client struct {
 	c        *sftp.Client
-	identity string    // 连接身份哈希（主机指纹+hostport+用户），续传 meta 用
-	closer   io.Closer // 自持 SSH session 通道时连带关闭，nil 为无
+	conn     *ssh.Client // 传输再开独占 SFTP 通道用，Wrap 测试客户端为 nil
+	identity string      // 连接身份哈希（主机指纹+hostport+用户），续传 meta 用
+	closer   io.Closer   // 自持 SSH session 通道时连带关闭，nil 为无
 	once     sync.Once
 	cerr     error
 
@@ -377,7 +378,9 @@ func New(conn *ssh.Client) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newClient(c), nil
+	fc := newClient(c)
+	fc.conn = conn
+	return fc, nil
 }
 
 // Wrap 包现成的 sftp 客户端（测试用）。
@@ -416,6 +419,16 @@ func (c *Client) Close() error {
 // 的是卡在 NewSession 本身（尚无通道可关），此时等连接被关或
 // 服务器回复，调用方应放在专用构建 goroutine 里、等待方另设超时。
 func NewTimeout(conn *ssh.Client, timeout time.Duration) (*Client, string, error) {
+	return newTimeoutHome(conn, timeout, true)
+}
+
+// newClientTimeout 同 NewTimeout 但不取家目录，传输独占通道用。
+func newClientTimeout(conn *ssh.Client, timeout time.Duration, needHome bool) (*Client, error) {
+	c, _, err := newTimeoutHome(conn, timeout, needHome)
+	return c, err
+}
+
+func newTimeoutHome(conn *ssh.Client, timeout time.Duration, needHome bool) (*Client, string, error) {
 	type result struct {
 		client *Client
 		home   string
@@ -452,10 +465,13 @@ func NewTimeout(conn *ssh.Client, timeout time.Duration) (*Client, string, error
 				raw, err = sftp.NewClientPipe(pr, pw, sftp.UseConcurrentWrites(true))
 				if err == nil {
 					c := newClient(raw)
+					c.conn = conn
 					c.closer = s
-					home, herr := c.Home()
-					if herr != nil {
-						home = "/"
+					home := "/"
+					if needHome {
+						if h, herr := c.Home(); herr == nil {
+							home = h
+						}
 					}
 					ch <- result{client: c, home: home}
 					return
@@ -803,10 +819,11 @@ var maxTreeEntries = 200000
 
 // DownloadDir 把远程目录整个下到本地目录下（保留结构），同名覆盖由调用方先确认。
 func (c *Client) DownloadDir(remote, localBase string, progress DirProgress) error {
-	return c.downloadDir(context.Background(), remote, localBase, progress, nil)
+	return c.DownloadDirCtx(context.Background(), remote, localBase, progress, nil)
 }
 
-func (c *Client) downloadDir(ctx context.Context, remote, localBase string, progress DirProgress, note NoteFunc) error {
+func (c *Client) downloadDir(scope *transferScope, remote, localBase string, progress DirProgress, note NoteFunc) error {
+	ctx := scope.ctx
 	var items []dirItem
 	var total int64
 	walker := c.c.Walk(remote)
@@ -817,6 +834,7 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		scope.touch()
 		if len(items) >= maxTreeEntries {
 			return fmt.Errorf("目录条目太多（超过 %d 项），拒绝整目录下载", maxTreeEntries)
 		}
@@ -837,6 +855,10 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 	}
 	var done int64
 	for _, it := range items {
+		if err := scope.check(); err != nil {
+			return err
+		}
+		scope.touch()
 		local := LocalTarget(localBase, remote, it.remote)
 		if it.isDir {
 			// 本地已有同名链接不跟随写到链接目标里，报错让用户处理。
@@ -849,7 +871,7 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 			continue
 		}
 		base := done
-		err := c.DownloadCtx(ctx, it.remote, local, func(d, _ int64) {
+		err := c.downloadCtx(scope, it.remote, local, func(d, _ int64) {
 			if progress != nil {
 				progress(path.Base(it.remote), base+d, total)
 			}
@@ -865,6 +887,10 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 	// 全部传完再逆序套目录权限（先收紧会挡子项写入）；只套 rwx，
 	// 不把远程 setuid/setgid/sticky 带到本地。
 	for i := len(items) - 1; i >= 0; i-- {
+		if err := scope.check(); err != nil {
+			return err
+		}
+		scope.touch()
 		if items[i].isDir && items[i].perm != 0 {
 			_ = os.Chmod(LocalTarget(localBase, remote, items[i].remote), os.FileMode(items[i].perm&0o777))
 		}
@@ -874,10 +900,11 @@ func (c *Client) downloadDir(ctx context.Context, remote, localBase string, prog
 
 // UploadDir 把本地目录整个传到远程目录下（保留结构），同名覆盖由调用方先确认。
 func (c *Client) UploadDir(local, remoteBase string, progress DirProgress) error {
-	return c.uploadDir(context.Background(), local, remoteBase, progress, nil)
+	return c.UploadDirCtx(context.Background(), local, remoteBase, progress, nil)
 }
 
-func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progress DirProgress, note NoteFunc) error {
+func (c *Client) uploadDir(scope *transferScope, local, remoteBase string, progress DirProgress, note NoteFunc) error {
+	ctx := scope.ctx
 	type item struct {
 		local string
 		size  int64
@@ -890,6 +917,7 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		scope.touch()
 		if err != nil {
 			return err
 		}
@@ -927,6 +955,10 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 	}
 	var done int64
 	for _, it := range items {
+		if err := scope.check(); err != nil {
+			return err
+		}
+		scope.touch()
 		remote := RemoteTarget(remoteBase, local, it.local)
 		if it.isDir {
 			if err := c.c.MkdirAll(remote); err != nil {
@@ -935,7 +967,7 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 			continue
 		}
 		base := done
-		err := c.UploadCtx(ctx, it.local, remote, func(d, _ int64) {
+		err := c.uploadCtx(scope, it.local, remote, func(d, _ int64) {
 			if progress != nil {
 				progress(filepath.Base(it.local), base+d, total)
 			}
@@ -949,11 +981,14 @@ func (c *Client) uploadDir(ctx context.Context, local, remoteBase string, progre
 		}
 	}
 	for i := len(items) - 1; i >= 0; i-- {
+		if err := scope.check(); err != nil {
+			return err
+		}
+		scope.touch()
 		if items[i].isDir && items[i].perm != 0 {
 			_ = c.c.Chmod(RemoteTarget(remoteBase, local, items[i].local), ModeFromPerm(items[i].perm&0o777))
 		}
 	}
-	c.invalidateTree(remoteBase)
 	return nil
 }
 

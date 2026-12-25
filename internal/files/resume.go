@@ -21,19 +21,31 @@ import (
 // NoteFunc 续传附带提示（文件已变化从头传等），可空。
 type NoteFunc func(string)
 
-// copyCtx 分块拷贝，ctx 取消即停；progress 报含续传偏移的已传/总量。
-// 取消时关掉两端句柄，打断阻塞中的 Read/Write（服务器假死时
-// 只在分块间查 ctx 会无限挂起）。
 // stallTimeout 传输停滞上限：这么久没进展判定假死，失败保留 .part。
 var stallTimeout = 60 * time.Second
 
+// copyCtx 分块拷贝，ctx 取消即停；progress 报含续传偏移的已传/总量。
 func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total int64, progress Progress) error {
+	return copyScope(nil, ctx, dst, src, offset, total, progress)
+}
+
+// copyScope 同 copyCtx；有 scope 时取消/停滞由 scope 关独占通道打断，
+// 不关远程文件句柄（真实 SFTP File.Close 会等阻塞读写释放同一把锁）。
+func copyScope(scope *transferScope, ctx context.Context, dst io.Writer, src io.Reader, offset, total int64, progress Progress) error {
+	stall := stallTimeout
+	if scope != nil {
+		stall = scope.stall
+	}
 	stop := make(chan struct{})
 	defer close(stop)
 	var lastProgress atomic.Int64
 	lastProgress.Store(time.Now().UnixNano())
 	var stalled atomic.Bool
 	closeBoth := func() {
+		if scope != nil && scope.exclusive {
+			scope.interrupt()
+			return
+		}
 		if c, ok := src.(io.Closer); ok {
 			c.Close()
 		}
@@ -41,8 +53,11 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 			c.Close()
 		}
 	}
+	if scope != nil {
+		scope.touch()
+	}
 	go func() {
-		tick := stallTimeout / 4
+		tick := stall / 4
 		if tick < 10*time.Millisecond {
 			tick = 10 * time.Millisecond
 		}
@@ -56,7 +71,7 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 			case <-stop:
 				return
 			case now := <-ticker.C:
-				if now.Sub(time.Unix(0, lastProgress.Load())) > stallTimeout {
+				if now.Sub(time.Unix(0, lastProgress.Load())) > stall {
 					stalled.Store(true)
 					closeBoth()
 					return
@@ -65,8 +80,8 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 		}
 	}()
 	stallErr := func() error {
-		if stalled.Load() {
-			return fmt.Errorf("传输停滞超过 %s，已中止并保留已传部分，请重试", stallTimeout)
+		if stalled.Load() || (scope != nil && scope.stalled.Load()) {
+			return fmt.Errorf("传输停滞超过 %s，已中止并保留已传部分，请重试", stall)
 		}
 		return nil
 	}
@@ -89,6 +104,9 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 			report(true)
 			return err
 		}
+		if e := stallErr(); e != nil {
+			return e
+		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			if _, err := dst.Write(buf[:n]); err != nil {
@@ -102,6 +120,9 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total in
 			}
 			done += int64(n)
 			lastProgress.Store(time.Now().UnixNano())
+			if scope != nil {
+				scope.touch()
+			}
 			report(false)
 		}
 		if rerr == io.EOF {
@@ -159,6 +180,16 @@ func prefixHash(r io.ReaderAt) string {
 	return ContentHash(buf[:n])
 }
 
+// prefixHashScope 同 prefixHash，阻塞读可被 scope 取消/停滞打断。
+func prefixHashScope(scope *transferScope, r io.ReaderAt) string {
+	if err := scope.check(); err != nil {
+		return ""
+	}
+	out := prefixHash(r)
+	scope.touch()
+	return out
+}
+
 func metaFor(source string, info os.FileInfo) partMeta {
 	return partMeta{Source: ContentHash([]byte(source)), Size: info.Size(), Mod: info.ModTime().UnixNano()}
 }
@@ -170,29 +201,66 @@ func (m partMeta) matchesIdentity(source string, info os.FileInfo, identity stri
 		m.Size == info.Size() && m.Mod == info.ModTime().UnixNano()
 }
 
-// hashRange 哈希 r 的 [0,n) 段，续传前核对已传部分与源逐字节一致。
-func hashRange(r io.ReaderAt, n int64) (string, error) {
+// hashRangeScope 分块哈希，每块查取消/停滞并报活动；
+// 远程 ReadAt 阻塞时由 scope 关独占通道打断。
+func hashRangeScope(scope *transferScope, r io.ReaderAt, n int64) (string, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(r, 0, n)); err != nil {
-		return "", err
+	buf := make([]byte, 256<<10)
+	for off := int64(0); off < n; {
+		if err := scope.check(); err != nil {
+			return "", err
+		}
+		want := int64(len(buf))
+		if remain := n - off; remain < want {
+			want = remain
+		}
+		m, err := r.ReadAt(buf[:want], off)
+		if m > 0 {
+			h.Write(buf[:m])
+			off += int64(m)
+			scope.touch()
+		}
+		if err != nil {
+			if err == io.EOF && off >= n {
+				break
+			}
+			if cerr := scope.check(); cerr != nil {
+				return "", cerr
+			}
+			return "", err
+		}
+		if m == 0 {
+			return "", io.ErrUnexpectedEOF
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // partMatchesSource 已传 [0,offset) 与源一致才续传，查不清从头。
-func partMatchesSource(src, part io.ReaderAt, offset int64, note NoteFunc) bool {
+// 取消/停滞单独返回错误，不当成不一致从头传。
+func partMatchesSource(scope *transferScope, src, part io.ReaderAt, offset int64, note NoteFunc) (bool, error) {
 	if offset <= 0 {
-		return true
+		return true, nil
 	}
-	sh, serr := hashRange(src, offset)
-	ph, perr := hashRange(part, offset)
+	sh, serr := hashRangeScope(scope, src, offset)
+	if serr != nil {
+		if cerr := scope.check(); cerr != nil {
+			return false, cerr
+		}
+	}
+	ph, perr := hashRangeScope(scope, part, offset)
+	if perr != nil {
+		if cerr := scope.check(); cerr != nil {
+			return false, cerr
+		}
+	}
 	if serr != nil || perr != nil || sh != ph {
 		if note != nil {
 			note("已传部分与源不一致，已从头传输")
 		}
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 func readLocalMeta(part string) (partMeta, bool) {
@@ -442,7 +510,18 @@ func renameReplace(r renamer, tmp, remote string, exists bool) error {
 // UploadCtx 上传到远程 .part 临时文件，支持取消与断点续传，完成改名覆盖目标。
 // 取消/失败保留 .part，重试时从已传偏移继续；本地文件改过则从头传。
 func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress Progress, note NoteFunc) error {
-	release, err := lockPartTarget(ctx, fmt.Sprintf("up:%p:%s", c.c, remote))
+	scope, err := c.beginTransfer(ctx)
+	if err != nil {
+		return err
+	}
+	defer scope.close()
+	err = scope.client.uploadCtx(scope, local, remote, progress, note)
+	c.Invalidate(Parent(remote))
+	return scope.mapErr(err)
+}
+
+func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress Progress, note NoteFunc) error {
+	release, err := scope.lockPart("up:" + scope.lockID + ":" + remote)
 	if err != nil {
 		return err
 	}
@@ -459,6 +538,7 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 		return err
 	}
 	defer src.Close()
+	defer scope.addLocalCloser(src)()
 	info, err := src.Stat()
 	if err != nil {
 		return err
@@ -471,19 +551,33 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 		!ti.Mode().IsRegular() && ti.Mode()&os.ModeSymlink == 0 {
 		return fmt.Errorf("远程 %s 不是普通文件，拒绝覆盖", remote)
 	}
+	if err := scope.check(); err != nil {
+		return err
+	}
+	scope.touch()
 	part := remote + ".part"
-	srcPrefix := prefixHash(src)
+	srcPrefix := prefixHashScope(scope, src)
+	if err := scope.check(); err != nil {
+		return err
+	}
 	var offset int64
 	if pi, err := c.c.Lstat(part); err == nil && pi.Mode().IsRegular() && pi.Size() > 0 {
 		if m, ok := c.readRemoteMeta(part); ok && m.matchesIdentity(local, info, c.identity) {
 			offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
 			if offset > 0 {
 				if pf, err := c.c.Open(part); err == nil {
-					if !partMatchesSource(src, pf, offset, note) {
+					match, merr := partMatchesSource(scope, src, pf, offset, note)
+					pf.Close()
+					if merr != nil {
+						return merr
+					}
+					if !match {
 						offset = 0
 					}
-					pf.Close()
 				} else {
+					if cerr := scope.check(); cerr != nil {
+						return cerr
+					}
 					offset = 0
 				}
 			}
@@ -505,10 +599,14 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	if offset == 0 {
 		flag |= os.O_TRUNC
 	}
+	if err := scope.check(); err != nil {
+		return err
+	}
 	dst, err := c.c.OpenFile(part, flag)
 	if err != nil {
 		return err
 	}
+	scope.touch()
 	// .part 立即收紧 0600 再写（已有 part 续传也先收紧）。
 	if err := c.c.Chmod(part, 0o600); err != nil {
 		dst.Close()
@@ -519,10 +617,15 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 	meta := metaFor(local, info)
 	meta.Identity = c.identity
 	meta.Prefix = srcPrefix
+	if err := scope.check(); err != nil {
+		dst.Close()
+		return err
+	}
 	if err := c.writeRemoteMeta(part, meta); err != nil {
 		dst.Close()
 		return fmt.Errorf("写续传记录失败，已中止传输：%w", err)
 	}
+	scope.touch()
 	if offset > 0 {
 		if _, err := src.Seek(offset, io.SeekStart); err != nil {
 			dst.Close()
@@ -533,23 +636,39 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 			return err
 		}
 	}
-	err = copyCtx(ctx, dst, src, offset, info.Size(), progress)
+	if err := scope.check(); err != nil {
+		dst.Close()
+		return err
+	}
+	err = copyScope(scope, scope.ctx, dst, src, offset, info.Size(), progress)
 	if cerr := dst.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err // .part 保留续传
 	}
+	if err := scope.check(); err != nil {
+		return err
+	}
 	// 结束复查源没变：变了保留 .part 报错不覆盖。
 	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) {
 		return fmt.Errorf("传输期间源文件发生变化，已保留已传部分，请重试")
+	}
+	if err := scope.check(); err != nil {
+		return err
 	}
 	// 套回本地权限位再改名，chmod 失败中止不覆盖。
 	if err := c.c.Chmod(part, permOrDefault(info.Mode())); err != nil {
 		return fmt.Errorf("设置远程文件权限失败，已中止覆盖：%w", err)
 	}
+	if err := scope.check(); err != nil {
+		return err
+	}
 	// 改名覆盖：POSIX rename 优先，不支持时备份替换、失败恢复。
 	_, statErr := c.c.Lstat(remote)
+	if err := scope.check(); err != nil {
+		return err
+	}
 	if err := renameReplace(c.c, part, remote, statErr == nil); err != nil {
 		return err
 	}
@@ -560,7 +679,16 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 
 // DownloadCtx 下载到本地 .part 临时文件，支持取消与断点续传，完成改名覆盖目标。
 func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress Progress, note NoteFunc) error {
-	release, err := lockPartTarget(ctx, downKey(local))
+	scope, err := c.beginTransfer(ctx)
+	if err != nil {
+		return err
+	}
+	defer scope.close()
+	return scope.mapErr(scope.client.downloadCtx(scope, remote, local, progress, note))
+}
+
+func (c *Client) downloadCtx(scope *transferScope, remote, local string, progress Progress, note NoteFunc) error {
+	release, err := scope.lockPart(downKey(local))
 	if err != nil {
 		return err
 	}
@@ -577,28 +705,40 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 		!ti.Mode().IsRegular() && ti.Mode()&os.ModeSymlink == 0 {
 		return fmt.Errorf("本地 %s 不是普通文件，拒绝覆盖", local)
 	}
+	if err := scope.check(); err != nil {
+		return err
+	}
 	src, err := c.c.Open(remote)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
+	scope.touch()
 	if fi, err := src.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return fmt.Errorf("远程 %s 不是普通文件，拒绝下载", remote)
 	} else {
 		info = fi
 	}
 	part := local + ".part"
-	srcPrefix := prefixHash(src)
+	srcPrefix := prefixHashScope(scope, src)
+	if err := scope.check(); err != nil {
+		return err
+	}
 	var offset int64
 	if pi, err := os.Lstat(part); err == nil && pi.Mode().IsRegular() && pi.Size() > 0 {
 		if m, ok := readLocalMeta(part); ok && m.matchesIdentity(remote, info, c.identity) {
 			offset = resumeOffset(pi.Size(), pi.ModTime(), info.ModTime(), info.Size(), note)
 			if offset > 0 {
 				if pf, err := os.Open(part); err == nil {
-					if !partMatchesSource(src, pf, offset, note) {
+					defer scope.addLocalCloser(pf)()
+					match, merr := partMatchesSource(scope, src, pf, offset, note)
+					pf.Close()
+					if merr != nil {
+						return merr
+					}
+					if !match {
 						offset = 0
 					}
-					pf.Close()
 				} else {
 					offset = 0
 				}
@@ -619,10 +759,14 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	if offset == 0 {
 		flag |= os.O_TRUNC
 	}
+	if err := scope.check(); err != nil {
+		return err
+	}
 	dst, err := os.OpenFile(part, flag, 0o600)
 	if err != nil {
 		return err
 	}
+	defer scope.addLocalCloser(dst)()
 	if err := dst.Chmod(0o600); err != nil { // 已有 part 权限可能宽，先收紧
 		dst.Close()
 		return fmt.Errorf("收紧本地临时文件权限失败，已中止传输：%w", err)
@@ -630,10 +774,15 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	meta := metaFor(remote, info)
 	meta.Identity = c.identity
 	meta.Prefix = srcPrefix
+	if err := scope.check(); err != nil {
+		dst.Close()
+		return err
+	}
 	if err := writeLocalMeta(part, meta); err != nil {
 		dst.Close()
 		return fmt.Errorf("写续传记录失败，已中止传输：%w", err)
 	}
+	scope.touch()
 	if offset > 0 {
 		if _, err := src.Seek(offset, io.SeekStart); err != nil {
 			dst.Close()
@@ -644,9 +793,17 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 			return err
 		}
 	}
-	err = copyCtx(ctx, dst, src, offset, info.Size(), progress)
+	if err := scope.check(); err != nil {
+		dst.Close()
+		return err
+	}
+	err = copyScope(scope, scope.ctx, dst, src, offset, info.Size(), progress)
 	if err == nil {
-		err = dst.Sync() // rename 前落盘，断电不留零长度目标
+		if cerr := scope.check(); cerr != nil {
+			err = cerr
+		} else {
+			err = dst.Sync() // rename 前落盘，断电不留零长度目标
+		}
 	}
 	if cerr := dst.Close(); err == nil {
 		err = cerr
@@ -654,12 +811,21 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 	if err != nil {
 		return err
 	}
+	if err := scope.check(); err != nil {
+		return err
+	}
 	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) {
 		return fmt.Errorf("传输期间源文件发生变化，已保留已传部分，请重试")
+	}
+	if err := scope.check(); err != nil {
+		return err
 	}
 	// 套回远程权限位再改名（.part 先以 0600 建，敏感文件不放宽）。
 	if err := os.Chmod(part, permOrDefault(info.Mode())); err != nil {
 		return fmt.Errorf("设置本地文件权限失败，已中止覆盖：%w", err)
+	}
+	if err := scope.check(); err != nil {
+		return err
 	}
 	if err := os.Rename(part, local); err != nil {
 		return err
@@ -674,10 +840,22 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 
 // UploadDirCtx 递归上传，ctx 取消即停；每个文件走 .part 续传。
 func (c *Client) UploadDirCtx(ctx context.Context, local, remoteBase string, progress DirProgress, note NoteFunc) error {
-	return c.uploadDir(ctx, local, remoteBase, progress, note)
+	scope, err := c.beginTransfer(ctx)
+	if err != nil {
+		return err
+	}
+	defer scope.close()
+	err = scope.client.uploadDir(scope, local, remoteBase, progress, note)
+	c.invalidateTree(remoteBase)
+	return scope.mapErr(err)
 }
 
 // DownloadDirCtx 递归下载，ctx 取消即停；每个文件走 .part 续传。
 func (c *Client) DownloadDirCtx(ctx context.Context, remote, localBase string, progress DirProgress, note NoteFunc) error {
-	return c.downloadDir(ctx, remote, localBase, progress, note)
+	scope, err := c.beginTransfer(ctx)
+	if err != nil {
+		return err
+	}
+	defer scope.close()
+	return scope.mapErr(scope.client.downloadDir(scope, remote, localBase, progress, note))
 }

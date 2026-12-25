@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,12 +19,17 @@ import (
 // fakeSSH 是内存假 SSH 服务：密码登录、shell 通道、direct-tcpip 转发、
 // tcpip-forward 远程转发。directCount 记录经它拨出的连接数。
 type fakeSSH struct {
-	addr        string
-	directCount atomic.Int32
-	pwAttempts  atomic.Int32
-	kiAttempts  atomic.Int32
-	shellHang   bool
-	ln          net.Listener
+	addr         string
+	directCount  atomic.Int32
+	pwAttempts   atomic.Int32
+	kiAttempts   atomic.Int32
+	shellHang    bool
+	forwardHang  bool          // tcpip-forward 永不回复
+	forwardDelay time.Duration // tcpip-forward 延迟回复
+	cancelHang   bool          // cancel-tcpip-forward 永不回复
+	ln           net.Listener
+	fwdMu        sync.Mutex
+	fwdLn        map[uint32]net.Listener
 }
 
 func startFakeSSH(t *testing.T) *fakeSSH { return startFakeSSHAuth(t, false) }
@@ -39,7 +45,7 @@ func startFakeSSHAuth(t *testing.T, ki bool, shellHang ...bool) *fakeSSH {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeSSH{shellHang: len(shellHang) > 0 && shellHang[0]}
+	f := &fakeSSH{shellHang: len(shellHang) > 0 && shellHang[0], fwdLn: map[uint32]net.Listener{}}
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(_ ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
 			f.pwAttempts.Add(1)
@@ -111,7 +117,29 @@ func (f *fakeSSH) handle(c net.Conn, cfg *ssh.ServerConfig) {
 	}
 	go func() {
 		for req := range reqs {
+			if f.forwardHang && req.Type == "tcpip-forward" {
+				continue // 不回复，模拟服务器假死
+			}
+			if f.cancelHang && req.Type == "cancel-tcpip-forward" {
+				continue // 不回复，模拟半死连接
+			}
+			if req.Type == "cancel-tcpip-forward" {
+				var p tcpipForward
+				if err := ssh.Unmarshal(req.Payload, &p); err == nil {
+					f.fwdMu.Lock()
+					if ln := f.fwdLn[p.BindPort]; ln != nil {
+						ln.Close()
+						delete(f.fwdLn, p.BindPort)
+					}
+					f.fwdMu.Unlock()
+				}
+				req.Reply(true, nil)
+				continue
+			}
 			if req.Type == "tcpip-forward" {
+				if f.forwardDelay > 0 {
+					time.Sleep(f.forwardDelay)
+				}
 				var p tcpipForward
 				if err := ssh.Unmarshal(req.Payload, &p); err != nil {
 					req.Reply(false, nil)
@@ -123,6 +151,9 @@ func (f *fakeSSH) handle(c net.Conn, cfg *ssh.ServerConfig) {
 					continue
 				}
 				port := uint32(ln.Addr().(*net.TCPAddr).Port)
+				f.fwdMu.Lock()
+				f.fwdLn[port] = ln
+				f.fwdMu.Unlock()
 				req.Reply(true, ssh.Marshal(struct{ Port uint32 }{port}))
 				go func() {
 					for {

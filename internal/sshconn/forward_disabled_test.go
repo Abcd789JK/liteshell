@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"testing"
+	"time"
 )
 
 func TestStartForwardsSkipsDisabled(t *testing.T) {
@@ -18,7 +19,7 @@ func TestStartForwardsSkipsDisabled(t *testing.T) {
 	s.startForwards([]ForwardRule{
 		{Type: ForwardLocal, ListenAddr: "127.0.0.1", ListenPort: port, TargetAddr: "127.0.0.1", TargetPort: 80, Disabled: true},
 		{Type: ForwardLocal, ListenAddr: "127.0.0.1", ListenPort: port, TargetAddr: "127.0.0.1", TargetPort: 80},
-	})
+	}, time.Time{}, time.Second)
 	st := s.ForwardStatus()
 	if len(st) != 2 {
 		t.Fatalf("状态应有 2 条，实际 %d", len(st))
