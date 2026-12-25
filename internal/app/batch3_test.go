@@ -292,6 +292,38 @@ func TestTreePaneWheelScrolls(t *testing.T) {
 	tt.Close()
 }
 
+// 点目录树前面的展开箭头只展开/收起，不把那一行变成选中态；
+// 选中态只跟当前目录（点名字跳转）走。
+func TestTreeArrowClickDoesNotSelect(t *testing.T) {
+	a := fakeApp(t)
+	tb := &tab{id: "t1", connID: "c1", exited: ui.NewSignal(false), fileDir: "/root/.minis-bot"}
+	tb.storeSnap(sessSnap{sess: &sshconn.Session{}, gen: 1})
+	tb.tree = dirtree.New(true)
+	tb.tree.SetChildren("/", []string{"root", "sys"})
+	tb.tree.SetChildren("/root", []string{".minis-bot"})
+	tb.tree.SetChildren("/sys", []string{"block"})
+	tb.tree.EnsureAncestors("/root/.minis-bot")
+	a.tabs.Set([]*tab{tb})
+	a.activeTab.Set(tb.id)
+	a.filePath.Set("/root/.minis-bot")
+	tt := ui.NewTester(a.treePane, 240, 400)
+	tt.Frame()
+	tt.Frame()
+	a.treeCursor.Set("/root/.minis-bot")
+	if err := tt.Click("展开/收起 /sys"); err != nil {
+		t.Fatalf("点 sys 箭头失败: %v，现有 %v", err, tt.Texts())
+	}
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("block") {
+		t.Errorf("点箭头应展开 sys，现有 %v", tt.Texts())
+	}
+	if got := a.treeCursor.Peek(); got != "/root/.minis-bot" {
+		t.Errorf("点箭头不应改变选中态，treeCursor=%q", got)
+	}
+	tt.Close()
+}
+
 // 目录树建树后不切标签就显示：先渲染时树未建（不能说未连接），
 // syncTree 建树后同一面板立即出树行。真机反馈：文件表已列出、树停在未连接。
 func TestTreePaneShowsAfterSyncTree(t *testing.T) {

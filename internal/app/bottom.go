@@ -310,7 +310,8 @@ func (a *app) treePane() {
 }
 
 // treeRowView 树的一行：缩进 + 箭头 + 文件夹名，当前目录高亮，
-// 键盘游标停在别行时给浅底区分。行本身不进 Tab 序。
+// 键盘游标停在别行时给浅底区分。点箭头只展开/收起、不改选中态，
+// 悬停底色也只出在名字区。行本身不进 Tab 序。
 func (a *app) treeRowView(t *tab, r dirtree.Row) {
 	arrow := iconChevR
 	if r.Expanded {
@@ -324,11 +325,14 @@ func (a *app) treeRowView(t *tab, r dirtree.Row) {
 		}
 		switch {
 		case current == r.Path:
-			return s.Of(treeRowOn, s.Height(treeRowH), s.Width(s.Fill))
+			return s.Of(treeRowOn, s.Height(treeRowH), s.Width(s.Fill),
+				s.Hover(s.Background(cSelection)), s.Pressed(s.Background(cSelection)))
 		case a.treeCursor.Get() == r.Path:
-			return s.Of(treeRow, s.Height(treeRowH), s.Width(s.Fill), s.Background(cHover))
+			return s.Of(treeRow, s.Height(treeRowH), s.Width(s.Fill), s.Background(cHover),
+				s.Hover(s.Background(cHover)), s.Pressed(s.Background(cHover)))
 		default:
-			return s.Of(treeRow, s.Height(treeRowH), s.Width(s.Fill))
+			return s.Of(treeRow, s.Height(treeRowH), s.Width(s.Fill),
+				s.Hover(s.Background(s.Transparent)), s.Pressed(s.Background(s.Transparent)))
 		}
 	}))
 	row.ContextMenu(func(m *ui.Menu) { a.treeMenu(m, t, r.Path) })
@@ -338,18 +342,31 @@ func (a *app) treeRowView(t *tab, r dirtree.Row) {
 			Focusable().TabStop(false).Role(ui.RoleButton).Label("展开/收起 " + r.Path).Expanded(r.Expanded).
 			OnKey(func(k ui.KeyEvent) bool {
 				if k.Mods == 0 && k.Key == ui.KeyEnter {
-					a.treeCursor.Set(r.Path)
+					a.treeCursor.Set(r.Path) // 键盘操作保留游标，鼠标点箭头不选中
 					a.toggleTree(t, r.Path)
 					return true // 不冒泡到容器误当回车跳转
 				}
 				return false
 			}).
-			OnClick(func() { a.treeCursor.Set(r.Path); a.toggleTree(t, r.Path) }).
+			OnClick(func() { a.toggleTree(t, r.Path) }).
 			Children(func() {
 				ui.Icon(iconSized(arrow, 12)).Style(s.FontSize(textCaption), s.TextColor(cMuted))
 			})
-		ui.Row().Style(s.Direction(s.Horizontal), s.Gap(space3), s.Align(s.Center),
-			s.Grow(1), s.MinWidth(0), s.Cursor(s.CursorPointer)).
+		ui.Row().Style(s.Dynamic(func() s.Attr {
+			a.treeVer.Get()
+			current := dirtree.VisibleAncestor(a.getSettings().ShowHiddenFiles, a.filePath.Get())
+			if a.treeSel != "" {
+				current = a.treeSel
+			}
+			base := s.Of(s.Direction(s.Horizontal), s.Gap(space3), s.Align(s.Center),
+				s.Grow(1), s.MinWidth(0), s.Height(treeRowH), s.Radius(radiusSmall),
+				s.Cursor(s.CursorPointer))
+			if current == r.Path {
+				return s.Of(base, s.Hover(s.Background(cSelectionHover)),
+					s.Pressed(s.Background(cSelectionHover)))
+			}
+			return s.Of(base, s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed)))
+		})).
 			TabStop(false).Label(r.Path).
 			OnClick(func() {
 				a.treeSel = ""
