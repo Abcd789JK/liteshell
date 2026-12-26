@@ -32,10 +32,10 @@ func Lower(s string) string {
 
 // HasPrefixFold s 是否以 prefix 开头（不分大小写）。
 func HasPrefixFold(s, prefix string) bool {
-	if len(prefix) > len(s) {
-		return false
-	}
 	if isASCII(s) && isASCII(prefix) {
+		if len(prefix) > len(s) {
+			return false
+		}
 		for i := 0; i < len(prefix); i++ {
 			if lowerByte(s[i]) != lowerByte(prefix[i]) {
 				return false
@@ -51,10 +51,12 @@ func ContainsFold(s, sub string) bool {
 	if sub == "" {
 		return true
 	}
-	if len(sub) > len(s) {
-		return false
-	}
+	// 长度预检只在 ASCII 快路径成立：非 ASCII 小写化会改变字节长度
+	// （K→k、İ→i），先按字节拒会误判，退回 ToLower 语义处理。
 	if isASCII(s) && isASCII(sub) {
+		if len(sub) > len(s) {
+			return false
+		}
 		lo, up := lowerByte(sub[0]), sub[0]
 		if up >= 'a' && up <= 'z' {
 			up -= 'a' - 'A'
