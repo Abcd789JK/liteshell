@@ -119,6 +119,8 @@ func TestValidateURLsBoundaries(t *testing.T) {
 	for _, u := range []string{
 		"http://github.com/x",
 		"https://github.com@evil.example.com/x", // userinfo 混淆
+		"https://user:pass@github.com/x",        // 白名单 host 带 userinfo
+		"https://user@objects.githubusercontent.com/x",
 		"https://sub.github.com/x",
 		"https://githubusercontent.com/x",
 		"ftp://github.com/x",
@@ -143,6 +145,9 @@ func TestValidateURLsBoundaries(t *testing.T) {
 		"http://github.com/x",
 		"https://evil.example.com/x",
 		"http://127.0.0.1@evil.example.com/x",
+		"https://user:pass@github.com/x",
+		"https://user@api.github.com/x",
+		"http://user:pass@127.0.0.1:1234/api",
 		"http://192.168.1.1/x",
 		"",
 	} {
@@ -207,6 +212,10 @@ func TestFetchLatestWebBoundaries(t *testing.T) {
 		}},
 		{"重定向无tag", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/releases", http.StatusFound)
+		}},
+		{"外站Location", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "https://evil.example.com/a/b/releases/tag/v9.9.9")
+			w.WriteHeader(http.StatusFound)
 		}},
 	}
 	for _, c := range cases {

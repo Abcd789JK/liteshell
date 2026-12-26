@@ -223,6 +223,9 @@ func validateDownloadURL(raw string) error {
 	if err != nil || u.Scheme != "https" {
 		return fmt.Errorf("下载地址不是 https，拒绝：%s", raw)
 	}
+	if u.User != nil {
+		return fmt.Errorf("下载地址带 userinfo，拒绝：%s", raw)
+	}
 	for _, h := range downloadAllowedHosts {
 		if u.Host == h {
 			return nil
@@ -237,6 +240,9 @@ func validateCheckURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return err
+	}
+	if u.User != nil {
+		return fmt.Errorf("检查更新地址不合法，拒绝：%s", raw)
 	}
 	if u.Scheme == "https" && (u.Host == "api.github.com" || u.Host == "github.com") {
 		return nil
@@ -322,7 +328,13 @@ func fetchLatestWeb(ctx context.Context, webURL string) (*Release, error) {
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	tag := tagFromLocation(resp.Header.Get("Location"))
+	loc := resp.Header.Get("Location")
+	tag := tagFromLocation(loc)
+	// Location 绝对地址的 host 必须与请求一致，外站 tag 不采信；
+	// 相对地址无 host，视为同站。
+	if lu, err := url.Parse(loc); err != nil || (lu.Host != "" && lu.Host != req.URL.Host) {
+		tag = ""
+	}
 	// 只认重定向响应里的合法版本 tag，其余当降级失败。
 	if resp.StatusCode < 300 || resp.StatusCode >= 400 || tag == "" {
 		return nil, fmt.Errorf("网页返回 %s，未解析到版本", resp.Status)
