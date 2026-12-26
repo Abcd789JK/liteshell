@@ -217,6 +217,39 @@ func clientTimeout(timeout time.Duration) *http.Client {
 	return c
 }
 
+// hostMatches 域名大小写不敏感、尾随点与无点等价（同一 DNS 名，
+// TLS 证书仍按该域名校验）；allowed 带端口时须精确匹配该端口，
+// 不带端口时只放行无端口或显式默认端口 443。
+func hostMatches(u *url.URL, allowed string) bool {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if i := strings.LastIndex(allowed, ":"); i >= 0 {
+		return host == strings.TrimSuffix(strings.ToLower(allowed[:i]), ".") &&
+			u.Port() == allowed[i+1:]
+	}
+	if host != strings.TrimSuffix(strings.ToLower(allowed), ".") {
+		return false
+	}
+	return u.Port() == "" || u.Port() == "443"
+}
+
+// sameHost 两地址 host 是否等价（大小写/尾随点不敏感，
+// https 显式 443 与无端口等价，其余端口须一致）。
+func sameHost(a, b *url.URL) bool {
+	ha := strings.TrimSuffix(strings.ToLower(a.Hostname()), ".")
+	hb := strings.TrimSuffix(strings.ToLower(b.Hostname()), ".")
+	if ha != hb {
+		return false
+	}
+	pa, pb := a.Port(), b.Port()
+	if a.Scheme == "https" && pa == "443" {
+		pa = ""
+	}
+	if b.Scheme == "https" && pb == "443" {
+		pb = ""
+	}
+	return pa == pb
+}
+
 // validateDownloadURL 资产 URL 必须 https 且 host 在白名单。
 func validateDownloadURL(raw string) error {
 	u, err := url.Parse(raw)
@@ -227,7 +260,7 @@ func validateDownloadURL(raw string) error {
 		return fmt.Errorf("下载地址带 userinfo，拒绝：%s", raw)
 	}
 	for _, h := range downloadAllowedHosts {
-		if u.Host == h {
+		if hostMatches(u, h) {
 			return nil
 		}
 	}
@@ -244,10 +277,10 @@ func validateCheckURL(raw string) error {
 	if u.User != nil {
 		return fmt.Errorf("检查更新地址不合法，拒绝：%s", raw)
 	}
-	if u.Scheme == "https" && (u.Host == "api.github.com" || u.Host == "github.com") {
+	if u.Scheme == "https" && (hostMatches(u, "api.github.com") || hostMatches(u, "github.com")) {
 		return nil
 	}
-	if u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost") {
+	if u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || strings.EqualFold(u.Hostname(), "localhost")) {
 		return nil
 	}
 	return fmt.Errorf("检查更新地址不合法，拒绝：%s", raw)
@@ -331,8 +364,9 @@ func fetchLatestWeb(ctx context.Context, webURL string) (*Release, error) {
 	loc := resp.Header.Get("Location")
 	tag := tagFromLocation(loc)
 	// Location 绝对地址的 host 必须与请求一致，外站 tag 不采信；
-	// 相对地址无 host，视为同站。
-	if lu, err := url.Parse(loc); err != nil || (lu.Host != "" && lu.Host != req.URL.Host) {
+	// 相对地址无 host，视为同站。比较口径与 validateCheckURL 一致：
+	// 大小写/尾随点等价，显式默认端口与无端口等价。
+	if lu, err := url.Parse(loc); err != nil || (lu.Host != "" && !sameHost(lu, req.URL)) {
 		tag = ""
 	}
 	// 只认重定向响应里的合法版本 tag，其余当降级失败。
@@ -476,6 +510,13 @@ func FetchText(ctx context.Context, url string) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("服务器返回 %s", resp.Status)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	return string(b), err
+	// 多读 1 字节探超限：超 64KB 明确报错，不返回截断文本。
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > 64<<10 {
+		return "", fmt.Errorf("文本超过 64KB 上限，拒绝")
+	}
+	return string(b), nil
 }

@@ -375,3 +375,70 @@ func TestSetVersionEmptyKeepsUA(t *testing.T) {
 		t.Fatalf("空版本不应覆盖 userAgent=%q", userAgent)
 	}
 }
+
+func TestValidateURLsHostCaseAndPort(t *testing.T) {
+	for _, u := range []string{
+		"https://GitHub.com/a/b.zip",
+		"https://github.com:443/a/b.zip",
+		"https://OBJECTS.GITHUBUSERCONTENT.COM:443/x",
+		"https://github.com./a/b.zip",
+	} {
+		if err := validateDownloadURL(u); err != nil {
+			t.Errorf("validateDownloadURL(%q) 应通过: %v", u, err)
+		}
+	}
+	for _, u := range []string{
+		"https://github.com:8443/x",
+		"https://github.com:80/x",
+		"https://user:pass@GitHub.com:443/x",
+		"https://evil.example.com:443/x",
+		"http://GitHub.com:443/x",
+	} {
+		if err := validateDownloadURL(u); err == nil {
+			t.Errorf("validateDownloadURL(%q) 应拒绝", u)
+		}
+	}
+	for _, u := range []string{
+		"https://API.GitHub.com/repos/x/y/releases/latest",
+		"https://github.com:443/x/y/releases/latest",
+		"https://github.com./x/y/releases/latest",
+		"http://127.0.0.1:1234/api",
+		"http://localhost:1234/api",
+	} {
+		if err := validateCheckURL(u); err != nil {
+			t.Errorf("validateCheckURL(%q) 应通过: %v", u, err)
+		}
+	}
+	for _, u := range []string{
+		"https://github.com:8443/x",
+		"https://api.github.com:80/x",
+		"https://user:pass@GitHub.com:443/x",
+		"https://evil.example.com:443/x",
+		"http://GitHub.com:443/x",
+	} {
+		if err := validateCheckURL(u); err == nil {
+			t.Errorf("validateCheckURL(%q) 应拒绝", u)
+		}
+	}
+}
+
+func TestFetchTextSizeLimit(t *testing.T) {
+	exact := strings.Repeat("a", 64<<10)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/over" {
+			w.Write([]byte(exact + "b"))
+			return
+		}
+		w.Write([]byte(exact))
+	}))
+	defer srv.Close()
+	allowTestServer(t, srv)
+	got, err := FetchText(context.Background(), srv.URL+"/exact")
+	if err != nil || got != exact {
+		t.Errorf("恰好 64KB 应正常返回: len=%d err=%v", len(got), err)
+	}
+	got, err = FetchText(context.Background(), srv.URL+"/over")
+	if err == nil || got != "" {
+		t.Errorf("超过 64KB 应明确报错且不返回截断文本: len=%d err=%v", len(got), err)
+	}
+}
