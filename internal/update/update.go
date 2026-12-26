@@ -55,8 +55,17 @@ func ParseVersion(v string) ([3]int, bool) {
 	}
 	var out [3]int
 	for i, p := range parts {
+		// 只认纯数字段：Atoi 会放行 +1、-0 这类非版本写法。
+		if p == "" {
+			return [3]int{}, false
+		}
+		for j := 0; j < len(p); j++ {
+			if p[j] < '0' || p[j] > '9' {
+				return [3]int{}, false
+			}
+		}
 		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
+		if err != nil {
 			return [3]int{}, false
 		}
 		out[i] = n
@@ -288,6 +297,10 @@ func fetchLatestAPI(ctx context.Context, url string) (*Release, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
 		return nil, err
 	}
+	if _, ok := ParseVersion(rel.Tag); !ok {
+		// 空/非法 tag 不能当「已是最新」放行。
+		return nil, fmt.Errorf("服务器返回的版本号不合法：%q", rel.Tag)
+	}
 	return &rel, nil
 }
 
@@ -310,8 +323,12 @@ func fetchLatestWeb(ctx context.Context, webURL string) (*Release, error) {
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	tag := tagFromLocation(resp.Header.Get("Location"))
-	if tag == "" {
+	// 只认重定向响应里的合法版本 tag，其余当降级失败。
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 || tag == "" {
 		return nil, fmt.Errorf("网页返回 %s，未解析到版本", resp.Status)
+	}
+	if _, ok := ParseVersion(tag); !ok {
+		return nil, fmt.Errorf("网页返回的版本号不合法：%q", tag)
 	}
 	ver := strings.TrimPrefix(tag, "v")
 	base := strings.TrimSuffix(webURL, "/releases/latest")
@@ -346,7 +363,8 @@ var maxDownloadBytes int64 = 512 << 20
 
 // Download 下载到 dir/name，先写 .part，成功改名；progress 回调已下/总字节。
 func Download(ctx context.Context, url, dir, name string, progress func(done, total int64)) (string, error) {
-	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
+	if name == "" || name == "." || name == ".." ||
+		name != filepath.Base(name) || strings.ContainsAny(name, "/\\\x00") {
 		return "", fmt.Errorf("下载文件名不合法：%s", name)
 	}
 	if err := validateDownloadURL(url); err != nil {
