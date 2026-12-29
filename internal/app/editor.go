@@ -214,6 +214,9 @@ func (ed *editorWin) save(closeAfter bool) {
 	go func() {
 		defer recoverPanic("保存")
 		defer ed.saving.Store(false)
+		// 本次保存没把窗口关掉（失败/冲突取消/保存期间新改动）就清标志，
+		// 下次普通保存不误关窗；真关窗时标志已被 Swap 消费。
+		defer ed.closeAfterSave.Store(false)
 		snap := ed.tab.snapshot()
 		if ed.app.closed.Load() || snap.closed || snap.sess == nil || snap.gen != ed.gen {
 			ed.alerts.error("保存失败", "连接已切换，内容还在编辑器里，复制出来再处理。")
@@ -228,7 +231,7 @@ func (ed *editorWin) save(closeAfter bool) {
 		}
 		defer release()
 		id := ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
-		err := ed.writeWithTimeout(fc, data, ed.baseline)
+		err := ed.writeWithTimeout(fc, sessIdentity(snap), data, ed.baseline)
 		if errors.Is(err, files.ErrRemoteChanged) {
 			// 远程已被改：不静默覆盖，问用户强制覆盖还是取消保留。
 			ed.app.finishTransfer(id, err)
@@ -244,7 +247,7 @@ func (ed *editorWin) save(closeAfter bool) {
 				return
 			}
 			id = ed.app.startTransfer(transfers.Upload, ed.name, "内置编辑器", ed.remote, int64(len(data)))
-			err = ed.writeWithTimeout(fc, data, "")
+			err = ed.writeWithTimeout(fc, sessIdentity(snap), data, "")
 		}
 		ed.app.finishTransfer(id, err)
 		if err != nil {
@@ -261,7 +264,7 @@ func (ed *editorWin) save(closeAfter bool) {
 			}
 			ed.buf.MarkSaved()
 			ed.status.Set("已保存 " + time.Now().Format("15:04:05"))
-			if closeAfter || ed.closeAfterSave.Load() {
+			if closeAfter || ed.closeAfterSave.Swap(false) {
 				ed.closed.Store(true)
 				ed.win.Destroy()
 			}
@@ -277,8 +280,17 @@ func (ed *editorWin) save(closeAfter bool) {
 var editorSaveTimeout = 60 * time.Second
 
 // writeWithTimeout 保存带超时：独占通道随 ctx 超时关闭打断阻塞写，
-// 内容还在编辑器里可重试，不误伤共享客户端。
-func (ed *editorWin) writeWithTimeout(fc *files.Client, data []byte, baseline string) error {
+// 内容还在编辑器里可重试，不误伤共享客户端。写前先进传输目标门
+// （与上传/删除/重命名同门、含会话 identity），同目标传输在跑时
+// 等它完成再写，不并发覆盖；冲突询问期间不占门，每次写单独拿。
+func (ed *editorWin) writeWithTimeout(fc *files.Client, identity string, data []byte, baseline string) error {
+	gctx, gcancel := context.WithTimeout(context.Background(), remoteOpTimeout)
+	gateRelease, gerr := ed.app.acquireRemoteGate(gctx, identity, ed.remote)
+	gcancel()
+	if gerr != nil {
+		return fmt.Errorf("同一目标有传输或操作在进行，等它完成再保存：%w", gerr)
+	}
+	defer gateRelease()
 	ctx, cancel := context.WithTimeout(context.Background(), editorSaveTimeout)
 	defer cancel()
 	done := make(chan error, 1)

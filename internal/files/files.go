@@ -21,6 +21,7 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/textfold"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Entry 是远程目录里的一项。
@@ -365,7 +366,10 @@ type Client struct {
 	inflight     map[string]*dirCall
 	calls        map[string]int // 在途列目录数（含被 fresh 顶替的旧请求）
 	gen          map[string]uint64
+	callSeq      uint64            // 列目录启动序号，慢请求不覆盖后启动的快请求
+	inserted     map[string]uint64 // 每目录已入缓存的最大启动序号
 	now          func() time.Time
+	listFn       func(string) ([]Entry, error) // 测试缝，nil 走真列目录
 }
 
 type dirCacheEntry struct {
@@ -376,6 +380,7 @@ type dirCacheEntry struct {
 type dirCall struct {
 	done    chan struct{}
 	gen     uint64
+	seq     uint64
 	fresh   bool
 	entries []Entry
 	err     error
@@ -391,7 +396,7 @@ const (
 func newClient(c *sftp.Client) *Client {
 	return &Client{c: c, cache: map[string]dirCacheEntry{},
 		inflight: map[string]*dirCall{}, calls: map[string]int{},
-		gen: map[string]uint64{}, now: time.Now}
+		gen: map[string]uint64{}, inserted: map[string]uint64{}, now: time.Now}
 }
 
 // New 在已有 SSH 连接上开 SFTP，不二次登录。
@@ -437,10 +442,11 @@ func (c *Client) Close() error {
 
 // NewTimeout 在已有 SSH 连接上开 SFTP 并取家目录，超时关掉 session
 // 通道真正打断子系统请求、握手与 Getwd 的阻塞读（pkg/sftp 无
-// context/deadline 版本，放弃等待不算超时）。超时后仍等构建
-// goroutine 退出才返回，迟到的客户端立即关闭不外泄；唯一打不断
-// 的是卡在 NewSession 本身（尚无通道可关），此时等连接被关或
-// 服务器回复，调用方应放在专用构建 goroutine 里、等待方另设超时。
+// context/deadline 版本，放弃等待不算超时）。已有通道时超时后等
+// 构建 goroutine 退出才返回，迟到的客户端立即关闭不外泄；卡在
+// NewSession 本身（尚无通道可关）时立即返回超时，迟到结果由后台
+// 排空并关闭，不让调用方无限挂住。取家目录失败也算构建失败，
+// 不拿 "/" 冒充家目录。
 func NewTimeout(conn *ssh.Client, timeout time.Duration) (*Client, string, error) {
 	return newTimeoutHome(conn, timeout, true)
 }
@@ -490,11 +496,15 @@ func newTimeoutHome(conn *ssh.Client, timeout time.Duration, needHome bool) (*Cl
 					c := newClient(raw)
 					c.conn = conn
 					c.closer = s
-					home := "/"
+					home := ""
 					if needHome {
-						if h, herr := c.Home(); herr == nil {
-							home = h
+						h, herr := c.Home()
+						if herr != nil {
+							c.Close()
+							ch <- result{err: fmt.Errorf("取远程家目录失败：%w", herr)}
+							return
 						}
+						home = h
 					}
 					ch <- result{client: c, home: home}
 					return
@@ -514,9 +524,18 @@ func newTimeoutHome(conn *ssh.Client, timeout time.Duration, needHome bool) (*Cl
 		timedOut = true
 		s := sess
 		mu.Unlock()
-		if s != nil {
-			s.Close() // 关通道打断阻塞的握手/Getwd
+		if s == nil {
+			// 卡在 NewSession、尚无通道可关：立即返回，后台排空
+			// 迟到结果（构建 goroutine 见 timedOut 会自关 session，
+			// 万一仍产出客户端也在这里关掉），不无限等。
+			go func() {
+				if r := <-ch; r.client != nil {
+					r.client.Close()
+				}
+			}()
+			return nil, "", fmt.Errorf("连接 SFTP 超时（%s），请重试", timeout)
 		}
+		s.Close() // 关通道打断阻塞的握手/Getwd
 		r := <-ch // 等构建 goroutine 真退出，迟到客户端不外泄
 		if r.client != nil {
 			r.client.Close()
@@ -525,8 +544,14 @@ func newTimeoutHome(conn *ssh.Client, timeout time.Duration, needHome bool) (*Cl
 	}
 }
 
-// Home 远程 home 目录。
-func (c *Client) Home() (string, error) { return c.c.Getwd() }
+// Home 远程 home 目录。服务器返回空串也算失败，不拿空/根冒充。
+func (c *Client) Home() (string, error) {
+	home, err := c.c.Getwd()
+	if err == nil && home == "" {
+		err = fmt.Errorf("服务器没返回家目录")
+	}
+	return home, err
+}
 
 // List 列目录，目录在前按名排序。30 秒内同目录直接给缓存，
 // 并发请求合并；失败不进缓存。
@@ -575,10 +600,12 @@ func (c *Client) insertCacheLocked(dir string, entries []Entry) {
 }
 
 // pruneGenLocked 没有在途请求时 gen 没用了，删掉防唯一路径无限积累。
+// inserted 同理：无在途时后续请求序号只会更大，不必留。
 func (c *Client) pruneGenLocked(dir string) {
 	if c.calls[dir] == 0 {
 		delete(c.calls, dir)
 		delete(c.gen, dir)
+		delete(c.inserted, dir)
 	}
 }
 
@@ -630,7 +657,8 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 		<-call.done
 		return slices.Clone(call.entries), call.err
 	}
-	call := &dirCall{done: make(chan struct{}), gen: gen, fresh: fresh}
+	c.callSeq++
+	call := &dirCall{done: make(chan struct{}), gen: gen, seq: c.callSeq, fresh: fresh}
 	c.inflight[dir] = call
 	c.calls[dir]++
 	c.mu.Unlock()
@@ -656,7 +684,13 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 			panic(r)
 		}
 	}()
-	entries, err := c.listRemote(dir)
+	var entries []Entry
+	var err error
+	if c.listFn != nil {
+		entries, err = c.listFn(dir)
+	} else {
+		entries, err = c.listRemote(dir)
+	}
 
 	c.mu.Lock()
 	locked = true
@@ -665,7 +699,10 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 		delete(c.inflight, dir)
 	}
 	c.calls[dir]--
-	if err == nil && c.gen[dir] == gen {
+	// 只让启动序号不旧于已入缓存结果的请求写缓存：先启动的慢请求
+	// 后完成时，手里是更旧的快照，不能覆盖后启动的 fresh 结果。
+	if err == nil && c.gen[dir] == gen && call.seq >= c.inserted[dir] {
+		c.inserted[dir] = call.seq
 		c.insertCacheLocked(dir, entries)
 	}
 	c.pruneGenLocked(dir)
@@ -676,7 +713,11 @@ func (c *Client) list(dir string, fresh bool) ([]Entry, error) {
 	return slices.Clone(entries), err
 }
 
-// maxDirEntries 单目录条目上限，超了报错不静默截断（防恶意服务器撑爆内存）。
+// maxDirEntries 单目录条目上限，超了报错不静默截断。
+// 结论（条目上限）：pkg/sftp 的 ReadDir 先把整目录物化成切片才
+// 返回，没有流式 readdir 接口可中途截断，所以这个上限 bound 的
+// 是保留/入缓存的条目数，挡不住恶意服务器单次响应本身的峰值
+// 分配；递归走查（maxTreeEntries）是逐项检查的，那边能中途停。
 var maxDirEntries = 100000
 
 func (c *Client) listRemote(dir string) ([]Entry, error) {
@@ -1000,6 +1041,14 @@ func (c *Client) downloadDir(scope *transferScope, remote, localBase string, pro
 	}); err != nil {
 		return err
 	}
+	// 超长段名预扫：传一半才 ENAMETOOLONG 会留半棵树，先整单拒绝。
+	for _, it := range items {
+		rel := strings.TrimPrefix(LocalTarget(localBase, remote, it.remote),
+			strings.TrimSuffix(filepath.Clean(localBase), string(filepath.Separator)))
+		if err := checkSegments(rel, !it.isDir); err != nil {
+			return err
+		}
+	}
 	var done int64
 	for _, it := range items {
 		if err := scope.check(); err != nil {
@@ -1100,6 +1149,13 @@ func (c *Client) uploadDir(scope *transferScope, local, remoteBase string, progr
 	}); err != nil {
 		return err
 	}
+	for _, it := range items {
+		rel := strings.TrimPrefix(RemoteTarget(remoteBase, local, it.local),
+			strings.TrimSuffix(path.Clean(remoteBase), "/"))
+		if err := checkSegments(rel, !it.isDir); err != nil {
+			return err
+		}
+	}
 	var done int64
 	for _, it := range items {
 		if err := scope.check(); err != nil {
@@ -1181,12 +1237,66 @@ func (c *Client) readFile(scope *transferScope, remote string, limit int64) ([]b
 	if err := scope.check(); err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	scope.touch()
-	if err == nil && int64(len(data)) > limit {
-		return nil, fmt.Errorf("文件超过 %s", FormatSize(limit))
+	return readAllScope(scope, f, limit)
+}
+
+// readAllScope 分块读全文，每块报活动：慢速大文件不被停滞看门狗
+// 误杀（单次 ReadAll 读完前不 touch，超过 stall 就被关通道）。
+// 超过 limit 立即报错，不把整文件读进内存。
+func readAllScope(scope *transferScope, r io.Reader, limit int64) ([]byte, error) {
+	var out []byte
+	buf := make([]byte, 256<<10)
+	for {
+		if err := scope.check(); err != nil {
+			return nil, err
+		}
+		n, err := r.Read(buf)
+		if n > 0 {
+			out = append(out, buf[:n]...)
+			scope.touch()
+			if int64(len(out)) > limit {
+				return nil, fmt.Errorf("文件超过 %s", FormatSize(limit))
+			}
+		}
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			if cerr := scope.check(); cerr != nil {
+				return nil, cerr
+			}
+			return nil, err
+		}
 	}
-	return data, err
+}
+
+// writeAllScope 分块写，每块报活动并查取消，同 readAllScope。
+func writeAllScope(scope *transferScope, w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		if err := scope.check(); err != nil {
+			return err
+		}
+		chunk := data
+		if len(chunk) > 256<<10 {
+			chunk = chunk[:256<<10]
+		}
+		n, err := w.Write(chunk)
+		if n > 0 {
+			data = data[n:]
+			scope.touch()
+		}
+		if err != nil {
+			if cerr := scope.check(); cerr != nil {
+				return cerr
+			}
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	scope.touch()
+	return nil
 }
 
 // WriteFile 把内容写回远程文件（编辑器保存用）：先写临时名再改名覆盖，
@@ -1233,6 +1343,9 @@ func (c *Client) writeFile(scope *transferScope, remote string, data []byte, dep
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("检查目标失败，未保存：%w", err)
 	}
+	if err := checkSegmentName(path.Base(remote), ".liteshell-000000000000.tmp"); err != nil {
+		return err
+	}
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
 	tmp := remote + ".liteshell-" + hex.EncodeToString(suffix[:]) + ".tmp"
@@ -1246,7 +1359,7 @@ func (c *Client) writeFile(scope *transferScope, remote string, data []byte, dep
 		_ = c.c.Remove(tmp)
 		return fmt.Errorf("设置临时文件权限失败，未保存：%w", err)
 	}
-	if _, err := f.Write(data); err != nil {
+	if err := writeAllScope(scope, f, data); err != nil {
 		f.Close()
 		_ = c.c.Remove(tmp)
 		return err
@@ -1308,13 +1421,15 @@ func (c *Client) WriteFileCheckedCtx(ctx context.Context, remote string, data []
 	return scope.mapErr(err)
 }
 
-// checkCollisions 目录传输预检：净化/大小写折叠后目标重名的先报错，
-// 不传到一半静默覆盖。
+// checkCollisions 目录传输预检：净化/大小写折叠/NFC 规范化后
+// 目标重名的先报错，不传到一半静默覆盖。NFC：é 与 e+组合重音在
+// APFS 等规范化不敏感文件系统上是同一个文件，只比字节会漏检。
+// x/text 已是间接依赖，导入后 go.mod 需 tidy 把它转正（无新模块）。
 func checkCollisions[T any](items []T, target func(T) string) error {
 	seen := map[string]string{}
 	for _, it := range items {
 		tg := target(it)
-		key := strings.ToLower(tg)
+		key := norm.NFC.String(strings.ToLower(tg))
 		if prev, ok := seen[key]; ok {
 			return fmt.Errorf("目录里有名字冲突（净化或大小写折叠后同名）：%s 与 %s，改名后再传", prev, tg)
 		}

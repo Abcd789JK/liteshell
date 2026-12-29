@@ -157,10 +157,10 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 				return sshconn.Config{}, nil, &dialError{title: "系统凭据库不可用", body: "密码不会改存到文件里。", raw: err.Error()}
 			}
 			// 没存密码或凭据库不可用（Linux 无 Secret Service）就手输，不落盘。
-			var save bool
-			pw, save = a.promptPassword("输入密码",
+			var save, ok bool
+			pw, save, ok = a.promptPassword("输入密码",
 				"「"+c.Name+"」没有保存的密码，输入后直接连接。")
-			if pw == "" {
+			if !ok {
 				return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入密码。"}
 			}
 			if save {
@@ -179,10 +179,10 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 					return sshconn.Config{}, nil, &dialError{title: "还没有保存私钥口令",
 						body: "去密钥管理重新登记并填口令，或手动连接时输入。"}
 				}
-				var save bool
-				pw, save = a.promptPassword("输入私钥口令",
+				var save, ok bool
+				pw, save, ok = a.promptPassword("输入私钥口令",
 					"「"+c.Name+"」的私钥有口令，输入后直接连接。")
-				if pw == "" {
+				if !ok {
 					return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入私钥口令。"}
 				}
 				if save {
@@ -198,8 +198,8 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 			if !allowPrompt {
 				return sshconn.Config{}, nil, &dialError{title: "私钥有口令", body: "手动填的私钥已加密，去密钥管理登记并填口令，或手动连接时输入。"}
 			}
-			pw, _ := a.promptPassword("输入私钥口令", "「"+c.Name+"」的私钥有口令，输入后直接连接。")
-			if pw == "" {
+			pw, _, ok := a.promptPassword("输入私钥口令", "「"+c.Name+"」的私钥有口令，输入后直接连接。")
+			if !ok {
 				return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入私钥口令。"}
 			}
 			passphrase = pw
@@ -218,10 +218,10 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 					body: "系统凭据库读不了，去连接表单重填代理密码。", raw: err.Error()}
 			}
 			// 没存代理密码或凭据库不可用就手输，和登录密码一致，不拿空密码硬连。
-			var save bool
-			pw, save = a.promptPassword("输入代理密码",
+			var save, ok bool
+			pw, save, ok = a.promptPassword("输入代理密码",
 				"「"+c.Name+"」没有保存的代理密码，输入后直接连接。")
-			if pw == "" {
+			if !ok {
 				return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入代理密码。"}
 			}
 			if save {
@@ -250,7 +250,6 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		errorDialogRaw(title, human, err.Error())
 		return
 	}
-	flushPendingCredSaves(pending) // 连接成功才保存手输凭据
 	t := &tab{id: a.nextTabID(), connID: connID, title: title, detail: detail, host: dial.Host,
 		exited: ui.NewSignal(false), reconnects: reconnects,
 		forwards:     sess.ForwardStatus(),
@@ -295,6 +294,9 @@ func (a *app) dialAndOpen(dial sshconn.Config, connID string, reconnects int, ti
 		}
 		return
 	}
+	// 终端创建+addTab 成功后才保存手输凭据：拨号成功但终端起不来/
+	// 关窗时不把凭据写进库，下次连接重新手输确认。
+	flushPendingCredSaves(pending)
 	// 转发启动失败不拖垮连接，弹窗提醒一次，状态在监控列常驻可见。
 	// 非回环监听（手改 config 绕过保存警告）连接成功也提示一次，
 	// 监控列常驻红字标注，不重复弹窗轰炸。

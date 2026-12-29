@@ -53,14 +53,14 @@ func (s *Store) Load() error {
 	}
 	if err != nil {
 		s.mu.Lock()
-		s.broken = true
+		s.keys, s.extra, s.broken = map[string]string{}, nil, true
 		s.mu.Unlock()
 		return err
 	}
 	keys, extra, err := parseKeys(data)
 	if err != nil {
 		s.mu.Lock()
-		s.broken = true
+		s.keys, s.extra, s.broken = map[string]string{}, nil, true
 		s.mu.Unlock()
 		return configfile.WithBrokenBackup(s.path, data, fmt.Errorf("known_hosts 文件坏了: %w", err))
 	}
@@ -164,7 +164,7 @@ func (s *Store) update(apply func(keys map[string]string) (bool, error)) error {
 		var perr error
 		keys, extra, perr = parseKeys(data)
 		if perr != nil {
-			s.broken = true
+			s.keys, s.extra, s.broken = map[string]string{}, nil, true
 			return configfile.WithBrokenBackup(s.path, data, fmt.Errorf("known_hosts 文件坏了: %w", perr))
 		}
 	case errors.Is(err, fs.ErrNotExist):
@@ -198,7 +198,9 @@ func (s *Store) update(apply func(keys map[string]string) (bool, error)) error {
 
 // Verify 核对指纹：对上放行，第一次问 confirm 后保存，变了返回 ErrMismatch 交上层问用户。
 func (s *Store) Verify(hostport, fingerprint string, confirm func(hostport, fingerprint string) bool) error {
-	_ = s.Load() // 外部改删指纹文件后不靠内存旧信任放行
+	if err := s.Load(); err != nil { // 外部改坏指纹文件后拒绝，不靠内存旧信任放行
+		return err
+	}
 	switch s.Check(hostport, fingerprint) {
 	case Match:
 		return nil

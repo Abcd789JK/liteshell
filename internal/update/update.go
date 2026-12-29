@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,13 +25,23 @@ const LatestWebURL = "https://github.com/Abcd789JK/liteshell/releases/latest"
 // ErrRateLimited GitHub API 未认证限额（403/429），与网络不通区分。
 var ErrRateLimited = errors.New("接口限额")
 
-var userAgent = "LiteShell"
+// userAgentValue 原子存取：SetVersion 与并发请求读 UA 不竞态。
+var userAgentValue atomic.Value // string
+
+func userAgent() string {
+	if v, ok := userAgentValue.Load().(string); ok && v != "" {
+		return v
+	}
+	return "LiteShell"
+}
 
 // SetVersion 设置请求 User-Agent 里的版本号。
 func SetVersion(v string) {
-	if v != "" {
-		userAgent = "LiteShell/" + v
+	v = strings.TrimSpace(v)
+	if v == "" || strings.ContainsAny(v, " \t\r\n") || len(v) > 64 {
+		return // 非法版本不进请求头
 	}
+	userAgentValue.Store("LiteShell/" + v)
 }
 
 type Asset struct {
@@ -141,15 +152,27 @@ func SHAAsset(assets []Asset, name string) (Asset, bool) {
 
 // VerifySHA256 文件哈希与校验文本（首字段为 hex）比对。
 func VerifySHA256(path, shaText string) error {
+	return verifySHA256Named(path, filepath.Base(path), shaText)
+}
+
+// verifySHA256Named 同 VerifySHA256，期望文件名自定
+// （.part 临时文件校验时按正式名核对校验文件里的文件名）。
+func verifySHA256Named(path, expectName, shaText string) error {
 	fields := strings.Fields(shaText)
 	if len(fields) == 0 {
 		return fmt.Errorf("校验文件是空的")
 	}
 	want := strings.ToLower(fields[0])
+	if len(want) != 64 {
+		return fmt.Errorf("校验文件里的 SHA-256 不合法")
+	}
+	if _, err := hex.DecodeString(want); err != nil {
+		return fmt.Errorf("校验文件里的 SHA-256 不合法")
+	}
 	if len(fields) > 1 {
 		// 校验文件里写了文件名就必须对上，防拿错包的校验蒙混。
-		if name := strings.TrimPrefix(fields[1], "*"); name != filepath.Base(path) {
-			return fmt.Errorf("校验文件对应的是 %s，不是 %s", name, filepath.Base(path))
+		if name := strings.TrimPrefix(fields[1], "*"); name != expectName {
+			return fmt.Errorf("校验文件对应的是 %s，不是 %s", name, expectName)
 		}
 	}
 	f, err := os.Open(path)
@@ -250,7 +273,28 @@ func sameHost(a, b *url.URL) bool {
 	return pa == pb
 }
 
-// validateDownloadURL 资产 URL 必须 https 且 host 在白名单。
+// repoPathOK 路径是否绑定本仓库：github.com 须
+// /Abcd789JK/liteshell/...，api.github.com 须
+// /repos/Abcd789JK/liteshell/...（大小写不敏感，编码段不认）。
+// objects/release-assets 是重定向目标、路径不透明，靠来源
+// github.com 链接的仓库绑定把关，这里不查路径。
+func repoPathOK(u *url.URL) bool {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	parts := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+	switch host {
+	case "github.com":
+		return len(parts) >= 2 && strings.EqualFold(parts[0], "Abcd789JK") &&
+			strings.EqualFold(parts[1], "liteshell")
+	case "api.github.com":
+		return len(parts) >= 3 && parts[0] == "repos" &&
+			strings.EqualFold(parts[1], "Abcd789JK") &&
+			strings.EqualFold(parts[2], "liteshell")
+	}
+	return true // 非 GitHub 主域（测试注入 host/资产 CDN）不查路径
+}
+
+// validateDownloadURL 资产 URL 必须 https、host 在白名单，
+// 且 GitHub 主域路径绑定本仓库（防借白名单下别家仓库的包）。
 func validateDownloadURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" {
@@ -261,6 +305,9 @@ func validateDownloadURL(raw string) error {
 	}
 	for _, h := range downloadAllowedHosts {
 		if hostMatches(u, h) {
+			if !repoPathOK(u) {
+				return fmt.Errorf("下载地址不属于本仓库，拒绝：%s", raw)
+			}
 			return nil
 		}
 	}
@@ -278,7 +325,10 @@ func validateCheckURL(raw string) error {
 		return fmt.Errorf("检查更新地址不合法，拒绝：%s", raw)
 	}
 	if u.Scheme == "https" && (hostMatches(u, "api.github.com") || hostMatches(u, "github.com")) {
-		return nil
+		if repoPathOK(u) {
+			return nil
+		}
+		return fmt.Errorf("检查更新地址不属于本仓库，拒绝：%s", raw)
 	}
 	if u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || strings.EqualFold(u.Hostname(), "localhost")) {
 		return nil
@@ -320,7 +370,7 @@ func fetchLatestAPI(ctx context.Context, url string) (*Release, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", userAgent())
 	resp, err := client().Do(req)
 	if err != nil {
 		return nil, err
@@ -352,7 +402,7 @@ func fetchLatestWeb(ctx context.Context, webURL string) (*Release, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", userAgent())
 	c := client()
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := c.Do(req)
@@ -407,7 +457,9 @@ func tagFromLocation(loc string) string {
 // maxDownloadBytes 下载大小上限，防异常响应写满磁盘。
 var maxDownloadBytes int64 = 512 << 20
 
-// Download 下载到 dir/name，先写 .part，成功改名；progress 回调已下/总字节。
+// Download 下载到 dir/name：先写 .part，拉同目录 <url>.sha256
+// 校验通过后才 rename 成正式名；校验失败不留正式文件、
+// 不动已有的同名旧文件。progress 回调已下/总字节。
 func Download(ctx context.Context, url, dir, name string, progress func(done, total int64)) (string, error) {
 	if name == "" || name == "." || name == ".." ||
 		name != filepath.Base(name) || strings.ContainsAny(name, "/\\\x00") {
@@ -428,7 +480,7 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", userAgent())
 	resp, err := clientTimeout(downloadTimeout).Do(req)
 	if err != nil {
 		return "", err
@@ -480,9 +532,25 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 			return "", rerr
 		}
 	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(part)
+		return "", err
+	}
 	if err := f.Close(); err != nil {
 		os.Remove(part)
 		return "", err
+	}
+	// 校验后才 rename：未校验的包不以正式名出现，
+	// 调用方/用户不会误用校验没过的包。
+	shaText, err := FetchText(ctx, shaURLFor(url))
+	if err != nil {
+		os.Remove(part)
+		return "", fmt.Errorf("校验文件拉不到：%w", err)
+	}
+	if err := verifySHA256Named(part, name, shaText); err != nil {
+		os.Remove(part)
+		return "", fmt.Errorf("校验没通过：%w", err)
 	}
 	dst := filepath.Join(dir, name)
 	_ = os.Remove(dst)
@@ -491,6 +559,21 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 		return "", err
 	}
 	return dst, nil
+}
+
+// shaURLFor 资产 URL 对应的 .sha256 地址（路径加后缀，去查询串）。
+func shaURLFor(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw + ".sha256"
+	}
+	if !strings.HasPrefix(u.Path, "/") {
+		u.Path = "/" + u.Path
+	}
+	u.Path += ".sha256"
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 // FetchText 拉小文本（.sha256 校验文件）。
@@ -502,7 +585,7 @@ func FetchText(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", userAgent())
 	resp, err := client().Do(req)
 	if err != nil {
 		return "", err

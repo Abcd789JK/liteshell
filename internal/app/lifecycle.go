@@ -99,27 +99,113 @@ func (a *app) cancelAllOneOffs() {
 	}
 }
 
-// cleanupWithTimeout 清理动作带上限：远程临时包删除卡住不拖住传输收尾。
-// 超时后清理 goroutine 自行结束，错误忽略（临时包留服务器 /tmp）。
-func cleanupWithTimeout(timeout time.Duration, fn func() error) {
-	done := make(chan struct{})
+// remoteOpTimeout 一次性远程操作（删除/新建/重命名/chmod/快速删除/
+// 粘贴 cp）上限：假死连接不无限挂住，超时毒化/关通道打断。
+var remoteOpTimeout = 5 * time.Minute
+
+// opInterruptGrace 超时打断后等辅助 goroutine 退出的宽限：关通道
+// 一般立即打断阻塞的 SFTP 请求；宽限内没退也不再等，不拖住调用方。
+var opInterruptGrace = 2 * time.Second
+
+var errRemoteOpTimeout = errors.New("远程操作超时")
+
+func isRemoteOpTimeout(err error) bool { return errors.Is(err, errRemoteOpTimeout) }
+
+// runWithInterrupt 在辅助 goroutine 跑无 ctx 的阻塞操作，超时/取消
+// 时调 interrupt 打断（毒化并在无登记使用时关 SFTP 通道），再等
+// goroutine 在宽限内退出回收，不留挂死 goroutine。interrupt 返回
+// 是否真的打断了；没打断（如导航 seq 已被取代）不空等宽限。
+// release 是调用方登记 files 使用的释放函数：超时先交还自己的
+// 登记，interrupt 才能在没人用时真关通道；release 自带 once，
+// 调用方 defer 再调无害。正常完成不碰 release。
+func runWithInterrupt[T any](ctx context.Context, timeout time.Duration,
+	release func(), interrupt func() bool, fn func() (T, error)) (T, error) {
+	type result struct {
+		v   T
+		err error
+	}
+	ch := make(chan result, 1)
 	go func() {
-		defer close(done)
-		defer func() { _ = recover() }() // 清理 panic 不拖垮收尾
-		_ = fn()
+		var r result
+		defer func() {
+			if rec := recover(); rec != nil {
+				r.err = fmt.Errorf("%v", rec)
+			}
+			ch <- r
+		}()
+		r.v, r.err = fn()
 	}()
+	var timer *time.Timer
+	var timeoutCh <-chan time.Time
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
 	select {
-	case <-done:
-	case <-time.After(timeout):
+	case r := <-ch:
+		return r.v, r.err
+	case <-ctx.Done():
+		interruptAndWait(release, interrupt, ch)
+		var zero T
+		return zero, ctx.Err()
+	case <-timeoutCh:
+		interruptAndWait(release, interrupt, ch)
+		var zero T
+		return zero, fmt.Errorf("%w（%s）", errRemoteOpTimeout, timeout)
 	}
 }
 
+func interruptAndWait[T any](release func(), interrupt func() bool, ch chan T) {
+	if release != nil {
+		release() // 先交还自己的登记，毒化才可能真关通道
+	}
+	if interrupt == nil || !interrupt() {
+		return
+	}
+	timer := time.NewTimer(opInterruptGrace)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	}
+}
+
+// runFilesOpTimeout 跑一条无 ctx 的 SFTP 操作带上限：超时毒化该
+// 客户端并打断阻塞请求，新操作走 ensureFiles 重建。
+func (t *tab) runFilesOpTimeout(fc *files.Client, release func(),
+	timeout time.Duration, fn func() error) error {
+	_, err := runWithInterrupt(context.Background(), timeout, release,
+		func() bool { return t.interruptFiles(fc) },
+		func() (struct{}, error) { return struct{}{}, fn() })
+	if errors.Is(err, errRemoteOpTimeout) {
+		return fmt.Errorf("操作超时（%s），已重置文件连接，请刷新确认结果", timeout)
+	}
+	return err
+}
+
+// cleanupWithTimeout 清理动作带上限：远程临时包删除卡住不拖住传输收尾。
+// 超时后清理 goroutine 自行结束，错误忽略（临时包留服务器 /tmp）。
+func cleanupWithTimeout(timeout time.Duration, fn func() error) {
+	_, _ = runWithInterrupt(context.Background(), timeout, nil, nil,
+		func() (struct{}, error) { return struct{}{}, fn() })
+}
+
+// cleanupFilesWithTimeout 同 cleanupWithTimeout，超时毒化客户端打断
+// 清理 goroutine；传输还登记着使用时等它释放才真关，不误伤传输
+// 的独占通道，清理 goroutine 随之回收。
+func cleanupFilesWithTimeout(t *tab, fc *files.Client, timeout time.Duration, fn func() error) {
+	_, _ = runWithInterrupt(context.Background(), timeout, nil,
+		func() bool { return t.interruptFiles(fc) },
+		func() (struct{}, error) { return struct{}{}, fn() })
+}
+
 // removeTmpTimeout 删服务器临时包，带超时。
-func removeTmpTimeout(fc *files.Client, tmp string) {
+func removeTmpTimeout(t *tab, fc *files.Client, tmp string) {
 	if fc == nil || tmp == "" {
 		return
 	}
-	cleanupWithTimeout(10*time.Second, func() error {
+	cleanupFilesWithTimeout(t, fc, 10*time.Second, func() error {
 		// 连带清上传保留的 .part/.meta，随机临时名重试不会再用它们。
 		_ = fc.RemoveAll(tmp + ".part")
 		_ = fc.RemoveAll(tmp + ".part.meta")
@@ -129,31 +215,14 @@ func removeTmpTimeout(fc *files.Client, tmp string) {
 
 // existsTimeout 查远程路径存在带超时：假死连接不无限挂住一次性操作。
 // 返回 (存在, 查清了没有)；没查清时调用方按不能继续处理。
-func existsTimeout(ctx context.Context, fc *files.Client, p string, timeout time.Duration) (bool, bool) {
-	type result struct {
-		ok  bool
-		err error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				ch <- result{err: fmt.Errorf("%v", r)}
-			}
-		}()
-		ok, err := fc.ExistsErr(p)
-		ch <- result{ok, err}
-	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case r := <-ch:
-		return r.ok, r.err == nil
-	case <-ctx.Done():
-		return false, false
-	case <-timer.C:
-		return false, false
-	}
+// 超时/取消毒化客户端打断查询 goroutine；release 是调用方的使用
+// 登记，超时交还以便真关通道（没登记传 nil）。
+func existsTimeout(t *tab, ctx context.Context, fc *files.Client, release func(),
+	p string, timeout time.Duration) (bool, bool) {
+	ok, err := runWithInterrupt(ctx, timeout, release,
+		func() bool { return t.interruptFiles(fc) },
+		func() (bool, error) { return fc.ExistsErr(p) })
+	return ok, err == nil
 }
 
 // shutdown 主窗口关闭收尾：先置 closed 挡住一切完成回装，
@@ -164,7 +233,11 @@ func (a *app) shutdown() {
 	if !a.closed.CompareAndSwap(false, true) {
 		return
 	}
+	flushAllTextSettings()
 	a.flushSettings()
+	if a.upd != nil && a.upd.cancel != nil {
+		a.upd.cancel() // 升级检查/下载随关窗取消，不留后台网络
+	}
 	a.cancelAllTransfers()
 	a.cancelAllOneOffs()
 	for _, t := range a.tabs.Peek() {

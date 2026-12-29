@@ -119,12 +119,13 @@ func (a *app) openGroupForm(old string) {
 
 func (a *app) saveGroupForm() {
 	groups := a.cmdGroupsSig.Peek()
+	name := strings.TrimSpace(a.fGroupName.Peek())
 	var out []commands.Group
 	var err error
 	if a.groupEditOld == "" {
-		out, err = commands.AddGroup(groups, a.fGroupName.Peek())
+		out, err = commands.AddGroup(groups, name)
 	} else {
-		out, err = commands.RenameGroup(groups, a.groupEditOld, a.fGroupName.Peek())
+		out, err = commands.RenameGroup(groups, a.groupEditOld, name)
 	}
 	if err != nil {
 		errorDialog("保存不了", err.Error()+"，改好再保存。")
@@ -132,7 +133,7 @@ func (a *app) saveGroupForm() {
 	}
 	if a.persistCommands(out) {
 		if a.groupEditOld != "" && a.cmdSelGroup.Peek() == a.groupEditOld {
-			a.cmdSelGroup.Set(a.fGroupName.Peek())
+			a.cmdSelGroup.Set(name) // 与落盘名一致（已 Trim），选中不指向不存在的分类
 		}
 		a.groupFormOpen.Set(false)
 	}

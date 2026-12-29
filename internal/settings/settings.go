@@ -104,7 +104,7 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	extra, err := configfile.Decode(data, (*alias)(s))
 	// density 是已去掉的旧设置（行高固定标准档），读到直接丢、不再写回；
 	// 其他未知字段照常保留。
-	s.extra = extra.Strip("density", "confirmClose", "password", "passwd", "passphrase", "secret", "token", "proxyPassword", "privateKey", "credential", "apiKey")
+	s.extra = extra.Strip("density", "confirmClose").StripContains("password", "passwd", "passphrase", "secret", "token", "proxyPassword", "privateKey", "credential", "apiKey", "cookie", "jwt", "bearer")
 	if err == nil {
 		// 旧版只有一个 confirmClose：新字段没写时两项同值迁移，
 		// 写了哪项哪项以新值为准。
@@ -214,6 +214,24 @@ func (s Settings) CloseConnAfterConnect() bool {
 	return s.CloseConnWindow == nil || *s.CloseConnWindow
 }
 
+// Clone 深拷贝：切片、map、指针都复制，改副本不影响原件
+// （Save 前净化副本、后台读设置快照用）。
+func (s Settings) Clone() Settings {
+	out := s
+	out.RecentConnections = append([]string(nil), s.RecentConnections...)
+	if s.FileColumnWidths != nil {
+		out.FileColumnWidths = make(map[string]float32, len(s.FileColumnWidths))
+		for k, v := range s.FileColumnWidths {
+			out.FileColumnWidths[k] = v
+		}
+	}
+	if s.CloseConnWindow != nil {
+		v := *s.CloseConnWindow
+		out.CloseConnWindow = &v
+	}
+	return out
+}
+
 // TouchRecent 把连接记到最近列表最前：去重、上限 RecentLimit。
 func (s *Settings) TouchRecent(id string) {
 	if id == "" {
@@ -253,7 +271,7 @@ func QuickIDs(recent []string, cleared bool, valid map[string]bool, all []string
 		return ids
 	}
 	if len(recent) == 0 && !cleared {
-		return all
+		return append([]string(nil), all...) // 副本，调用方改不影响原表
 	}
 	return nil
 }
@@ -338,8 +356,12 @@ func Load(path string) (Settings, error) {
 }
 
 // Save 原子写设置，权限 0600，未知字段一并带上。
+// 写前对深拷贝副本 Sanitize：落盘值合法，又不改调用方手里的设置
+// （值接收者的切片/map 本与原件共享，必须先 Clone）。
 func (s Settings) Save(path string) error {
-	data, err := json.MarshalIndent(s, "", "  ")
+	cp := s.Clone()
+	cp.Sanitize()
+	data, err := json.MarshalIndent(cp, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -380,12 +402,15 @@ func (s *Settings) Sanitize() {
 	s.MonitorProcRows = clampInt(s.MonitorProcRows, 3, 15)
 	s.HistoryPoints = clampInt(s.HistoryPoints, 30, 240)
 	seen := map[string]bool{}
-	recent := s.RecentConnections[:0]
+	recent := make([]string, 0, min(len(s.RecentConnections), RecentLimit))
 	for _, id := range s.RecentConnections {
 		if id != "" && !seen[id] && len(recent) < RecentLimit {
 			seen[id] = true
 			recent = append(recent, id)
 		}
+	}
+	if len(recent) == 0 {
+		recent = nil
 	}
 	s.RecentConnections = recent
 	if len(recent) > 0 {
@@ -393,17 +418,29 @@ func (s *Settings) Sanitize() {
 	}
 	if len(s.FileColumnWidths) > 0 {
 		limits := map[string][2]float32{"name": {72, 1200}, "size": {68, 400}, "type": {44, 400}, "time": {132, 400}, "mode": {72, 400}, "owner": {64, 400}}
+		widths := make(map[string]float32, len(s.FileColumnWidths)) // 新 map，不改共享原件
 		for id, width := range s.FileColumnWidths {
 			lim, ok := limits[id]
 			if !ok || width != width {
-				delete(s.FileColumnWidths, id)
 				continue
 			}
-			s.FileColumnWidths[id] = float32(clamp(float64(width), float64(lim[0]), float64(lim[1])))
+			widths[id] = float32(clamp(float64(width), float64(lim[0]), float64(lim[1])))
 		}
-		if len(s.FileColumnWidths) == 0 {
+		if len(widths) == 0 {
 			s.FileColumnWidths = nil
+		} else {
+			s.FileColumnWidths = widths
 		}
+	}
+	if s.EditorWidth < 0 {
+		s.EditorWidth = 0
+	} else if s.EditorWidth > 10000 {
+		s.EditorWidth = 10000
+	}
+	if s.EditorHeight < 0 {
+		s.EditorHeight = 0
+	} else if s.EditorHeight > 10000 {
+		s.EditorHeight = 10000
 	}
 	w := &s.Window
 	w.Width = int(clamp(float64(w.Width), 900, 10000))
@@ -456,7 +493,7 @@ func EditorSize(w, h int) (int, int) {
 	if h <= 0 {
 		h = 640
 	}
-	return max(w, 480), max(h, 320)
+	return min(max(w, 480), 10000), min(max(h, 320), 10000)
 }
 
 // FitToWorkArea 把窗口大小钳进工作区，小屏幕上默认 1680×1020 不会超出。
@@ -471,10 +508,10 @@ func FitToWorkArea(state WindowState, areas []Rect, primary int) WindowState {
 		area = areas[primary]
 	}
 	if state.HasPos {
-		best := 0
+		var best int64
 		for _, a := range areas {
-			ow := min(state.X+state.Width, a.X+a.Width) - max(state.X, a.X)
-			oh := min(state.Y+state.Height, a.Y+a.Height) - max(state.Y, a.Y)
+			ow := int64(min(state.X+state.Width, a.X+a.Width) - max(state.X, a.X))
+			oh := int64(min(state.Y+state.Height, a.Y+a.Height) - max(state.Y, a.Y))
 			if ow > 0 && oh > 0 && ow*oh > best {
 				best, area = ow*oh, a
 			}

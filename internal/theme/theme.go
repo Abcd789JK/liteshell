@@ -383,11 +383,13 @@ func ProgressBar(frac float64, label string) {
 	ui.ProgressBar(frac).Label(label).Style(s.Width(s.Fill))
 }
 
-// EmptyState 空状态：标题 + 可选说明 + 可选入口，不带图标槽。
+// EmptyState 空状态：可选图标 + 标题 + 可选说明 + 可选入口。
 func EmptyState(icon *ui.SVG, title, desc string, action func()) {
-	_ = icon
 	ui.Column().Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center),
 		s.Gap(Space3), s.Padding(Space6)).Children(func() {
+		if icon != nil {
+			ui.Icon(icon).Style(s.FontSize(28), s.TextColor(CMuted), s.NoShrink(true))
+		}
 		ui.Text(title).Style(s.FontSize(TextEmphasis), s.TextColor(CText))
 		if desc != "" {
 			ui.Text(desc).Style(s.FontSize(TextCaption), s.TextColor(CMuted), s.TextAlign(s.Center), s.MaxWidth(360))

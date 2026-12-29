@@ -245,7 +245,10 @@ func (a *app) duplicateConn(c store.Connection) {
 	if dup.Auth == store.AuthPassword {
 		a.openConnWindow()
 		a.openForm(&dup, "")
-		a.formNeedsPassword = true
+		a.formNeedsPassword = true // 副本天然没密码条目，不等凭据库查询
+		if dup.ProxyType != "" && dup.ProxyUser != "" {
+			a.formNeedsProxyPassword = true
+		}
 	}
 }
 

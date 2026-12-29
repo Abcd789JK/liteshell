@@ -19,9 +19,20 @@ var ErrNotFound = errors.New("系统凭据库里没有保存的密码")
 // 崩溃在写凭据与写配置之间等）：拒绝使用，防新密码发给旧主机。
 var ErrEndpointMismatch = errors.New("保存的密码与当前主机不匹配")
 
-// 绑定格式 v2:<端点哈希>:<密码>；旧版无前缀条目照常可用，
-// 下次保存/手输保存时升级成绑定格式。
-const boundPrefix = "v2:"
+// 绑定格式：新写 v2b:<端点哈希>:<密码>（b=bound，明确标记，
+// 与用户密码撞格式的概率可忽略）；旧版绑定 v2:<哈希>:<密码>
+// 仍读。无前缀旧条目照常可用——旧无绑定放行是迁移取舍：
+// 当时没绑端点，拒绝会让所有老用户密码失效，只能下次保存时
+// 升级成 v2b 绑定。
+//
+// 旧密码误判残留：旧版明文密码若恰好长得像 v2:<16位hex>:...
+// 会被当绑定值，哈希对不上就报端点不匹配（fail-closed，不把
+// 密码发给可能错的主机）；哈希段不是 16 位 hex 的 v2: 开头
+// 密码已能区分、按原文放行。用户重输一次密码即升级 v2b 消除。
+const (
+	boundPrefix    = "v2b:"
+	oldBoundPrefix = "v2:"
+)
 
 func endpointHash(endpoint string) string {
 	sum := sha256.Sum256([]byte(endpoint))
@@ -33,18 +44,39 @@ func BindValue(endpoint, password string) string {
 	return boundPrefix + endpointHash(endpoint) + ":" + password
 }
 
+func isHashSegment(s string) bool {
+	if len(s) != 16 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // UnbindValue 解绑定值；端点对不上返回 ErrEndpointMismatch，
-// 旧版无前缀原样返回。
+// 旧版无前缀（及能区分的 v2: 开头旧密码）原样返回。
 func UnbindValue(endpoint, stored string) (string, error) {
-	if !strings.HasPrefix(stored, boundPrefix) {
-		return stored, nil
+	for _, prefix := range []string{boundPrefix, oldBoundPrefix} {
+		if !strings.HasPrefix(stored, prefix) {
+			continue
+		}
+		hash, pw, ok := strings.Cut(stored[len(prefix):], ":")
+		if !ok || !isHashSegment(hash) {
+			if prefix == oldBoundPrefix {
+				return stored, nil // 不是绑定格式，是旧密码原文
+			}
+			return "", ErrEndpointMismatch
+		}
+		if hash != endpointHash(endpoint) {
+			return "", ErrEndpointMismatch
+		}
+		return pw, nil
 	}
-	rest := stored[len(boundPrefix):]
-	hash, pw, ok := strings.Cut(rest, ":")
-	if !ok || hash != endpointHash(endpoint) {
-		return "", ErrEndpointMismatch
-	}
-	return pw, nil
+	return stored, nil
 }
 
 // SetBound 保存绑定端点的连接密码。

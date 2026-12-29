@@ -225,6 +225,11 @@ func TestPickAssetsBindsVersion(t *testing.T) {
 
 func TestDownloadSuccessAndDirPerm(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			sum := sha256.Sum256([]byte("hello-update"))
+			w.Write([]byte(hex.EncodeToString(sum[:]) + "  liteshell-0.3.5-windows-amd64.zip\n"))
+			return
+		}
 		w.Write([]byte("hello-update"))
 	}))
 	defer srv.Close()

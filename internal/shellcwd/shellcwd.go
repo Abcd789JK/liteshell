@@ -4,14 +4,19 @@
 package shellcwd
 
 import (
+	"encoding/hex"
 	"strconv"
 	"strings"
 )
 
-// Command 一次 exec 拿全部进程的 stat 和 cwd，tab 分隔：pid、stat 原文、cwd。
+// Command 一次 exec 拿全部进程的 stat 和 cwd，tab 分隔：pid、stat 原文、
+// cwd 的 hex 编码（hex: 前缀）。路径可含空格/tab/换行/首尾空格，
+// 原文传输会被分隔符和 trim 破坏，hex 往返保真。od 不可用时该行
+// cwd 为空、候选被跳过，不回退有损原文。
 const Command = `echo "SELF $$"; for d in /proc/[0-9]*; do p=${d#/proc/}; ` +
-	`s=$(cat "$d/stat" 2>/dev/null) || continue; c=$(readlink "$d/cwd" 2>/dev/null | tr '\n\t' '  '); ` +
-	`printf '%s\t%s\t%s\n' "$p" "$s" "$c"; done`
+	`s=$(cat "$d/stat" 2>/dev/null) || continue; ` +
+	`c=$(readlink "$d/cwd" 2>/dev/null | od -An -v -tx1 2>/dev/null | tr -d ' \n'); ` +
+	`printf '%s\t%s\thex:%s\n' "$p" "$s" "$c"; done`
 
 // Candidate 是一个可能的终端 shell。
 type Candidate struct {
@@ -53,7 +58,10 @@ func Parse(out string) []Candidate {
 		}
 		cwd := ""
 		if len(parts) == 3 {
-			cwd = strings.TrimSuffix(strings.TrimSpace(parts[2]), " (deleted)")
+			cwd = decodeCwd(parts[2])
+		}
+		if strings.HasSuffix(cwd, " (deleted)") {
+			continue // 目录已删：路径已不存在，跳过不拿假目录
 		}
 		procs = append(procs, proc{pid, ppid, tty, comm, cwd})
 	}
@@ -117,4 +125,20 @@ func Pick(cands []Candidate, knownPID int) (cwd string, pid int, ok bool) {
 		return "", 0, false
 	}
 	return cands[best].Cwd, cands[best].PID, true
+}
+
+// decodeCwd 解 Command 的 hex: 编码，不 trim（首尾空格是路径一部分）。
+// 无前缀按旧版原文处理（兼容旧输出/测试数据），只去掉行尾 \r。
+func decodeCwd(field string) string {
+	field = strings.TrimSuffix(field, "\r")
+	if rest, ok := strings.CutPrefix(field, "hex:"); ok {
+		data, err := hex.DecodeString(rest)
+		if err != nil {
+			return ""
+		}
+		// readlink 输出带一个尾随换行，去掉恰好一个；
+		// 路径本身以换行结尾时还剩一个，往返保真。
+		return strings.TrimSuffix(string(data), "\n")
+	}
+	return field
 }

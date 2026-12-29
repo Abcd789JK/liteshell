@@ -43,11 +43,14 @@ func dialSocks5(p *Proxy, addr string, timeout time.Duration) (net.Conn, error) 
 	if p.User != "" {
 		auth = &xproxy.Auth{User: p.User, Password: p.Password}
 	}
-	d, err := xproxy.SOCKS5("tcp", p.addr(), auth, &net.Dialer{Timeout: timeout})
+	// 总截止一份：连代理 + SOCKS 握手合计不超 timeout，
+	// 不给拨号器和 ctx 各一份叠加成两倍。
+	deadline := time.Now().Add(timeout)
+	d, err := xproxy.SOCKS5("tcp", p.addr(), auth, &net.Dialer{Deadline: deadline})
 	if err != nil {
 		return nil, fmt.Errorf("代理地址不对: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	conn, err := d.(xproxy.ContextDialer).DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -57,11 +60,14 @@ func dialSocks5(p *Proxy, addr string, timeout time.Duration) (net.Conn, error) 
 }
 
 func dialHTTPConnect(p *Proxy, addr string, timeout time.Duration) (net.Conn, error) {
-	conn, err := net.DialTimeout("tcp", p.addr(), timeout)
+	// 总截止一份：TCP 连接 + CONNECT 往返合计不超 timeout，
+	// 连接耗掉的时间从握手预算里扣，不重新给满一份。
+	deadline := time.Now().Add(timeout)
+	conn, err := net.DialTimeout("tcp", p.addr(), time.Until(deadline))
 	if err != nil {
 		return nil, proxyErr(p, err)
 	}
-	conn.SetDeadline(time.Now().Add(timeout))
+	conn.SetDeadline(deadline)
 	var b strings.Builder
 	fmt.Fprintf(&b, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Connection: keep-alive\r\n", addr, addr)
 	if p.User != "" {

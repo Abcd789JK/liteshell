@@ -63,6 +63,10 @@ func (a *app) openConnWindow() {
 	setWindowIcon(win)
 	a.connWin = win
 	win.OnClosed(func() {
+		if a.alertsConn != nil {
+			a.alertsConn.cancelAll()
+			a.alertsConn.reset()
+		}
 		if a.connWin == win {
 			a.connWin = nil
 		}
@@ -377,22 +381,32 @@ func (a *app) folderRow(row store.Row) {
 		})
 }
 
+// connRowLabel 连接行无障碍标签：已连接状态拼进标签，纯函数可测。
+func connRowLabel(name string, connected bool) string {
+	if connected {
+		return name + "，已连接"
+	}
+	return name
+}
+
+// connConnected 该连接现在有没有活标签。渲染/Label 函数里调用会
+// 订阅 tabs 与各标签 exited，连接/断开时标签与绿点随状态更新，
+// 不停留在建行时的快照。
+func (a *app) connConnected(connID string) bool {
+	for _, t := range a.tabs.Get() {
+		if t.connID == connID && !t.exited.Get() {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) connRow(c store.Connection, alt bool) {
 	name := c.Name
 	textColor, mutedColor := cText, cMuted
 	if c.Deleted {
 		name += "（已删除）"
 		textColor, mutedColor = cMuted, cMuted
-	}
-	connected := false
-	for _, t := range a.tabs.Peek() {
-		if t.connID == c.ID && !t.exited.Peek() {
-			connected = true
-		}
-	}
-	label := name
-	if connected {
-		label += "，已连接"
 	}
 	ui.Row().Style(s.Dynamic(func() s.Attr {
 		base := s.Of(s.Direction(s.Horizontal), s.Height(a.rowH()), s.Padding(0, space5),
@@ -404,7 +418,7 @@ func (a *app) connRow(c store.Connection, alt bool) {
 			return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 		}
 		return base
-	})).Focusable().Role(ui.RoleButton).Label(label).Checked(a.selected.Get() == c.ID).
+	})).Focusable().Role(ui.RoleButton).Label(func() string { return connRowLabel(name, a.connConnected(c.ID)) }).Checked(a.selected.Get() == c.ID).
 		OnClick(func() { a.clickConn(c) }).
 		ContextMenu(func(m *ui.Menu) { a.connMenu(m, c) }).
 		Children(func() {
@@ -418,21 +432,19 @@ func (a *app) connRow(c store.Connection, alt bool) {
 					s.Gap(space3)).Children(func() {
 					// 已连接的绿点，只在连着时出现
 					ui.Box().Label(func() string {
-						if connected {
+						if a.connConnected(c.ID) {
 							return "已连接"
 						}
 						return ""
 					}).Tooltip(func() string {
-						if connected {
+						if a.connConnected(c.ID) {
 							return "已连接"
 						}
 						return ""
 					}).Style(s.Width(7), s.Height(7), s.Radius(4),
 						s.Dynamic(func() s.Attr {
-							for _, t := range a.tabs.Get() {
-								if t.connID == c.ID && !t.exited.Get() {
-									return s.Background(cGreen)
-								}
+							if a.connConnected(c.ID) {
+								return s.Background(cGreen)
 							}
 							return s.Background(s.Transparent)
 						}))
@@ -528,8 +540,19 @@ func (a *app) saveFolderForm() {
 		return
 	}
 	if a.saveCfgOrRestore(snap) {
-		if a.folderEditOld != "" && a.connSelGroup.Peek() == a.folderEditOld {
-			a.connSelGroup.Set(name)
+		if a.folderEditOld != "" && a.folderEditOld != name {
+			// 展开态与分组过滤跟着新名走，不留旧名残留。
+			if v, ok := a.expandedGroups[a.folderEditOld]; ok && a.expandedGroups != nil {
+				a.expandedGroups[name] = v
+				delete(a.expandedGroups, a.folderEditOld)
+				a.expandedVer.Set(a.expandedVer.Peek() + 1)
+			}
+			if a.connGroupFilter.Peek() == "g:"+a.folderEditOld {
+				a.connGroupFilter.Set("g:" + name)
+			}
+			if a.connSelGroup.Peek() == a.folderEditOld {
+				a.connSelGroup.Set(name)
+			}
 		}
 		a.folderFormOpen.Set(false)
 	}
@@ -687,7 +710,7 @@ func (a *app) quickList(list []store.Connection) {
 				return s.Of(base, s.Background(cSelection), s.Hover(s.Background(cSelectionHover)), s.Pressed(s.Background(cSelectionHover)))
 			}
 			return base
-		})).Focusable().Role(ui.RoleButton).Label(c.Name).Checked(a.selected.Get() == c.ID).
+		})).Focusable().Role(ui.RoleButton).Label(func() string { return connRowLabel(c.Name, a.connConnected(c.ID)) }).Checked(a.selected.Get() == c.ID).
 			OnClick(func() { a.clickConn(c) }).
 			ContextMenu(func(m *ui.Menu) {
 				menuStyle(m)

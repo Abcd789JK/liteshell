@@ -61,11 +61,17 @@ func FormatOctal(p uint32) string {
 
 // Chmod 改单个远程路径权限（perm 0–07777，含特殊位）。
 // 符号链接拒绝：SFTP chmod 跟随链接会改到目标文件。
+// Lstat 出错也拒绝（fail-closed）：查不清是不是链接时不能赌，
+// 权限/网络错误当「不是链接」会把 chmod 打到链接目标上。
 func (c *Client) Chmod(p string, perm uint32) error {
-	if li, err := c.c.Lstat(p); err == nil && li.Mode()&os.ModeSymlink != 0 {
+	li, err := c.c.Lstat(p)
+	if err != nil {
+		return fmt.Errorf("检查 %s 失败，拒绝改权限：%w", p, err)
+	}
+	if li.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s 是符号链接，改权限会改到链接目标，已拒绝", p)
 	}
-	err := c.c.Chmod(p, ModeFromPerm(perm))
+	err = c.c.Chmod(p, ModeFromPerm(perm))
 	c.Invalidate(Parent(p))
 	return err
 }
@@ -116,6 +122,9 @@ func (c *Client) collectRecursiveCtx(scope *transferScope, root string) (paths [
 	if st.Mode()&os.ModeSymlink != 0 {
 		links[root] = true
 		return paths, links, modes, nil // 根是链接不跟进目标树
+	}
+	if !st.IsDir() {
+		return paths, links, modes, nil // 文件根就它一项，不当目录列
 	}
 	if err := walk(root); err != nil {
 		return nil, nil, nil, err

@@ -247,58 +247,59 @@ type bottomState struct {
 // formState 连接表单与手输密码状态。
 type formState struct {
 	// 连接表单
-	formOpen          *ui.Signal[bool]
-	formPage          *ui.Signal[int] // 表单左导航页：0 连接，1 代理，2 隧道
-	editingID         string
-	formNeedsPassword bool // 复制出来的连接没带密码，保存前必须填
-	fName             *ui.Signal[string]
-	fGroupSel         *ui.Signal[string] // 文件夹名，空为未分组，formGroupNew 为新建
-	fGroupNew         *ui.Signal[string]
-	formGroupOptions  *ui.Signal[[]string]
-	fHost             *ui.Signal[string]
-	fPort             *ui.Signal[string]
-	fUser             *ui.Signal[string]
-	fNote             *ui.Signal[string]
-	fAuth             *ui.Signal[int] // 0 密码，1 密钥
-	fPassword         *ui.Signal[string]
-	fKeySel           *ui.Signal[string] // 登记密钥 ID，空为手动填路径
-	formKeyOptions    *ui.Signal[[]string]
-	fKeyPath          *ui.Signal[string]
-	fJumpSel          *ui.Signal[string] // 跳板机连接 ID，空为直连
-	formJumpOptions   *ui.Signal[[]string]
-	fProxyType        *ui.Signal[string] // 空不使用，socks5 / http
-	formProxyOptions  *ui.Signal[[]string]
-	fProxyHost        *ui.Signal[string]
-	fProxyPort        *ui.Signal[string]
-	fProxyUser        *ui.Signal[string]
-	fProxyPassword    *ui.Signal[string]
-	fwdRules          []store.ForwardRule // 表单里的隧道规则，保存时随连接落盘
-	fwdWarnAck        string              // 非回环转发警告已确认的规则签名
-	proxyWarnAck      string              // 代理地址变更复用旧密码警告已确认的签名
-	hostWarnAck       string              // 主机变更复用旧密码警告已确认的签名
-	fwdVer            *ui.Signal[int]     // 规则变了重画表格/导航条数
-	fwdSel            *ui.Signal[int]     // 表格选中行，-1 无
-	fwdEditOpen       *ui.Signal[bool]    // 添加/编辑隧道弹窗
-	fwdEditIdx        int                 // 编辑的行，-1 为添加
-	fwdEditErr        *ui.Signal[string]  // 弹窗内校验红字
-	eFwdType          *ui.Signal[string]
-	eFwdListenAddr    *ui.Signal[string]
-	eFwdListenPort    *ui.Signal[string]
-	eFwdTargetAddr    *ui.Signal[string]
-	eFwdTargetPort    *ui.Signal[string]
-	eFwdEnabled       *ui.Signal[bool]
-	fwdEditEls        map[string]ui.Element // 弹窗字段，校验失败聚焦
-	formErr           *ui.Signal[string]    // 表单校验错误，内联红字显示
-	formEls           map[string]ui.Element // 表单字段元素，校验失败聚焦出错字段
-	pwPromptOpen      *ui.Signal[bool]      // 连接时手输密码弹窗（没存密码/凭据库不可用）
-	pwPromptText      *ui.Signal[string]    // 手输的密码
-	pwPromptSave      *ui.Signal[bool]      // 勾选后保存到系统凭据库
-	pwPromptTitle     string                // 弹窗标题，主线程写
-	pwPromptBody      string                // 弹窗说明，主线程写
-	pwPromptResult    chan string           // 手输结果，空为取消
-	pwPromptMu        sync.Mutex            // 同时只弹一个手输框
-	pwCancel          chan struct{}         // 关窗时关闭，唤醒等手输的 goroutine
-	pwCancelOnce      sync.Once
+	formOpen               *ui.Signal[bool]
+	formPage               *ui.Signal[int] // 表单左导航页：0 连接，1 代理，2 隧道
+	editingID              string
+	formNeedsPassword      bool // 编辑的连接没保存密码（副本取消补填等），占位明说
+	formNeedsProxyPassword bool // 同上，代理密码
+	fName                  *ui.Signal[string]
+	fGroupSel              *ui.Signal[string] // 文件夹名，空为未分组，formGroupNew 为新建
+	fGroupNew              *ui.Signal[string]
+	formGroupOptions       *ui.Signal[[]string]
+	fHost                  *ui.Signal[string]
+	fPort                  *ui.Signal[string]
+	fUser                  *ui.Signal[string]
+	fNote                  *ui.Signal[string]
+	fAuth                  *ui.Signal[int] // 0 密码，1 密钥
+	fPassword              *ui.Signal[string]
+	fKeySel                *ui.Signal[string] // 登记密钥 ID，空为手动填路径
+	formKeyOptions         *ui.Signal[[]string]
+	fKeyPath               *ui.Signal[string]
+	fJumpSel               *ui.Signal[string] // 跳板机连接 ID，空为直连
+	formJumpOptions        *ui.Signal[[]string]
+	fProxyType             *ui.Signal[string] // 空不使用，socks5 / http
+	formProxyOptions       *ui.Signal[[]string]
+	fProxyHost             *ui.Signal[string]
+	fProxyPort             *ui.Signal[string]
+	fProxyUser             *ui.Signal[string]
+	fProxyPassword         *ui.Signal[string]
+	fwdRules               []store.ForwardRule // 表单里的隧道规则，保存时随连接落盘
+	fwdWarnAck             string              // 非回环转发警告已确认的规则签名
+	proxyWarnAck           string              // 代理地址变更复用旧密码警告已确认的签名
+	hostWarnAck            string              // 主机变更复用旧密码警告已确认的签名
+	fwdVer                 *ui.Signal[int]     // 规则变了重画表格/导航条数
+	fwdSel                 *ui.Signal[int]     // 表格选中行，-1 无
+	fwdEditOpen            *ui.Signal[bool]    // 添加/编辑隧道弹窗
+	fwdEditIdx             int                 // 编辑的行，-1 为添加
+	fwdEditErr             *ui.Signal[string]  // 弹窗内校验红字
+	eFwdType               *ui.Signal[string]
+	eFwdListenAddr         *ui.Signal[string]
+	eFwdListenPort         *ui.Signal[string]
+	eFwdTargetAddr         *ui.Signal[string]
+	eFwdTargetPort         *ui.Signal[string]
+	eFwdEnabled            *ui.Signal[bool]
+	fwdEditEls             map[string]ui.Element // 弹窗字段，校验失败聚焦
+	formErr                *ui.Signal[string]    // 表单校验错误，内联红字显示
+	formEls                map[string]ui.Element // 表单字段元素，校验失败聚焦出错字段
+	pwPromptOpen           *ui.Signal[bool]      // 连接时手输密码弹窗（没存密码/凭据库不可用）
+	pwPromptText           *ui.Signal[string]    // 手输的密码
+	pwPromptSave           *ui.Signal[bool]      // 勾选后保存到系统凭据库
+	pwPromptTitle          string                // 弹窗标题，主线程写
+	pwPromptBody           string                // 弹窗说明，主线程写
+	pwPromptResult         chan pwPromptResult   // 手输结果，ok 区分取消与空密码
+	pwPromptMu             sync.Mutex            // 同时只弹一个手输框
+	pwCancel               chan struct{}         // 关窗时关闭，唤醒等手输的 goroutine
+	pwCancelOnce           sync.Once
 
 	deleteOpen *ui.Signal[bool]
 	deleteID   string

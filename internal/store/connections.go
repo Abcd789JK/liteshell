@@ -73,6 +73,7 @@ func (c *Config) AddGroup(name string) error {
 
 // RenameGroup 文件夹改名，里面连接的分组一起改。
 func (c *Config) RenameGroup(old, name string) error {
+	old = strings.TrimSpace(old)
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("文件夹名不能为空")
@@ -87,13 +88,13 @@ func (c *Config) RenameGroup(old, name string) error {
 	}
 	found := false
 	for i, g := range c.Groups {
-		if g == old {
+		if strings.TrimSpace(g) == old {
 			c.Groups[i] = name
 			found = true
 		}
 	}
 	for i := range c.Connections {
-		if c.Connections[i].Group == old {
+		if strings.TrimSpace(c.Connections[i].Group) == old {
 			c.Connections[i].Group = name
 			found = true
 		}
@@ -109,16 +110,17 @@ func (c *Config) RenameGroup(old, name string) error {
 
 // DeleteGroup 删文件夹，里面的连接移到未分组，返回移了几条。
 func (c *Config) DeleteGroup(name string) int {
+	name = strings.TrimSpace(name)
 	moved := 0
 	for i := range c.Connections {
-		if c.Connections[i].Group == name {
+		if strings.TrimSpace(c.Connections[i].Group) == name {
 			c.Connections[i].Group = ""
 			moved++
 		}
 	}
-	out := c.Groups[:0]
+	out := make([]string, 0, len(c.Groups))
 	for _, g := range c.Groups {
-		if g != name {
+		if strings.TrimSpace(g) != name {
 			out = append(out, g)
 		}
 	}
@@ -128,7 +130,7 @@ func (c *Config) DeleteGroup(name string) int {
 
 func contains(list []string, v string) bool {
 	for _, s := range list {
-		if s == v {
+		if strings.TrimSpace(s) == strings.TrimSpace(v) {
 			return true
 		}
 	}
@@ -221,7 +223,7 @@ func (f Filter) visible(conn Connection) bool {
 	if conn.Deleted && !f.ShowDeleted {
 		return false
 	}
-	if f.GroupSet && conn.Group != f.Group {
+	if f.GroupSet && strings.TrimSpace(conn.Group) != strings.TrimSpace(f.Group) {
 		return false
 	}
 	return MatchQuery(conn, f.Query)
@@ -248,8 +250,10 @@ type Row struct {
 // Rows 按过滤条件组装表格行：文件夹在前（可展开收起），未分组在后；
 // 搜索或只看某个文件夹/未分组时平铺连接。expanded 缺省视为展开。
 func (c *Config) Rows(f Filter, expanded map[string]bool) []Row {
+	f.Group = strings.TrimSpace(f.Group)
 	var visible []Connection
 	for _, conn := range c.Connections {
+		conn.Group = strings.TrimSpace(conn.Group) // 副本规范化，不改原配置
 		if f.visible(conn) {
 			visible = append(visible, conn)
 		}

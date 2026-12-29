@@ -108,7 +108,7 @@ func TestVerifySHA256Boundaries(t *testing.T) {
 
 func TestValidateURLsBoundaries(t *testing.T) {
 	for _, u := range []string{
-		"https://github.com/a/b.zip",
+		"https://github.com/Abcd789JK/liteshell/releases/download/v1/b.zip",
 		"https://objects.githubusercontent.com/x",
 		"https://release-assets.githubusercontent.com/x",
 	} {
@@ -132,8 +132,8 @@ func TestValidateURLsBoundaries(t *testing.T) {
 		}
 	}
 	for _, u := range []string{
-		"https://api.github.com/repos/x/y/releases/latest",
-		"https://github.com/x/y/releases/latest",
+		"https://api.github.com/repos/Abcd789JK/liteshell/releases/latest",
+		"https://github.com/Abcd789JK/liteshell/releases/latest",
 		"http://127.0.0.1:1234/api",
 		"http://localhost:1234/api",
 	} {
@@ -272,6 +272,11 @@ func TestDownloadChunkedOversizeAndProgress(t *testing.T) {
 	maxDownloadBytes = 8
 	defer func() { maxDownloadBytes = old }()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			sum := sha256.Sum256([]byte("0123456789"))
+			w.Write([]byte(hex.EncodeToString(sum[:]) + "  x.zip\n"))
+			return
+		}
 		fl := w.(http.Flusher)
 		w.Write([]byte("01234567"))
 		fl.Flush() // chunked，无 ContentLength，走流式上限
@@ -316,6 +321,10 @@ func TestDownloadRedirectPolicy(t *testing.T) {
 	})
 	mux.HandleFunc("/real", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("real-data"))
+	})
+	mux.HandleFunc("/ok.sha256", func(w http.ResponseWriter, r *http.Request) {
+		sum := sha256.Sum256([]byte("real-data"))
+		w.Write([]byte(hex.EncodeToString(sum[:]) + "  x.zip\n"))
 	})
 	srv := httptest.NewTLSServer(mux)
 	defer srv.Close()
@@ -364,24 +373,24 @@ func TestVerifyAssetFetchFailures(t *testing.T) {
 }
 
 func TestSetVersionEmptyKeepsUA(t *testing.T) {
-	old := userAgent
-	defer func() { userAgent = old }()
+	old := userAgent()
+	defer func() { userAgentValue.Store(old) }()
 	SetVersion("1.2.3")
-	if userAgent != "LiteShell/1.2.3" {
-		t.Fatalf("userAgent=%q", userAgent)
+	if userAgent() != "LiteShell/1.2.3" {
+		t.Fatalf("userAgent=%q", userAgent())
 	}
 	SetVersion("")
-	if userAgent != "LiteShell/1.2.3" {
-		t.Fatalf("空版本不应覆盖 userAgent=%q", userAgent)
+	if userAgent() != "LiteShell/1.2.3" {
+		t.Fatalf("空版本不应覆盖 userAgent=%q", userAgent())
 	}
 }
 
 func TestValidateURLsHostCaseAndPort(t *testing.T) {
 	for _, u := range []string{
-		"https://GitHub.com/a/b.zip",
-		"https://github.com:443/a/b.zip",
+		"https://GitHub.com/Abcd789JK/liteshell/a/b.zip",
+		"https://github.com:443/Abcd789JK/liteshell/a/b.zip",
 		"https://OBJECTS.GITHUBUSERCONTENT.COM:443/x",
-		"https://github.com./a/b.zip",
+		"https://github.com./Abcd789JK/liteshell/a/b.zip",
 	} {
 		if err := validateDownloadURL(u); err != nil {
 			t.Errorf("validateDownloadURL(%q) 应通过: %v", u, err)
@@ -399,9 +408,9 @@ func TestValidateURLsHostCaseAndPort(t *testing.T) {
 		}
 	}
 	for _, u := range []string{
-		"https://API.GitHub.com/repos/x/y/releases/latest",
-		"https://github.com:443/x/y/releases/latest",
-		"https://github.com./x/y/releases/latest",
+		"https://API.GitHub.com/repos/Abcd789JK/liteshell/releases/latest",
+		"https://github.com:443/Abcd789JK/liteshell/releases/latest",
+		"https://github.com./Abcd789JK/liteshell/releases/latest",
 		"http://127.0.0.1:1234/api",
 		"http://localhost:1234/api",
 	} {

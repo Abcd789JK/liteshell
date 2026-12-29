@@ -55,7 +55,8 @@ func (t *Tree) SetChildren(dir string, names []string) {
 	type kid struct{ name, full string }
 	list := make([]kid, 0, len(names))
 	for _, name := range names {
-		if name == "" || name == "." || name == ".." {
+		// 含 / 的不是单段名（恶意/坏服务器数据），拼进去会伪造层级。
+		if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
 			continue
 		}
 		list = append(list, kid{name, prefix + name})

@@ -69,7 +69,11 @@ func Load(path string) (*Store, error) {
 	return s, nil
 }
 
-var sensitiveRe = regexp.MustCompile(`(?i)(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|authorization|bearer|credential)[\w-]*\s*[:= ]|://[^/\s:@]+:[^/\s@]+@|sshpass\s+-p|\b(mysql|mariadb|mysqldump)\b[^\n]*\s-p\S|\bcurl\b[^\n]*\s(-u|--user)\s*\S+:\S|BEGIN [A-Z ]*PRIVATE KEY`)
+// 敏感命令判定（宁可误伤不落盘）：关键词赋值、URL 内嵌密码、
+// 常见带密码参数（mysql -p、curl -u、redis-cli -a/--pass、
+// docker login -p；docker run -p 是端口映射不算）、Cookie/
+// session/jwt 头与 JWT 原文、私钥头。
+var sensitiveRe = regexp.MustCompile(`(?i)(password|passwd|passphrase|pwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|authorization|bearer|credential|cookie|session|phpsessid|jwt)[\w-]*\s*[:=]|://[^/\s:@]+:[^/\s@]+@|sshpass\s+-p|\b(mysql|mariadb|mysqldump)\b[^\n]*\s-p\S|\bcurl\b[^\n]*\s(-u|--user)\s*\S+:\S|\bredis-cli\b[^\n]*\s(-a|--pass)\s*\S|\bdocker\s+login\b[^\n]*\s(-p|--password)\b|--(password|passphrase|token|secret)[=\s]|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}\b|BEGIN [A-Z ]*PRIVATE KEY`)
 
 // LooksSensitive 命令里像带密码/令牌：历史不落盘，快捷命令保存时提醒。
 func LooksSensitive(cmd string) bool { return sensitiveRe.MatchString(cmd) }
@@ -91,7 +95,20 @@ func sanitize(cmds []string) []string {
 	return out
 }
 
-// Add 记一条命令并落盘。空命令与连续重复直接忽略（返回 nil）。
+// appendPending 记待补写条目，上限 MaxEntries 丢最旧，
+// 坏文件/锁失败期间无限 Add 不撑爆内存。
+func (s *Store) appendPending(cmd string) {
+	if LooksSensitive(cmd) {
+		return
+	}
+	s.pending = append(s.pending, cmd)
+	if len(s.pending) > MaxEntries {
+		s.pending = append([]string(nil), s.pending[len(s.pending)-MaxEntries:]...)
+	}
+}
+
+// Add 记一条命令并落盘。空命令忽略；连续重复也忽略，但有
+// 待补写条目时先把 pending 落盘再返回，不让补写被重复命令吞掉。
 // 落盘失败返回错误，但命令已进内存，List 照常能看到。
 func (s *Store) Add(cmd string) error {
 	cmd = strings.TrimSpace(cmd)
@@ -100,16 +117,19 @@ func (s *Store) Add(cmd string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.cmds) > 0 && s.cmds[len(s.cmds)-1] == cmd {
+	dup := len(s.cmds) > 0 && s.cmds[len(s.cmds)-1] == cmd
+	if dup && len(s.pending) == 0 {
 		return nil
 	}
-	s.cmds = append(s.cmds, cmd)
-	if len(s.cmds) > MaxEntries {
-		s.cmds = s.cmds[len(s.cmds)-MaxEntries:]
+	if !dup {
+		s.cmds = append(s.cmds, cmd)
+		if len(s.cmds) > MaxEntries {
+			s.cmds = s.cmds[len(s.cmds)-MaxEntries:]
+		}
 	}
 	if s.broken {
-		if !LooksSensitive(cmd) {
-			s.pending = append(s.pending, cmd)
+		if !dup {
+			s.appendPending(cmd)
 		}
 		return errors.New("history.json 是坏的，命令只记在内存里（原文件未覆盖，修好或删掉后重启恢复保存）")
 	}
@@ -117,20 +137,37 @@ func (s *Store) Add(cmd string) error {
 	// 像带密钥的只留内存不落盘。
 	unlock, err := configfile.Lock(s.path)
 	if err != nil {
-		if !LooksSensitive(cmd) {
-			s.pending = append(s.pending, cmd)
+		if !dup {
+			s.appendPending(cmd)
 		}
 		return err
 	}
 	defer unlock()
 	diskCmds := []string{}
 	extra := s.extra
-	if data, rerr := configfile.ReadLimited(s.path, 16<<20); rerr == nil {
+	data, rerr := configfile.ReadLimited(s.path, 16<<20)
+	switch {
+	case rerr == nil:
 		var disk diskFile
-		if json.Unmarshal(data, &disk) == nil {
-			diskCmds = sanitize(disk.Commands)
-			extra = disk.extra
+		if jerr := json.Unmarshal(data, &disk); jerr != nil {
+			// 读到了但解析不了：备份原文并拒绝覆盖，
+			// 不把坏文件（可能是新版格式）整份冲掉。
+			if !dup {
+				s.appendPending(cmd)
+			}
+			return configfile.WithBrokenBackup(s.path, data,
+				fmt.Errorf("history.json 坏了，命令只记在内存里（原文件未覆盖）: %w", jerr))
 		}
+		diskCmds = sanitize(disk.Commands)
+		extra = disk.extra
+	case errors.Is(rerr, fs.ErrNotExist):
+		// 首次落盘，diskCmds 为空
+	default:
+		// 读错误（权限/过大等）：不知道磁盘上有什么，不覆盖。
+		if !dup {
+			s.appendPending(cmd)
+		}
+		return fmt.Errorf("读 history.json 失败，命令只记在内存里（原文件未覆盖）: %w", rerr)
 	}
 	for _, c := range append(append([]string{}, s.pending...), cmd) {
 		if !LooksSensitive(c) && (len(diskCmds) == 0 || diskCmds[len(diskCmds)-1] != c) {
@@ -140,17 +177,21 @@ func (s *Store) Add(cmd string) error {
 	if len(diskCmds) > MaxEntries {
 		diskCmds = diskCmds[len(diskCmds)-MaxEntries:]
 	}
-	data, err := json.MarshalIndent(diskFile{Commands: diskCmds, extra: extra}, "", "  ")
+	out, err := json.MarshalIndent(diskFile{Commands: diskCmds, extra: extra}, "", "  ")
 	if err != nil {
+		if !dup {
+			s.appendPending(cmd)
+		}
 		return err
 	}
-	if err := configfile.WriteAtomicHeld(s.path, append(data, '\n')); err != nil {
-		if !LooksSensitive(cmd) {
-			s.pending = append(s.pending, cmd)
+	if err := configfile.WriteAtomicHeld(s.path, append(out, '\n')); err != nil {
+		if !dup {
+			s.appendPending(cmd)
 		}
 		return err
 	}
 	s.pending = nil
+	s.extra = extra
 	return nil
 }
 
@@ -177,6 +218,9 @@ func Suggest(input string, history, quick []string, limit int) []string {
 	}
 	if limit <= 0 {
 		limit = 8
+	}
+	if limit > 1000 {
+		limit = 1000 // API 边界上限，防调用方传天文数字撑爆分配
 	}
 	seen := make(map[string]bool, limit*2) // 按去空格后的形式去重
 	var prefix, contains []string

@@ -36,8 +36,8 @@ type alertReq struct {
 	fp      string
 	oldFP   string
 	buttons []alertButton
-	result  chan int // nil 为非阻塞（错误提示）
-	done    bool
+	result  chan int    // nil 为非阻塞（错误提示）
+	done    atomic.Bool // mount 的 Effect 锁外读，finish/cancelAll 锁内写
 }
 
 type alertCenter struct {
@@ -115,13 +115,13 @@ func (c *alertCenter) cancelAll() {
 	}
 	c.closed = true
 	var reqs []*alertReq
-	if c.current != nil && !c.current.done {
-		c.current.done = true
+	if c.current != nil && !c.current.done.Load() {
+		c.current.done.Store(true)
 		reqs = append(reqs, c.current)
 	}
 	for _, req := range c.queue {
-		if !req.done {
-			req.done = true
+		if !req.done.Load() {
+			req.done.Store(true)
 			reqs = append(reqs, req)
 		}
 	}
@@ -133,6 +133,16 @@ func (c *alertCenter) cancelAll() {
 			req.result <- 0
 		}
 	}
+}
+
+// reset 次级窗口关闭后复位：cancelAll 已把在途请求回取消，
+// 清掉 closed/队列，窗口重开后弹窗中心还能用（不永久关死）。
+func (c *alertCenter) reset() {
+	c.mu.Lock()
+	c.closed = false
+	c.current, c.queue = nil, nil
+	c.mu.Unlock()
+	c.open.Set(false)
 }
 
 func (c *alertCenter) enqueue(req *alertReq) {
@@ -170,11 +180,11 @@ func (c *alertCenter) pump() {
 func (c *alertCenter) finish(idx int) {
 	c.mu.Lock()
 	req := c.current
-	if req == nil || req.done {
+	if req == nil || req.done.Load() {
 		c.mu.Unlock()
 		return
 	}
-	req.done = true
+	req.done.Store(true)
 	c.current = nil
 	c.mu.Unlock()
 	c.open.Set(false)
@@ -192,7 +202,7 @@ func (c *alertCenter) mount() {
 			c.mu.Lock()
 			req := c.current
 			c.mu.Unlock()
-			if req != nil && !req.done {
+			if req != nil && !req.done.Load() {
 				c.finish(0)
 			}
 		}

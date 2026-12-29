@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // NoteFunc 续传附带提示（文件已变化从头传等），可空。
@@ -23,6 +26,10 @@ type NoteFunc func(string)
 
 // stallTimeout 传输停滞上限：这么久没进展判定假死，失败保留 .part。
 var stallTimeout = 60 * time.Second
+
+// removeLocalFile 删本地 .part（链接/硬链接重建用），变量方便
+// 测试注入删除失败（root 下靠权限模拟不出来）。
+var removeLocalFile = os.Remove
 
 // copyCtx 分块拷贝，ctx 取消即停；progress 报含续传偏移的已传/总量。
 func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, offset, total int64, progress Progress) error {
@@ -238,6 +245,10 @@ func hashRangeScope(scope *transferScope, r io.ReaderAt, n int64) (string, error
 
 // partMatchesSource 已传 [0,offset) 与源一致才续传，查不清从头。
 // 取消/停滞单独返回错误，不当成不一致从头传。
+// 结论（全量哈希）：续传前把已传部分整段哈希比对，大文件续传
+// 要先读一遍已传字节，成本真实存在；但抽样/只比前缀会让中间
+// 损坏或被换的 .part 拼出坏文件且无从发现。分块哈希每块
+// touch 活动、可取消，不会被停滞看门狗误杀，故保留全量。
 func partMatchesSource(scope *transferScope, src, part io.ReaderAt, offset int64, note NoteFunc) (bool, error) {
 	if offset <= 0 {
 		return true, nil
@@ -461,7 +472,42 @@ func pathsOverlap(a, b string) bool {
 	if b == "" {
 		b = "/"
 	}
+	// 根与一切绝对路径重叠（"/"+"/" 拼不出前缀，单独判）。
+	if a == "/" || b == "/" {
+		return strings.HasPrefix(a, "/") && strings.HasPrefix(b, "/")
+	}
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+// maxSegmentBytes 单段名上限（主流文件系统 NAME_MAX，按字节计）。
+const maxSegmentBytes = 255
+
+// checkSegmentName 段名加后缀后超上限就拒绝：.part/.part.meta
+// 后缀把本来合法的长名顶过 255 时，传一半才 ENAMETOOLONG，
+// 预检整单拒绝并说清改短名字。
+func checkSegmentName(name, suffix string) error {
+	if len(name)+len(suffix) > maxSegmentBytes {
+		return fmt.Errorf("名字太长：%q 加上 %s 后缀超过 %d 字节上限，改短名字后再传",
+			name, suffix, maxSegmentBytes)
+	}
+	return nil
+}
+
+// checkSegments 查相对路径每一段（/ 与 \ 都算分隔）；文件末段
+// 按 .part.meta 后缀算（比 .part 还长 5 字节，只查 .part 会在
+// 写 meta 时才失败，那时 .part 已被截断）。
+func checkSegments(rel string, isFile bool) error {
+	parts := strings.FieldsFunc(rel, func(r rune) bool { return r == '/' || r == '\\' })
+	for i, part := range parts {
+		suffix := ""
+		if isFile && i == len(parts)-1 {
+			suffix = ".part.meta"
+		}
+		if err := checkSegmentName(part, suffix); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // permOrDefault 权限位为 0（服务器不给）时用 0644，不把文件改成不可读。
@@ -475,12 +521,16 @@ func permOrDefault(m os.FileMode) os.FileMode {
 // downKey 下载锁键：同一目标的不同路径写法算同一把锁。
 // Windows 路径不分大小写、两种斜杠都认，弹窗选的与默认目录拼的
 // 可能写法不同，不归一就会绕过串行保护、共写同一 .part。
+// darwin 的 APFS 默认大小写与 Unicode 规范化都不敏感，同样归一。
 func downKey(local string) string { return downKeyFor(runtime.GOOS, local) }
 
 // downKeyFor 同 downKey，GOOS 做参数方便在 Linux 上测 Windows 分支。
 // Windows 归一不用 filepath（在非 Windows 上不认反斜杠）：
 // 统一成正斜杠后 path.Clean，再小写换回反斜杠；UNC 前缀单独保留。
 func downKeyFor(goos, local string) string {
+	if goos == "darwin" {
+		return "down:" + norm.NFC.String(strings.ToLower(filepath.Clean(local)))
+	}
 	if goos != "windows" {
 		return "down:" + filepath.Clean(local)
 	}
@@ -525,22 +575,48 @@ type renamer interface {
 
 // renameReplace 把临时文件改名覆盖目标。优先 POSIX rename；不支持时
 // 先把原文件移去随机备份名再替换，失败恢复原文件并保留临时文件，
-// 绝不先删原文件、失败又删新内容。exists 为目标当前是否存在。
-// 目标是目录/特殊文件直接拒绝，不把目录移走替换。
+// 绝不先删原文件、失败又删新内容。exists 为调用方先前查到的目标
+// 是否存在，回退路径动手前会 Lstat 复查（exists 可能已过期：目标
+// 刚被建出来时按「不存在」直接 Rename 会覆盖它，刚被删时按
+// 「存在」走备份会白失败）。目标是目录/特殊文件直接拒绝，不把
+// 目录移走替换。复查与改名之间仍有 TOCTOU 窗口，SFTP 无
+// renameat2/RENAME_EXCHANGE 原子手段，只能压到最小。
 func renameReplace(r renamer, tmp, remote string, exists bool) error {
-	if exists {
-		if lr, ok := r.(interface {
-			Lstat(string) (os.FileInfo, error)
-		}); ok {
-			if info, err := lr.Lstat(remote); err == nil &&
-				!info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-				return fmt.Errorf("%s 不是普通文件，拒绝覆盖替换", remote)
+	lr, hasLstat := r.(interface {
+		Lstat(string) (os.FileInfo, error)
+	})
+	// checkTarget 复查目标现状：(是否存在, 错误)。查不清（非
+	// 不存在类错误）返回错误拒绝动手，不赌。
+	checkTarget := func() (bool, error) {
+		if !hasLstat {
+			return exists, nil
+		}
+		info, err := lr.Lstat(remote)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, nil
 			}
+			return false, fmt.Errorf("检查目标 %s 失败，拒绝替换，新内容保留在 %s：%w", remote, tmp, err)
+		}
+		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return true, fmt.Errorf("%s 不是普通文件，拒绝覆盖替换", remote)
+		}
+		return true, nil
+	}
+	if exists {
+		if _, err := checkTarget(); err != nil {
+			return err
 		}
 	}
 	if err := r.PosixRename(tmp, remote); err == nil {
 		return nil
 	}
+	// 回退前复查：以此刻现状为准，不用调用方的旧 exists。
+	nowExists, err := checkTarget()
+	if err != nil {
+		return err
+	}
+	exists = nowExists
 	if !exists {
 		if err := r.Rename(tmp, remote); err != nil {
 			return fmt.Errorf("改名失败，新内容保留在 %s：%w", tmp, err)
@@ -552,11 +628,11 @@ func renameReplace(r renamer, tmp, remote string, exists bool) error {
 		var suffix [6]byte
 		_, _ = rand.Read(suffix[:])
 		cand := tmp + "." + hex.EncodeToString(suffix[:]) + ".bak"
-		if lr, ok := r.(interface {
-			Lstat(string) (os.FileInfo, error)
-		}); ok {
+		if hasLstat {
 			if _, err := lr.Lstat(cand); err == nil {
 				continue // 备份名已被占，换一个不覆盖
+			} else if !errors.Is(err, os.ErrNotExist) {
+				continue // 查不清占没占也不用，Rename 可能覆盖它
 			}
 		}
 		backup = cand
@@ -594,6 +670,9 @@ func (c *Client) UploadCtx(ctx context.Context, local, remote string, progress P
 }
 
 func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress Progress, note NoteFunc) error {
+	if err := checkSegmentName(path.Base(remote), ".part.meta"); err != nil {
+		return err
+	}
 	release, err := scope.lockFile("up:"+scope.lockID, scope.remoteLockPath(remote))
 	if err != nil {
 		return err
@@ -660,19 +739,30 @@ func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress 
 	}
 	// .part 是预置符号链接时先删链接本身，不跟随截断链接目标；
 	// 是目录/特殊文件报错不碰。
+	partExists := false
 	if li, err := c.c.Lstat(part); err == nil {
+		partExists = true
 		if li.Mode()&os.ModeSymlink != 0 {
 			if err := c.c.Remove(part); err != nil {
 				return fmt.Errorf("远程 %s 是符号链接且删除失败，拒绝跟随写入：%w", part, err)
 			}
 			offset = 0
+			partExists = false
 		} else if !li.Mode().IsRegular() {
 			return fmt.Errorf("远程 %s 不是普通文件，拒绝写入", part)
 		}
 	}
 	flag := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
-		flag |= os.O_TRUNC
+		// 从头传先删旧 .part 再 O_EXCL 新建，不 O_TRUNC 原地截断：
+		// 旧 .part 若是硬链接，截断会连带毁掉另一个名字的文件；
+		// 删后重建只动这个目录项。删除失败拒绝，不退回截断。
+		if partExists {
+			if err := c.c.Remove(part); err != nil {
+				return fmt.Errorf("删除旧的远程 %s 失败，拒绝原地截断写入：%w", part, err)
+			}
+		}
+		flag |= os.O_EXCL
 	}
 	if err := scope.check(); err != nil {
 		return err
@@ -687,8 +777,8 @@ func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress 
 		dst.Close()
 		return fmt.Errorf("收紧远程临时文件权限失败，已中止传输：%w", err)
 	}
-	// 先截断旧 .part 再写 meta：崩溃窗口里 meta 已换新、part 还是旧源
-	// 内容时，重试会把新源后半拼到旧源前半。
+	// 先把旧 .part 删掉重建成空文件再写 meta：崩溃窗口里 meta
+	// 已换新、part 还是旧源内容时，重试会把新源后半拼到旧源前半。
 	meta := metaFor(local, info)
 	meta.Identity = c.identity
 	meta.Prefix = srcPrefix
@@ -733,6 +823,12 @@ func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress 
 	if err := scope.check(); err != nil {
 		return err
 	}
+	// 改名前校验 .part 大小：传输中被外部截断/追加过就别改名
+	// 覆盖目标，保留 .part 报错重试。
+	if pi, err := c.c.Lstat(part); err != nil || !pi.Mode().IsRegular() || pi.Size() != info.Size() {
+		return fmt.Errorf("已传部分大小不对（应 %d 字节），已保留 %s，请重试", info.Size(), part)
+	}
+	scope.touch()
 	// 套回本地权限位再改名，chmod 失败中止不覆盖。
 	if err := c.c.Chmod(part, permOrDefault(info.Mode())); err != nil {
 		return fmt.Errorf("设置远程文件权限失败，已中止覆盖：%w", err)
@@ -764,6 +860,9 @@ func (c *Client) DownloadCtx(ctx context.Context, remote, local string, progress
 }
 
 func (c *Client) downloadCtx(scope *transferScope, remote, local string, progress Progress, note NoteFunc) error {
+	if err := checkSegmentName(filepath.Base(local), ".part.meta"); err != nil {
+		return err
+	}
 	release, err := scope.lockFile("down", localLockPath(local))
 	if err != nil {
 		return err
@@ -825,10 +924,24 @@ func (c *Client) downloadCtx(scope *transferScope, remote, local string, progres
 	}
 	if li, err := os.Lstat(part); err == nil {
 		if li.Mode()&os.ModeSymlink != 0 {
-			_ = os.Remove(part)
+			// 删不掉就拒绝：忽略失败会跟随链接截断/写入目标文件。
+			if err := removeLocalFile(part); err != nil {
+				return fmt.Errorf("本地 %s 是符号链接且删除失败，拒绝跟随写入：%w", part, err)
+			}
 			offset = 0
 		} else if !li.Mode().IsRegular() {
 			return fmt.Errorf("本地 %s 不是普通文件，拒绝写入", part)
+		} else if nlink, ok := hardLinkCount(li); ok && nlink > 1 {
+			// .part 是硬链接：原地截断/续写会连带改掉另一个名字
+			// 的文件。删掉这个目录项重建（另一名字内容不动），
+			// 从头传；删不掉拒绝。Windows 无 nlink 概念，跳过。
+			if err := removeLocalFile(part); err != nil {
+				return fmt.Errorf("本地 %s 是硬链接且删除失败，拒绝原地写入：%w", part, err)
+			}
+			if offset > 0 && note != nil {
+				note("已传部分是硬链接，已从头传输")
+			}
+			offset = 0
 		}
 	}
 	flag := os.O_CREATE | os.O_WRONLY
@@ -890,11 +1003,18 @@ func (c *Client) downloadCtx(scope *transferScope, remote, local string, progres
 	if err := scope.check(); err != nil {
 		return err
 	}
-	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) {
+	// 结束复查源没变（含前缀哈希，与上传侧一致）：只比大小/mtime
+	// 挡不住同大小同 mtime 的内容替换，拼出的文件会是新旧混合。
+	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) ||
+		prefixHashScope(scope, src) != srcPrefix {
 		return fmt.Errorf("传输期间源文件发生变化，已保留已传部分，请重试")
 	}
 	if err := scope.check(); err != nil {
 		return err
+	}
+	// 改名前校验 .part 大小：被外部截断/追加过就别改名覆盖。
+	if pi, err := os.Lstat(part); err != nil || !pi.Mode().IsRegular() || pi.Size() != info.Size() {
+		return fmt.Errorf("已传部分大小不对（应 %d 字节），已保留 %s，请重试", info.Size(), part)
 	}
 	// 套回远程权限位再改名（.part 先以 0600 建，敏感文件不放宽）。
 	if err := os.Chmod(part, permOrDefault(info.Mode())); err != nil {
