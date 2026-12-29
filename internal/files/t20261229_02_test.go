@@ -174,6 +174,11 @@ func TestResolveRemotePathChainCycleFailClosed(t *testing.T) {
 	}
 	c := fsClient(t)
 	root := t.TempDir()
+	// macOS TempDir 在 /var 下（/var→/private/var），解析结果带
+	// /private 前缀；期望先规范化根目录，与产品解析口径一致。
+	if eval, err := filepath.EvalSymlinks(root); err == nil {
+		root = eval
+	}
 	real := filepath.Join(root, "Real.txt")
 	os.WriteFile(real, []byte("x"), 0o600)
 	link2 := filepath.Join(root, "link2")
