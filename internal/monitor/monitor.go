@@ -581,7 +581,13 @@ func Compact(n float64) string {
 		i++
 	}
 	if i == 0 {
+		if n >= 1023.5 {
+			return "1K"
+		}
 		return fmt.Sprintf("%.0f", n)
+	}
+	if n >= 1023.5 && i < len(units)-1 {
+		return "1" + units[i+1]
 	}
 	if n < 100 {
 		return strings.TrimSuffix(fmt.Sprintf("%.1f", n), ".0") + units[i]

@@ -47,11 +47,14 @@ func (s *Store) Load() error {
 	data, err := configfile.ReadLimited(s.path, 4<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		s.mu.Lock()
-		s.broken = false
+		s.keys, s.extra, s.broken = map[string]string{}, nil, false
 		s.mu.Unlock()
 		return nil
 	}
 	if err != nil {
+		s.mu.Lock()
+		s.broken = true
+		s.mu.Unlock()
 		return err
 	}
 	keys, extra, err := parseKeys(data)

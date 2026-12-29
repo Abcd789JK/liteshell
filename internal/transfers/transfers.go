@@ -63,6 +63,9 @@ func (r Record) Percent() int {
 		return -1
 	}
 	p := int(r.Done * 100 / r.Size)
+	if p < 0 {
+		return 0
+	}
 	if p > 100 {
 		return 100
 	}
@@ -245,8 +248,14 @@ func (r *Registry) Restore(records []Record) {
 	seen := map[int64]bool{}
 	for _, rec := range r.records {
 		seen[rec.ID] = true
+		if rec.ID > r.seq {
+			r.seq = rec.ID
+		}
 	}
 	for i := range records {
+		if records[i].ID > r.seq {
+			r.seq = records[i].ID
+		}
 		if !seen[records[i].ID] {
 			seen[records[i].ID] = true
 			rec := records[i]

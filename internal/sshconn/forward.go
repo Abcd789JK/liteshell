@@ -342,10 +342,12 @@ func proxyConns(a, b net.Conn) {
 	if grace > 30*time.Second {
 		grace = 30 * time.Second
 	}
-	deadline := time.Now().Add(grace).UnixNano()
+	// 看门狗按 activity+idleTimeout 关闭：把 activity 推到
+	// now+grace-idleTimeout，另一方向最多再活 grace；只往前推不回退。
+	target := time.Now().Add(grace - forwardIdleTimeout).UnixNano()
 	for {
 		old := activity.Load()
-		if old <= deadline || activity.CompareAndSwap(old, deadline) {
+		if old >= target || activity.CompareAndSwap(old, target) {
 			break
 		}
 	}

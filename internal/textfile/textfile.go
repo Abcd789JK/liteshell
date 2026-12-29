@@ -53,9 +53,9 @@ func Normalize(data []byte) string {
 func Restore(text, ending string) []byte {
 	switch ending {
 	case "CRLF":
-		return []byte(strings.ReplaceAll(text, "\n", "\r\n"))
+		return []byte(strings.ReplaceAll(Normalize([]byte(text)), "\n", "\r\n"))
 	case "CR":
-		return []byte(strings.ReplaceAll(text, "\n", "\r"))
+		return []byte(strings.ReplaceAll(Normalize([]byte(text)), "\n", "\r"))
 	default:
 		return []byte(text)
 	}

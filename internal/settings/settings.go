@@ -328,7 +328,8 @@ func Load(path string) (Settings, error) {
 	if probe.Window != nil {
 		_, hasX := probe.Window["x"]
 		_, hasY := probe.Window["y"]
-		if hasX && hasY {
+		_, hasPosField := probe.Window["hasPos"]
+		if hasX && hasY && !hasPosField {
 			s.Window.HasPos = true
 		}
 	}
@@ -423,6 +424,9 @@ func clampInt(v, lo, hi int) int {
 }
 
 func clamp(v, lo, hi float64) float64 {
+	if math.IsNaN(v) {
+		return lo
+	}
 	if v < lo {
 		return lo
 	}

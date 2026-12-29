@@ -954,6 +954,17 @@ func (c *Client) downloadDir(scope *transferScope, remote, localBase string, pro
 			return err
 		}
 		scope.touch()
+		if wp := walker.Path(); wp != remote {
+			rel := strings.TrimPrefix(wp, strings.TrimSuffix(remote, "/")+"/")
+			if rel == wp || rel == "" {
+				return fmt.Errorf("服务器返回了目录外条目 %q，拒绝下载", wp)
+			}
+			for _, part := range strings.Split(rel, "/") {
+				if part == "" || part == "." || part == ".." || strings.Contains(part, "\\") {
+					return fmt.Errorf("服务器返回了非法条目名 %q，拒绝下载", wp)
+				}
+			}
+		}
 		if len(items) >= maxTreeEntries {
 			return fmt.Errorf("目录条目太多（超过 %d 项），拒绝整目录下载", maxTreeEntries)
 		}

@@ -393,6 +393,7 @@ func (c Connection) Validate() error {
 		return errors.New("代理类型不对")
 	}
 	seen := map[string]bool{}
+	seenRemote := map[string]bool{}
 	for i, r := range c.Forwards {
 		if err := r.Validate(); err != nil {
 			return fmt.Errorf("第 %d 条转发规则：%w", i+1, err)
@@ -405,10 +406,15 @@ func (c Connection) Validate() error {
 			continue // 禁用不监听，不占端口也不算冲突
 		}
 		key := fmt.Sprintf("%s:%d", addr, r.ListenPort)
-		if r.Type != ForwardRemote && seen[key] {
+		// remote 在服务器上监听、local/dynamic 在本机监听，分开判冲突。
+		occupy := seen
+		if r.Type == ForwardRemote {
+			occupy = seenRemote
+		}
+		if occupy[key] {
 			return fmt.Errorf("转发监听 %s 重复了", key)
 		}
-		seen[key] = true
+		occupy[key] = true
 	}
 	return nil
 }
