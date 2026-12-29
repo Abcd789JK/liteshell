@@ -298,13 +298,18 @@ func (s *Session) handleForward(c net.Conn, r ForwardRule) {
 // 不然客户端半关闭后服务端的响应会被截断。空闲超时靠活动时间戳
 // 加看门狗关两端：SSH channel 不支持 deadline，只设 deadline 对它无效。
 func proxyConns(a, b net.Conn) {
+	// 快照空闲超时到局部：看门狗 goroutine 只读局部值，
+	// 不与全局变量的读写（测试改值/恢复）竞态。
+	idleTimeout := forwardIdleTimeout
 	var activity atomic.Int64
 	activity.Store(time.Now().UnixNano())
 	touch := func() { activity.Store(time.Now().UnixNano()) }
 	done := make(chan struct{}, 2)
 	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
 	go func() {
-		tick := forwardIdleTimeout / 4
+		defer close(watchDone)
+		tick := idleTimeout / 4
 		if tick < 10*time.Millisecond {
 			tick = 10 * time.Millisecond
 		}
@@ -315,7 +320,7 @@ func proxyConns(a, b net.Conn) {
 			case <-stopWatch:
 				return
 			case now := <-ticker.C:
-				if now.Sub(time.Unix(0, activity.Load())) > forwardIdleTimeout {
+				if now.Sub(time.Unix(0, activity.Load())) > idleTimeout {
 					a.Close()
 					b.Close()
 					return
@@ -351,7 +356,7 @@ func proxyConns(a, b net.Conn) {
 	// 一方向已结束（半关闭），另一方向只给硬截止宽限：到点直接
 	// 关两端。不能靠空闲看门狗——对端持续发数据会不断刷新
 	// activity，半关闭连接就能无限占转发槽。
-	grace := forwardIdleTimeout
+	grace := idleTimeout
 	if grace > 30*time.Second {
 		grace = 30 * time.Second
 	}
@@ -365,6 +370,7 @@ func proxyConns(a, b net.Conn) {
 		<-done
 	}
 	close(stopWatch)
+	<-watchDone // 等看门狗退出再返回，不留游离 goroutine
 }
 
 // socksConnect 处理 SOCKS5 无认证 CONNECT，成功回成功应答并返回目标连接。
