@@ -61,11 +61,17 @@ func FormatOctal(p uint32) string {
 
 // Chmod 改单个远程路径权限（perm 0–07777，含特殊位）。
 // 符号链接拒绝：SFTP chmod 跟随链接会改到目标文件。
+// Lstat 出错也拒绝（fail-closed）：查不清是不是链接时不能赌，
+// 权限/网络错误当「不是链接」会把 chmod 打到链接目标上。
 func (c *Client) Chmod(p string, perm uint32) error {
-	if li, err := c.c.Lstat(p); err == nil && li.Mode()&os.ModeSymlink != 0 {
+	li, err := c.c.Lstat(p)
+	if err != nil {
+		return fmt.Errorf("检查 %s 失败，拒绝改权限：%w", p, err)
+	}
+	if li.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s 是符号链接，改权限会改到链接目标，已拒绝", p)
 	}
-	err := c.c.Chmod(p, ModeFromPerm(perm))
+	err = c.c.Chmod(p, ModeFromPerm(perm))
 	c.Invalidate(Parent(p))
 	return err
 }
@@ -117,6 +123,9 @@ func (c *Client) collectRecursiveCtx(scope *transferScope, root string) (paths [
 		links[root] = true
 		return paths, links, modes, nil // 根是链接不跟进目标树
 	}
+	if !st.IsDir() {
+		return paths, links, modes, nil // 文件根就它一项，不当目录列
+	}
 	if err := walk(root); err != nil {
 		return nil, nil, nil, err
 	}
@@ -151,6 +160,9 @@ func (c *Client) ChmodRecursive(root string, perm uint32) (int, error) {
 
 // ChmodRecursiveCtx 同 ChmodRecursive，带 ctx 与条目上限。
 func (c *Client) ChmodRecursiveCtx(ctx context.Context, root string, perm uint32) (int, error) {
+	if IsProtectedPath(root) {
+		return 0, fmt.Errorf("%s 是系统关键目录，拒绝递归修改权限", root)
+	}
 	scope, err := c.beginTransfer(ctx)
 	if err != nil {
 		return 0, err
@@ -181,7 +193,6 @@ func (c *Client) chmodRecursiveCtx(scope *transferScope, root string, perm uint3
 		if paths[i] == root {
 			p = perm
 		}
-		changed++
 		if err := c.Chmod(paths[i], p); err != nil {
 			if cerr := scope.check(); cerr != nil {
 				return changed, cerr
@@ -190,6 +201,8 @@ func (c *Client) chmodRecursiveCtx(scope *transferScope, root string, perm uint3
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s：%w", paths[i], err)
 			}
+		} else {
+			changed++
 		}
 	}
 	if failed > 0 {

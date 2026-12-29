@@ -168,7 +168,7 @@ func (a *app) treeMenu(m *ui.Menu, t *tab, dir string) {
 		upload.Disabled(true)
 	}
 	m.Separator()
-	menuAddIcon(m, "修改权限", miLock, ready, func() { a.openChmodPath(t, dir) })
+	menuAddIcon(m, "修改权限", miLock, ready && !root, func() { a.openChmodPath(t, dir) })
 }
 
 // askDelete 普通删除确认，dir 为目标所在目录。
@@ -223,10 +223,52 @@ func (a *app) rmDialog() {
 					return
 				}
 				snap := t.snapshot()
+				// 启动 goroutine 前原子取+登记；拿不到 SFTP 客户端
+				// 就拒绝执行（fail-closed），不跳过真实路径检查。
+				fc, release := t.filesClientForAcquire(snap)
+				if fc == nil {
+					release()
+					errorDialog("不能快速删除 "+p, "文件连接不可用，真实路径没查清，快速删除拒绝执行。刷新后再试。")
+					return
+				}
 				ctx, done := a.startOneOff(t, gen) // 断开/关标签/关窗可取消，不再无上限挂住
+				ctx, cancel := context.WithTimeout(ctx, remoteOpTimeout)
 				go func() {
 					defer recoverPanic("快速删除")
 					defer done()
+					defer cancel()
+					defer release()
+					// 中间链接可把非保护字符串指到系统目录，执行前解析真实路径再查；
+					// 解析失败/超时一律拒绝，不拿原路径赌。
+					var real string
+					rerr := t.runFilesOpTimeout(fc, release, 30*time.Second, func() error {
+						var err error
+						real, err = fc.ResolveRemotePathErr(p)
+						return err
+					})
+					if rerr != nil {
+						a.onMainIfCurrent(t, snap, func() {
+							errorDialogRaw("不能快速删除 "+p, "真实路径没查清，快速删除拒绝执行。刷新后再试。", rerr.Error())
+						})
+						return
+					}
+					if files.IsProtectedPath(real) {
+						a.onMainIfCurrent(t, snap, func() {
+							errorDialog("不能快速删除 "+p, p+" 实际指向系统关键目录 "+real+"，快速删除拒绝执行。")
+						})
+						return
+					}
+					// 与上传/编辑器保存同门，原路径与真实路径一次登记。
+					gateRelease, gerr := a.acquireRemoteGate(ctx, sessIdentity(snap), p, real)
+					if gerr != nil {
+						if !isCancelErr(gerr) {
+							a.onMainIfCurrent(t, snap, func() {
+								errorDialogRaw("快速删除失败", "同一目标有传输或操作在进行，等它完成再试。", gerr.Error())
+							})
+						}
+						return
+					}
+					defer gateRelease()
 					out, err := snap.sess.RunCtx(ctx, files.RmCmd(p))
 					a.onMainIfCurrent(t, snap, func() {
 						if err != nil && !isCancelErr(err) {
@@ -257,7 +299,7 @@ func (a *app) canPaste(t *tab) bool {
 // pasteEntry 把复制的项粘到 dir，重名自动加「副本」。
 func (a *app) pasteEntry(t *tab, dir string) {
 	snap := t.snapshot()
-	fc, sess := t.filesClientFor(snap), snap.sess
+	sess := snap.sess
 	if a.fileClipTab == t && a.fileClipPath != "" && a.fileClipGen != snap.gen {
 		errorDialog("不能粘贴", staleIntentMsg)
 		return
@@ -265,20 +307,25 @@ func (a *app) pasteEntry(t *tab, dir string) {
 	if !a.canPaste(t) {
 		return
 	}
-	if fc == nil || sess == nil {
-		errorDialog("不能粘贴", "连接已断开，重新连接后再粘贴。")
-		return
-	}
 	src, name, isDir := a.fileClipPath, a.fileClipName, a.fileClipIsDir
 	if isDir && (dir == src || strings.HasPrefix(dir, src+"/")) {
 		errorDialog("不能粘贴", "不能把文件夹粘贴到它自己里面。")
 		return
 	}
-	ctx, done := a.startOneOff(t, snap.gen) // 断开/关标签/关窗可取消
+	// 启动 goroutine 前原子取+登记，毒化抢关不关掉刚取到的客户端。
+	fc, release := t.filesClientForAcquire(snap)
+	if fc == nil || sess == nil {
+		release()
+		errorDialog("不能粘贴", "连接已断开，重新连接后再粘贴。")
+		return
+	}
+	ctx, done := a.startOneOff(t, snap.gen)                  // 断开/关标签/关窗可取消
+	ctx, cancel := context.WithTimeout(ctx, remoteOpTimeout) // cp 整体上限
 	go func() {
 		defer recoverPanic("粘贴")
 		defer done()
-		defer t.acquireFilesUse(fc)()
+		defer cancel()
+		defer release()
 		fail := func(title, body string) {
 			a.onMainIfCurrent(t, snap, func() { errorDialog(title, body) })
 		}
@@ -306,14 +353,14 @@ func (a *app) pasteEntry(t *tab, dir string) {
 		}
 		clear := true
 		dstName := files.PasteName(name, func(n string) bool {
-			ok, c := existsTimeout(ctx, fc, files.Join(dir, n), 10*time.Second)
+			ok, c := existsTimeout(t, ctx, fc, release, files.Join(dir, n), 10*time.Second)
 			if !c {
 				clear = false
 			}
 			return ok
 		})
 		dst := files.Join(dir, dstName)
-		exists, c := existsTimeout(ctx, fc, dst, 10*time.Second)
+		exists, c := existsTimeout(t, ctx, fc, release, dst, 10*time.Second)
 		if !clear || !c {
 			fail("不能粘贴", "目标是否存在没查清，刷新后再粘贴。")
 			return
@@ -326,7 +373,9 @@ func (a *app) pasteEntry(t *tab, dir string) {
 		fc.Invalidate(dir)
 		a.onMainIfCurrent(t, snap, func() {
 			if err != nil {
-				if !isCancelErr(err) {
+				if ctx.Err() != nil && !isCancelErr(ctx.Err()) {
+					errorDialogRaw("粘贴失败 "+name, "粘贴超时，已取消，请刷新确认结果。", strings.TrimSpace(out+"\n"+err.Error()))
+				} else if !isCancelErr(err) {
 					errorDialogRaw("粘贴失败 "+name, errHuman, strings.TrimSpace(out+"\n"+err.Error()))
 				}
 				return
@@ -434,13 +483,13 @@ func (a *app) packDownload(t *tab, ft fileTarget) {
 				out, err := sess.RunCtx(ctx, files.TarPackCmd(ft.dir, ft.e.Name, tmp))
 				if err != nil {
 					if ctx.Err() != nil {
-						removeTmpTimeout(fc, tmp)
+						removeTmpTimeout(t, fc, tmp)
 						return ctx.Err()
 					}
-					removeTmpTimeout(fc, tmp)
+					removeTmpTimeout(t, fc, tmp)
 					return packError("打包下载", out, err)
 				}
-				defer removeTmpTimeout(fc, tmp)
+				defer removeTmpTimeout(t, fc, tmp)
 				return fc.DownloadCtx(ctx, tmp, local, a.progress(t, "打包下载 "+name, id), a.transferNote(id))
 			},
 			func(err error) { transferDoneDialog("打包下载失败 "+ft.e.Name, err) })
@@ -463,12 +512,14 @@ func (a *app) packUploadDir(t *tab, dir string) {
 		}
 		local := paths[0]
 		name := filepath.Base(local)
-		fc := t.filesClientFor(snap)
+		fc, release := t.filesClientForAcquire(snap)
 		if fc == nil || !a.intentCurrent(t, snap.gen) {
+			release()
 			errorDialog("操作已取消", staleIntentMsg)
 			return
 		}
-		exists, clear := existsTimeout(context.Background(), fc, files.Join(dir, name), 10*time.Second)
+		defer release()
+		exists, clear := existsTimeout(t, context.Background(), fc, release, files.Join(dir, name), 10*time.Second)
 		if !clear {
 			errorDialog("检查远程文件夹失败", files.Join(dir, name)+" 是否存在没查清，为防误覆盖已取消。")
 			return
@@ -548,9 +599,9 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 
 // snapshotArchive 把压缩包复制成 0600 临时快照，防检查后被换。
 func snapshotArchive(ctx context.Context, local string) (string, error) {
-	if li, err := os.Lstat(local); err != nil {
+	if li, err := os.Stat(local); err != nil {
 		return "", err
-	} else if li.Mode()&os.ModeSymlink == 0 && !li.Mode().IsRegular() {
+	} else if !li.Mode().IsRegular() {
 		return "", fmt.Errorf("%s 不是普通文件", local)
 	}
 	src, err := os.Open(local)
@@ -585,11 +636,11 @@ func (a *app) uploadAndExtract(ctx context.Context, t *tab, fc *files.Client, se
 	}
 	tmp := remoteTmp()
 	if err := fc.UploadCtx(ctx, archive, tmp, a.progress(t, "打包上传", id), a.transferNote(id)); err != nil {
-		removeTmpTimeout(fc, tmp)
+		removeTmpTimeout(t, fc, tmp)
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		removeTmpTimeout(fc, tmp)
+		removeTmpTimeout(t, fc, tmp)
 		return err
 	}
 	var tb [6]byte
@@ -597,7 +648,7 @@ func (a *app) uploadAndExtract(ctx context.Context, t *tab, fc *files.Client, se
 	token := hex.EncodeToString(tb[:])
 	gz, err := archiveIsGzip(archive)
 	if err != nil {
-		removeTmpTimeout(fc, tmp)
+		removeTmpTimeout(t, fc, tmp)
 		return err
 	}
 	out, err := sess.RunCtx(ctx, files.TarExtractCmdToken(dir, tmp, token, gz))
@@ -607,11 +658,11 @@ func (a *app) uploadAndExtract(ctx context.Context, t *tab, fc *files.Client, se
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		_, _ = sess.RunCtx(cctx, files.TarCleanupCmd(dir, tmp, token))
 		cancel()
-		removeTmpTimeout(fc, tmp)
+		removeTmpTimeout(t, fc, tmp)
 		fc.Invalidate(dir)
 		return ctx.Err()
 	}
-	defer removeTmpTimeout(fc, tmp)
+	defer removeTmpTimeout(t, fc, tmp)
 	fc.Invalidate(dir)
 	if err != nil {
 		return packError("打包上传", out, err)
@@ -758,6 +809,9 @@ var (
 // archiveIsGzip 按魔数判 gzip，不看后缀：.tar 改名 .tar.gz、
 // gzip 改名 .tar 都能正确解。
 func archiveIsGzip(archive string) (bool, error) {
+	if fi, err := os.Stat(archive); err != nil || !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("%s 不是普通文件", archive)
+	}
 	f, err := os.Open(archive)
 	if err != nil {
 		return false, err
@@ -771,6 +825,9 @@ func archiveIsGzip(archive string) (bool, error) {
 // checkArchiveEntries 解压前扫一遍包内路径：越界路径、指向包外的链接、
 // 链接名之下的条目、设备文件一律拒绝，防写到目标目录外。
 func checkArchiveEntries(archive string) error {
+	if fi, err := os.Stat(archive); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s 不是普通文件", archive)
+	}
 	f, err := os.Open(archive)
 	if err != nil {
 		return err
@@ -871,13 +928,20 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // openChmodPath 目录树右键改权限：先查当前权限位再开弹窗。
 func (a *app) openChmodPath(t *tab, dir string) {
 	snap := t.snapshot()
-	fc := t.filesClientFor(snap)
+	fc, release := t.filesClientForAcquire(snap)
 	if fc == nil {
+		release()
 		return
 	}
 	go func() {
 		defer recoverPanic("修改权限")
-		e, err := fc.Stat(dir)
+		defer release()
+		var e files.Entry
+		err := t.runFilesOpTimeout(fc, release, 30*time.Second, func() error {
+			var err error
+			e, err = fc.Stat(dir)
+			return err
+		})
 		if err != nil {
 			errorDialogRaw("读不到权限", dir+" 的权限读不到。", err.Error())
 			return

@@ -68,6 +68,7 @@ func (a *app) flushSettings() {
 	a.setDirty = false
 	cur := a.settings
 	if a.changedOnDisk(a.settingsPath, a.setStamp) {
+		a.setDirty = true
 		a.setMu.Unlock()
 		a.alertsSet.error("设置已被其他实例修改", "为防互相覆盖本次没落盘。关掉多余的 LiteShell 窗口后重启再改。")
 		return
@@ -75,6 +76,8 @@ func (a *app) flushSettings() {
 	err := cur.Save(a.settingsPath)
 	if err == nil {
 		a.setStamp = stampOf(a.settingsPath)
+	} else {
+		a.setDirty = true
 	}
 	a.setMu.Unlock()
 	if err != nil {
@@ -119,7 +122,9 @@ func (a *app) applySettingsDiff(prev, cur settings.Settings) {
 		prev.SchemeFollowAppearance != cur.SchemeFollowAppearance {
 		a.applyScheme(cur)
 	}
-	if a.followCd.Peek() != cur.FollowCd {
+	if prev.FollowCd != cur.FollowCd {
+		// 只在设置值真变时同步：文件面板勾选改的是信号，
+		// 无关设置变化不能把勾选打回旧设置值。
 		a.followCd.Set(cur.FollowCd)
 	}
 	if prev.ShowHiddenFiles != cur.ShowHiddenFiles {
@@ -213,6 +218,12 @@ func (a *app) openSettings() {
 	setWindowIcon(win)
 	a.setWin = win
 	win.OnClosed(func() {
+		flushAllTextSettings()
+		a.flushSettings()
+		if a.alertsSet != nil {
+			a.alertsSet.cancelAll()
+			a.alertsSet.reset() // 次级窗关了不永久关死弹窗中心，重开还能弹
+		}
 		if a.setWin == win {
 			a.setWin = nil
 		}
@@ -298,6 +309,18 @@ func bindTextDebounced(key string, sig *ui.Signal[string], get func() string, se
 			})
 		})
 	})
+}
+
+// flushAllTextSettings 立即落盘全部文本设置待存值（关设置窗/关窗时，
+// 防抖还没到就退出不丢最后输入）。
+func flushAllTextSettings() {
+	keys := make([]string, 0, len(textSavePending))
+	for k := range textSavePending {
+		keys = append(keys, k)
+	}
+	for _, k := range keys {
+		flushTextSetting(k)
+	}
 }
 
 // flushTextSetting 立即落盘某文本设置的待存值。

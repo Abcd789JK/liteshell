@@ -112,17 +112,25 @@ func dupUploadIndex(jobs []uploadJob, remote string) int {
 // 用户选留哪份，再全部进并行队列；确认期间断开/重连整批取消并提示，
 // 不把旧会话确认的覆盖落到新会话。都传完刷新一次列表。后台调用。
 func (a *app) uploadPaths(t *tab, snap sessSnap, dir string, paths []string) {
-	fc := t.filesClientFor(snap)
+	fc, release := t.filesClientForAcquire(snap)
 	if fc == nil {
+		release()
 		if !a.intentCurrent(t, snap.gen) {
 			errorDialog("操作已取消", staleIntentMsg)
 		}
 		return
 	}
+	defer release()
 	var jobs []uploadJob
 	for _, local := range paths {
 		if !a.intentCurrent(t, snap.gen) {
 			errorDialog("操作已取消", staleIntentMsg)
+			return
+		}
+		if t.filesClientFor(snap) != fc {
+			// exists 超时已毒化/关掉这条文件连接：整批停下，
+			// 不逐个文件在死连接上重复报错刷弹窗。
+			errorDialog("操作已取消", "文件连接已重置，请刷新后重新上传。")
 			return
 		}
 		info, err := os.Stat(local)
@@ -144,7 +152,7 @@ func (a *app) uploadPaths(t *tab, snap sessSnap, dir string, paths []string) {
 			}
 			continue
 		}
-		exists, clear := existsTimeout(context.Background(), fc, remote, 10*time.Second)
+		exists, clear := existsTimeout(t, context.Background(), fc, release, remote, 10*time.Second)
 		if !clear {
 			errorDialog("检查远程文件失败", remote+" 是否存在没查清，为防误覆盖已跳过。")
 			continue
@@ -237,7 +245,10 @@ func (a *app) downloadRemote(t *tab, remote, name string, isDir bool, size int64
 					return
 				}
 			}
-			_ = os.MkdirAll(bases[0], 0o755)
+			if err := os.MkdirAll(bases[0], 0o755); err != nil {
+				errorDialogRaw("下载目录建不了", errHuman, err.Error())
+				return
+			}
 			target := files.LocalJoin(bases[0], e.Name)
 			if li, err := os.Lstat(target); err == nil {
 				kind := "文件夹"

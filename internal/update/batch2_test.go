@@ -2,6 +2,8 @@ package update
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,6 +31,11 @@ func TestDownloadRejectsBadURL(t *testing.T) {
 // S10: .part 预置链接不跟随。
 func TestDownloadPartSymlinkNotFollowed(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			sum := sha256.Sum256([]byte("data"))
+			w.Write([]byte(hex.EncodeToString(sum[:]) + "  x.zip\n"))
+			return
+		}
 		w.Write([]byte("data"))
 	}))
 	defer srv.Close()

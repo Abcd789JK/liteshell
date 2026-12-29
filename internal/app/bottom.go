@@ -16,6 +16,7 @@ import (
 	"github.com/Abcd789JK/liteshell/internal/commands"
 	"github.com/Abcd789JK/liteshell/internal/dirtree"
 	"github.com/Abcd789JK/liteshell/internal/files"
+	"github.com/Abcd789JK/liteshell/internal/monitor"
 	"github.com/Abcd789JK/liteshell/internal/settings"
 	"github.com/Abcd789JK/liteshell/internal/sshconn"
 	"github.com/Abcd789JK/liteshell/internal/transfers"
@@ -611,26 +612,42 @@ func (a *app) treeLoadFailed(t *tab, snap sessSnap, dir string, err error) {
 		if !a.currentForWriteback(t, snap) {
 			return // 已关标签/重连，旧会话的失败不回写
 		}
-		if t.tree != nil {
-			t.tree.SetChildren(dir, nil) // 记为已加载空层，避免反复重试
-		}
+		// 失败不记已加载空层：这一层保持未加载，收起再展开/
+		// 下次 syncTree 可重试，不把暂时失败固化成空目录。
 		if a.active() == t {
-			// 和文件表同套提示条，原始错误只进 tooltip。
-			t.fileErr, t.fileErrDetail = dirOpenError(dir, err)
-			a.fileNotice.Set(t.fileErr)
-			a.fileNoticeDetail.Set(t.fileErrDetail)
+			// 独立瞬时提示，不写 t.fileErr 污染文件表状态
+			// （下次 showFiles 按文件表自身状态刷新提示条）。
+			msg, detail := dirOpenError(dir, err)
+			a.fileNotice.Set(msg)
+			a.fileNoticeDetail.Set(detail)
 			a.treeVer.Set(a.treeVer.Peek() + 1)
 		}
 	})
 }
 
+// mergeUndoRecords 两次清空的撤销记录合并（按 id 去重，新一批在前），
+// 第二次清空不把第一次的撤销覆盖掉。
+func mergeUndoRecords(prev, removed []transfers.Record) []transfers.Record {
+	seen := map[int64]bool{}
+	out := make([]transfers.Record, 0, len(prev)+len(removed))
+	for _, rec := range append(append([]transfers.Record{}, removed...), prev...) {
+		if !seen[rec.ID] {
+			seen[rec.ID] = true
+			out = append(out, rec)
+		}
+	}
+	return out
+}
+
 // clearFinishedTransfers 清空已结束记录；重试入口暂存供撤销恢复，
-// 新传输开始才丢弃，不丢界面状态。
+// 新传输开始才丢弃，不丢界面状态。多次清空的撤销合并。
 func (a *app) clearFinishedTransfers() {
 	removed := a.transfers.ClearFinished()
-	a.transferUndo.Set(removed)
+	a.transferUndo.Set(mergeUndoRecords(a.transferUndo.Peek(), removed))
 	a.transferJobsMu.Lock()
-	a.transferUndoJobs = map[int64]*transferJob{}
+	if a.transferUndoJobs == nil {
+		a.transferUndoJobs = map[int64]*transferJob{}
+	}
 	for _, rec := range removed {
 		if job := a.transferJobs[rec.ID]; job != nil {
 			a.transferUndoJobs[rec.ID] = job
@@ -1101,11 +1118,67 @@ const maxActiveTransfers = 200
 // transferJob 一条传输的身份与取消/重试入口。tab+gen 是入队时
 // 的会话身份；执行时按当前快照注入客户端，不捕获旧 fc/sess。
 type transferJob struct {
-	tab     *tab
-	gen     int64
-	cancel  context.CancelFunc
-	retry   func()
-	retried bool
+	tab      *tab
+	gen      int64
+	identity string // 入队时会话身份（指纹+hostport+用户），重试比对防传错服务器
+	cancel   context.CancelFunc
+	retry    func()
+	retried  bool
+}
+
+// onceDone 把 done 包成只调用一次：重试复用同一 done 时，
+// 收尾回调（弹窗/刷新）不重复触发。
+func onceDone(done func(err error)) func(err error) {
+	if done == nil {
+		return nil
+	}
+	var once sync.Once
+	return func(err error) { once.Do(func() { done(err) }) }
+}
+
+// retryIdentityOK 重试时当前会话身份是否与入队时一致。
+// 任一为空（旧登记/无会话）不拦，交给执行时 stale 检查收尾。
+func retryIdentityOK(jobIdentity, curIdentity string) bool {
+	return jobIdentity == "" || curIdentity == "" || jobIdentity == curIdentity
+}
+
+// gateKeyFor 传输目标串行门键：下载按本地路径；上传按
+// 会话身份+远程路径，不同服务器同路径不互相串行等待。
+func gateKeyFor(dir transfers.Direction, local, remote, identity string) string {
+	switch {
+	case dir == transfers.Download && local != "":
+		return "dl:" + local
+	case dir == transfers.Upload && remote != "":
+		return "up:" + identity + "\x00" + remote
+	}
+	return ""
+}
+
+// sessIdentity 快照的会话身份（传输门命名空间用），无会话为空。
+func sessIdentity(snap sessSnap) string {
+	if snap.sess == nil {
+		return ""
+	}
+	return snap.sess.Identity()
+}
+
+// acquireRemoteGate 远程目标串行门：编辑器保存/删除/重命名/新建/
+// chmod/快速删除与上传共用同一门（命名空间与 gateKeyFor 上传一致，
+// 含会话 identity），同目标及嵌套目标不与传输并发写。paths 多个
+// 时一次登记全部（重命名新旧路径），不逐个拿门防交叉死锁。
+// 等待受 ctx 约束，调用方给上限。
+func (a *app) acquireRemoteGate(ctx context.Context, identity string, paths ...string) (func(), error) {
+	var cleaned []string
+	for _, p := range paths {
+		if p != "" {
+			cleaned = append(cleaned, path.Clean(p))
+		}
+	}
+	if len(cleaned) == 0 {
+		return func() {}, nil
+	}
+	return a.targetGate().acquireEntry(ctx,
+		&gateEntry{ns: "up\x00" + identity, paths: cleaned})
 }
 
 // queueTransfer 登记排队并在后台等槽运行，done 在收尾后调用（可空）。
@@ -1117,7 +1190,12 @@ type transferJob struct {
 func (a *app) queueTransfer(t *tab, expectGen int64, dir transfers.Direction, name, local, remote string, size int64,
 	run func(ctx context.Context, id int64, fc *files.Client, sess *sshconn.Session) error, done func(err error)) {
 	a.clearTransferUndo()
+	done = onceDone(done)
 	snap := t.snapshot()
+	identity := ""
+	if snap.sess != nil && (expectGen <= 0 || expectGen == snap.gen) {
+		identity = snap.sess.Identity()
+	}
 	if expectGen > 0 {
 		snap.gen = expectGen
 	}
@@ -1139,14 +1217,14 @@ func (a *app) queueTransfer(t *tab, expectGen int64, dir transfers.Direction, na
 		}
 		return
 	}
-	id := a.transfers.StartQueued(dir, name, local, remote, size)
-	a.transferJobsMu.Unlock()
+	// StartQueued 与 job 登记同锁：中间不解锁，取消/重试/prune
+	// 不会看到「有记录没入口」的空窗。
 	ctx, cancel := context.WithCancel(context.Background())
-	a.transferJobsMu.Lock()
+	id := a.transfers.StartQueued(dir, name, local, remote, size)
 	if a.transferJobs == nil {
 		a.transferJobs = map[int64]*transferJob{}
 	}
-	a.transferJobs[id] = &transferJob{tab: t, gen: snap.gen, cancel: cancel, retry: func() {
+	a.transferJobs[id] = &transferJob{tab: t, gen: snap.gen, identity: identity, cancel: cancel, retry: func() {
 		a.queueTransfer(t, 0, dir, name, local, remote, size, run, done)
 	}}
 	a.transferJobsMu.Unlock()
@@ -1176,12 +1254,7 @@ func (a *app) queueTransfer(t *tab, expectGen int64, dir transfers.Direction, na
 		}
 		// 同一目标的传输在队列层先串行：下载按本地路径、上传按远程
 		// 路径认目标（跨标签同服务器也串行，宁可多等不共写 .part）。
-		gateKey := ""
-		if dir == transfers.Download && local != "" {
-			gateKey = "dl:" + local
-		} else if dir == transfers.Upload && remote != "" {
-			gateKey = "up:" + remote
-		}
+		gateKey := gateKeyFor(dir, local, remote, identity)
 		if gateKey != "" {
 			release, err := a.targetGate().acquire(ctx, gateKey)
 			if err != nil {
@@ -1293,15 +1366,22 @@ func gateKeyParts(key string) (string, string) {
 		return "dl", strings.ToLower(path.Clean(p))
 	}
 	p := strings.TrimPrefix(key, "up:")
+	if i := strings.Index(p, "\x00"); i >= 0 {
+		// 上传门键含会话身份：命名空间带身份，路径只取远程部分。
+		return "up\x00" + p[:i], path.Clean(p[i+1:])
+	}
 	return "up", path.Clean(p)
 }
 
 func (g *targetGate) acquire(ctx context.Context, key string) (func(), error) {
+	ns, p := gateKeyParts(key)
+	return g.acquireEntry(ctx, &gateEntry{ns: ns, paths: []string{p, p + ".part", p + ".part.meta"}})
+}
+
+func (g *targetGate) acquireEntry(ctx context.Context, entry *gateEntry) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ns, p := gateKeyParts(key)
-	entry := &gateEntry{ns: ns, paths: []string{p, p + ".part", p + ".part.meta"}}
 	g.mu.Lock()
 	g.waiters = append(g.waiters, entry)
 	for {
@@ -1406,7 +1486,24 @@ func (a *app) cancelTransfer(id int64) {
 func (a *app) retryTransfer(id int64) {
 	a.transferJobsMu.Lock()
 	job := a.transferJobs[id]
-	if job == nil || job.retry == nil || job.retried {
+	a.transferJobsMu.Unlock()
+	if job == nil || job.retry == nil {
+		return
+	}
+	// 会话身份变了（重连到别的服务器/用户）不重试，防传错机器；
+	// 不消耗重试次数，切回原服务器还能重试。
+	curIdentity := ""
+	if job.tab != nil {
+		if cur := job.tab.snapshot(); cur.sess != nil && !cur.closed {
+			curIdentity = cur.sess.Identity()
+		}
+	}
+	if !retryIdentityOK(job.identity, curIdentity) {
+		errorDialog("不能重试", "当前连接和这条传输原来的服务器不一致，为防传错机器已取消重试。切回原来的连接再试。")
+		return
+	}
+	a.transferJobsMu.Lock()
+	if job.retried {
 		a.transferJobsMu.Unlock()
 		return // 同一条记录只重试一次，连点不生成重复传输
 	}
@@ -1556,6 +1653,34 @@ func (a *app) flushTransfers() {
 	})
 }
 
+// serviceCounts 按原始状态计数：只有 running 算运行中，
+// exited/inactive 等不冒充运行中。
+func serviceCounts(svcs []monitor.Service) (failed, running int) {
+	for _, sv := range svcs {
+		switch sv.State {
+		case "failed":
+			failed++
+		case "running":
+			running++
+		}
+	}
+	return failed, running
+}
+
+// serviceLabel 服务状态显示：running/failed 给中文，其余显示原始状态。
+func serviceLabel(state string) (dot, fg s.Color, label string) {
+	switch state {
+	case "running":
+		return cGreen, cText, "运行中"
+	case "failed":
+		return cRed, cRed, "失败"
+	case "":
+		return cMuted, cText, "未知"
+	default:
+		return cMuted, cText, state
+	}
+}
+
 // servicesPane 服务页签：多列列表，失败排前面，顶部汇总+搜索。
 // 数据跟监控慢频采（30 秒），非 systemd 机器显示空状态。
 func (a *app) servicesPane() {
@@ -1583,16 +1708,11 @@ func (a *app) servicesPane() {
 					ui.Text(status).Style(s.FontSize(textCaption), s.TextColor(color), s.MaxLines(1)).Role(ui.RoleStatus)
 				})
 			}
-			failed := 0
-			for _, sv := range svcs {
-				if sv.State == "failed" {
-					failed++
-				}
-			}
+			failed, running := serviceCounts(svcs)
 			ui.Row().Style(s.Gap(space2), s.Align(s.Center)).Children(func() {
 				ui.Row().Style(s.Width(7), s.Height(7), s.Radius(4),
 					s.Background(cGreen), s.NoShrink(true))
-				ui.Text(fmt.Sprintf("%d 运行中", len(svcs)-failed)).
+				ui.Text(fmt.Sprintf("%d 运行中", running)).
 					Style(s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1))
 				if failed > 0 {
 					ui.Row().Style(s.Width(7), s.Height(7), s.Radius(4),
@@ -1623,10 +1743,7 @@ func (a *app) servicesPane() {
 							if query != "" && !strings.Contains(strings.ToLower(sv.Name), query) {
 								continue
 							}
-							dot, fg, state := cGreen, cText, "运行中"
-							if sv.State == "failed" {
-								dot, fg, state = cRed, cRed, "失败"
-							}
+							dot, fg, state := serviceLabel(sv.State)
 							ui.Row().Style(s.Width(360), s.Gap(space2), s.Align(s.Center),
 								s.Height(monRowH+6), s.Padding(0, space2),
 								s.BorderWidth(0, 0, 1, 0), s.BorderColor(cBorder)).Children(func() {

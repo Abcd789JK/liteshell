@@ -349,8 +349,10 @@ func Dial(cfg Config) (*Session, error) {
 		jumpCfg := *cfg.Jump
 		if jumpCfg.Timeout <= 0 {
 			jumpCfg.Timeout = cfg.Timeout
-			jumpCfg.deadline = cfg.deadline
 		}
+		// 总截止无条件继承：跳板自带 Timeout 时也不能另起一份
+		// 总预算，否则跳板+目标叠加、确认顺延也带不回来。
+		jumpCfg.deadline = cfg.deadline
 		if cfg.Proxy != nil {
 			jumpCfg.Proxy = cfg.Proxy // 代理在最外层，先拨跳板
 		}

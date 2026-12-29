@@ -41,14 +41,37 @@ func TarPackCmd(dir, name, tmp string) string {
 // 成功再经中间 tar 文件合并进 dir（目标侧已有目录符号链接会被真实目录
 // 替换，不跟随写到目录外），失败清理 staging 不留半解压。不用管道：
 // POSIX sh 无 pipefail，管道只取后一个 tar 的 rc 会掩盖前者失败。
+// 结论（tar 包内容）：不额外校验包内条目。打包上传的包是用户自己
+// 选的本地文件，威胁模型是自伤；但恶意包的符号/硬链接条目在部分
+// tar 实现下仍可能把后续条目写出 staging，解来路不明的包前应先
+// 自行审查（GNU tar 默认剥绝对路径与 ..，链接条目不在此列）。
 func TarExtractCmd(dir, tmp string) string {
 	return tarExtractCmd(dir, tmp, "", true)
+}
+
+// validTarToken token 只认 hex（调用方随机生成）：它会拼进 staging
+// 路径与清理命令的 rm -rf，含 /、.. 或 shell 元字符的 token 能把
+// 清理范围带出 dir，必须在拼命令前挡下。
+func validTarToken(token string) bool {
+	if len(token) < 8 || len(token) > 64 {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 func tarExtractCmd(dir, tmp, token string, gzip bool) string {
 	extract := "tar -xof "
 	if gzip {
 		extract = "tar -xozf "
+	}
+	if token != "" && !validTarToken(token) {
+		return "echo 'invalid tar token' >&2; exit 1"
 	}
 	if token != "" {
 		staging := dir + "/.liteshell-staging-" + token
@@ -77,7 +100,11 @@ func TarExtractCmdToken(dir, tmp, token string, gzip bool) string {
 }
 
 // TarCleanupCmd 清理取消解压残留的 staging/merge/临时包。
+// token 非 hex 时不拼 rm -rf（防 ../ 带出 dir），只删临时包本身。
 func TarCleanupCmd(dir, tmp, token string) string {
+	if !validTarToken(token) {
+		return "rm -f -- " + ShellQuote(tmp)
+	}
 	return "rm -rf -- " + ShellQuote(dir+"/.liteshell-staging-"+token) +
 		"; rm -f -- " + ShellQuote(dir) + "/.liteshell-merge-" + token + ".* " + ShellQuote(tmp)
 }

@@ -195,3 +195,19 @@ func TestSetChildrenDropsVanishedSubtree(t *testing.T) {
 		t.Fatal("无变化 EnsureAncestors 不应重摊平")
 	}
 }
+
+// 疑8：含 / 的子目录名不是单段名，跳过不伪造层级。
+func TestSetChildrenSkipsSlashNames(t *testing.T) {
+	tr := New(true)
+	tr.SetChildren("/", []string{"etc", "a/b", "../x", "root"})
+	got := paths(tr.Rows())
+	want := []string{"/", "/etc", "/root"}
+	if len(got) != len(want) {
+		t.Fatalf("含 / 的名字应跳过: %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("行序不对: %v", got)
+		}
+	}
+}

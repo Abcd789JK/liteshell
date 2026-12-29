@@ -49,20 +49,33 @@ func (g Group) MarshalJSON() ([]byte, error) {
 }
 
 // NeedsConfirm 名字带 ⚠️ 的命令发送前要确认。
-func NeedsConfirm(name string) bool { return strings.Contains(name, "⚠️") }
+func NeedsConfirm(name string) bool { return strings.Contains(name, "⚠") }
 
 // Default 不带任何命令，快捷命令由用户自己写进 commands.json。
 func Default() []Group { return []Group{} }
 
 // LoadOrCreate 读模板；文件不存在就写默认的，坏 JSON 报错不覆盖。
+// 首次创建走 IfAbsent：检查与写入之间别的实例建了文件就读它的，
+// 不把人家的模板冲成空默认。
 func LoadOrCreate(path string) ([]Group, error) {
 	data, err := configfile.ReadLimited(path, 16<<20)
 	if errors.Is(err, fs.ErrNotExist) {
 		groups := Default()
-		if err := Save(path, groups); err != nil {
+		out, merr := json.MarshalIndent(groups, "", "  ")
+		if merr != nil {
+			return nil, merr
+		}
+		werr := configfile.WriteAtomicIfAbsent(path, append(out, '\n'))
+		if werr == nil {
+			return groups, nil
+		}
+		if !errors.Is(werr, fs.ErrExist) {
+			return nil, werr
+		}
+		data, err = configfile.ReadLimited(path, 16<<20)
+		if err != nil {
 			return nil, err
 		}
-		return groups, nil
 	}
 	if err != nil {
 		return nil, err
@@ -83,14 +96,38 @@ func Parse(data []byte) ([]Group, error) {
 	if groups == nil {
 		groups = []Group{}
 	}
+	groups = normalize(groups)
 	if err := Validate(groups); err != nil {
 		return nil, err
 	}
 	return groups, nil
 }
 
+// normalize 规范化：分类名/命令名/命令内容去首尾空格，
+// Commands nil 归一为空切片。返回新切片不改入参的底层。
+func normalize(groups []Group) []Group {
+	out := clone(groups)
+	if out == nil {
+		out = []Group{}
+	}
+	for i := range out {
+		out[i].Name = strings.TrimSpace(out[i].Name)
+		if out[i].Commands == nil {
+			out[i].Commands = []Command{}
+		}
+		for j := range out[i].Commands {
+			out[i].Commands[j].Name = strings.TrimSpace(out[i].Commands[j].Name)
+			out[i].Commands[j].Command = strings.TrimSpace(out[i].Commands[j].Command)
+		}
+	}
+	return out
+}
+
 // Validate 检查分类/命令重名与空字段。
 func Validate(groups []Group) error {
+	if len(groups) > 1000 {
+		return errors.New("分类太多了（上限 1000）")
+	}
 	seenGroup := map[string]bool{}
 	for _, g := range groups {
 		name := strings.TrimSpace(g.Name)
@@ -101,22 +138,36 @@ func Validate(groups []Group) error {
 			return errors.New("分类「" + name + "」重复了")
 		}
 		seenGroup[name] = true
+		if len(g.Name) > 512 {
+			return errors.New("分类名太长了")
+		}
+		if len(g.Commands) > 10000 {
+			return errors.New("分类「" + name + "」里命令太多了（上限 10000）")
+		}
 		seenCmd := map[string]bool{}
 		for _, c := range g.Commands {
+			if len(c.Name) > 512 || len(c.Command) > 256<<10 {
+				return errors.New("分类「" + name + "」里有命令名或内容太长")
+			}
 			if _, err := validateCommand(c); err != nil {
 				return errors.New("分类「" + name + "」里：" + err.Error())
 			}
-			if seenCmd[c.Name] {
+			if seenCmd[strings.TrimSpace(c.Name)] {
 				return errors.New("分类「" + name + "」里命令「" + c.Name + "」重复了")
 			}
-			seenCmd[c.Name] = true
+			seenCmd[strings.TrimSpace(c.Name)] = true
 		}
 	}
 	return nil
 }
 
-// Save 原子写模板，未知字段一并带上。
+// Save 原子写模板，未知字段一并带上。写前规范化副本并校验，
+// 不把空名/重名/带首尾空格的数据落盘，也不改调用方的切片。
 func Save(path string, groups []Group) error {
+	groups = normalize(groups)
+	if err := Validate(groups); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(groups, "", "  ")
 	if err != nil {
 		return err
@@ -124,9 +175,12 @@ func Save(path string, groups []Group) error {
 	return configfile.WriteAtomic(path, append(data, '\n'))
 }
 
-// StripConfirm 去掉名字上的 ⚠️ 标记（编辑表单里显示用）。
+// StripConfirm 去掉名字上的 ⚠️/⚠ 标记（编辑表单里显示用）。
+// 带变体选择符的先去，再去裸 ⚠，两种写法都认。
 func StripConfirm(name string) string {
-	return strings.TrimSpace(strings.ReplaceAll(name, "⚠️", ""))
+	name = strings.ReplaceAll(name, "⚠️", "")
+	name = strings.ReplaceAll(name, "⚠", "")
+	return strings.TrimSpace(name)
 }
 
 // SetConfirm 按开关给名字加/去 ⚠️ 标记。

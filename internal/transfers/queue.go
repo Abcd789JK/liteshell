@@ -30,11 +30,14 @@ func NewQueue(limit func() int) *Queue {
 	return q
 }
 
-func (q *Queue) effectiveLimit() int {
+func (q *Queue) effectiveLimit() (n int) {
+	n = 1
+	defer func() { _ = recover() }()
 	if q.limit == nil {
 		return 1
 	}
-	if n := q.limit(); n > 0 {
+	if v := q.limit(); v > 0 {
+		n = v
 		return n
 	}
 	return 1

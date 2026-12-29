@@ -56,7 +56,7 @@ func (a *app) view() {
 	a.alertsMain.mount()
 	alertDialog(a.confirmOpen, "发送这条命令？", func() string { return "这条带 ⚠️，多半是删除类操作，确认再发。" },
 		ui.AlertButton{Label: "取消"},
-		ui.AlertButton{Label: "发送", Destructive: true, OnClick: func() { a.sendToActive(a.pendingCmd) }})
+		ui.AlertButton{Label: "发送", Destructive: true, OnClick: func() { a.confirmPendingCmd() }})
 	alertDialog(a.closeTabOpen, "关闭这个标签？",
 		func() string {
 			if a.closeTabTarget != nil {
@@ -148,19 +148,26 @@ func (a *app) cycleFocus(dir int) {
 	}
 }
 
+// pwPromptResult 手输密码结果：ok=false 是取消/Esc/关窗，
+// ok=true 且 pw 为空是用户确认用空密码连接，两者不能混。
+type pwPromptResult struct {
+	pw string
+	ok bool
+}
+
 // promptPassword 连接时手输密码（没存密码或系统凭据库不可用），
-// 后台 goroutine 调用，阻塞等用户输入；取消返回空。
-// 第二个返回值是用户是否勾了保存（保存动作由调用方做）。
-func (a *app) promptPassword(title, body string) (string, bool) {
+// 后台 goroutine 调用，阻塞等用户输入。
+// 返回 (密码, 是否勾了保存, 是否确认)；保存动作由调用方做。
+func (a *app) promptPassword(title, body string) (string, bool, bool) {
 	if a.closed.Load() {
-		return "", false
+		return "", false, false
 	}
 	a.pwPromptMu.Lock()
 	defer a.pwPromptMu.Unlock()
 	if a.closed.Load() {
-		return "", false
+		return "", false, false
 	}
-	result := make(chan string, 1)
+	result := make(chan pwPromptResult, 1)
 	runOnMain(func() {
 		a.pwPromptTitle, a.pwPromptBody = title, body
 		a.pwPromptText.Set("")
@@ -170,30 +177,30 @@ func (a *app) promptPassword(title, body string) (string, bool) {
 		a.pwPromptOpen.Set(true)
 	})
 	select {
-	case pw := <-result:
+	case r := <-result:
 		save := false
 		runOnMain(func() { save = a.pwPromptSave.Peek() })
-		return pw, pw != "" && save
+		return r.pw, r.ok && r.pw != "" && save, r.ok
 	case <-a.pwCancel: // 关窗统一唤醒回取消，不占住 pwPromptMu
-		return "", false
+		return "", false, false
 	}
 }
 
 // passwordPromptDialog 手输密码弹窗，只在主窗口挂一份。
 func (a *app) passwordPromptDialog() {
-	finish := func(pw string) {
+	finish := func(pw string, ok bool) {
 		ch := a.pwPromptResult
 		a.pwPromptResult = nil
 		a.pwPromptOpen.Set(false)
 		a.pwPromptText.Set("")
 		if ch != nil {
-			ch <- pw
+			ch <- pwPromptResult{pw: pw, ok: ok}
 		}
 	}
 	// Esc/点外关掉弹窗算取消，别让等密码的 goroutine 挂住。
 	ui.Effect(func() {
 		if !a.pwPromptOpen.Get() && a.pwPromptResult != nil {
-			finish("")
+			finish("", false)
 		}
 	})
 	ui.Dialog(a.pwPromptOpen, func(panel ui.Element) {
@@ -201,13 +208,13 @@ func (a *app) passwordPromptDialog() {
 		ui.Text(a.pwPromptTitle).Style(dlgTitle)
 		ui.Text(a.pwPromptBody).Style(bodyText)
 		ui.TextInput(a.pwPromptText).Password(true).Placeholder("输入密码").
-			OnSubmit(func() { finish(a.pwPromptText.Peek()) }).Label("密码").
+			OnSubmit(func() { finish(a.pwPromptText.Peek(), true) }).Label("密码").
 			Style(inputStyle, s.Width(s.Fill)).AutoFocus()
 		ui.Checkbox(a.pwPromptSave, "保存密码到系统凭据库，下次不用再输")
 		dlgFooter(func() {
-			ui.Button("取消").Style(dlgBtn).OnClick(func() { finish("") })
+			ui.Button("取消").Style(dlgBtn).OnClick(func() { finish("", false) })
 			ui.PrimaryButton("连接").Style(dlgBtnPrimary).
-				OnClick(func() { finish(a.pwPromptText.Peek()) })
+				OnClick(func() { finish(a.pwPromptText.Peek(), true) })
 		})
 	})
 }
@@ -226,7 +233,7 @@ func (a *app) applyShellDir(t *tab, snap sessSnap, shellPID int, out string) {
 		}
 		t.shellDir, t.shellPID = dir, pid
 		t.termDir = dir
-		if dir != t.fileDir {
+		if a.followCd.Peek() && dir != t.fileDir {
 			a.loadDirMode(t, dir, navFresh)
 		}
 	})

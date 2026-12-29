@@ -3,6 +3,7 @@ package monitor
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,8 +17,8 @@ func CommandFor(withDisk bool) string {
 	df := ""
 	if withDisk {
 		df = "echo ===DF===; df -Pk; " +
-			"echo ===SVC===; systemctl list-units --type=service --state=running,failed " +
-			"--no-legend --no-pager --plain 2>/dev/null | head -n 100; "
+			"echo ===SVC===; systemctl list-units --type=service --state=failed --no-legend --no-pager --plain 2>/dev/null; systemctl list-units --type=service --state=running " +
+			"--no-legend --no-pager --plain 2>/dev/null | head -n 500; "
 	}
 	return "echo ===STAT===; cat /proc/stat; " +
 		"echo ===MEM===; cat /proc/meminfo; " +
@@ -96,15 +97,34 @@ func scanField(s string, i int) (string, int) {
 	return s[i:j], j
 }
 
+// parseUint 解析无符号整数，溢出饱和到 MaxUint64 不回绕成小值。
 func parseUint(s string) uint64 {
 	var n uint64
 	for i := 0; i < len(s); i++ {
 		if s[i] < '0' || s[i] > '9' {
 			return 0
 		}
-		n = n*10 + uint64(s[i]-'0')
+		d := uint64(s[i] - '0')
+		if n > (math.MaxUint64-d)/10 {
+			return math.MaxUint64
+		}
+		n = n*10 + d
 	}
 	return n
+}
+
+func satAdd(a, b uint64) uint64 {
+	if a > math.MaxUint64-b {
+		return math.MaxUint64
+	}
+	return a + b
+}
+
+func satMul(a, b uint64) uint64 {
+	if a != 0 && b > math.MaxUint64/a {
+		return math.MaxUint64
+	}
+	return a * b
 }
 
 // Parse 解析 Command 的输出。
@@ -113,6 +133,8 @@ func Parse(out string) (Sample, error) {
 		Disks: make([]Disk, 0, 16), Procs: make([]Proc, 0, 256)}
 	section := ""
 	seen := 0 // 位掩码：STAT/MEM/NET/LOAD/UPTIME（DF 慢频才有，不算必需）
+	seenSections := map[string]bool{}
+	var loIface *Iface // lo 先留着：只有 lo 时入 Ifaces（不入总量）
 	type rawProc struct {
 		pid, start, ticks, pages uint64
 		name                     string
@@ -129,6 +151,11 @@ func Parse(out string) (Sample, error) {
 		trimmed := strings.TrimLeft(line, " \t")
 		if strings.HasPrefix(trimmed, "===") && strings.HasSuffix(trimmed, "===") && len(trimmed) > 6 {
 			section = trimmed[3 : len(trimmed)-3]
+			if seenSections[section] {
+				section = "" // 重复段忽略，防计数翻倍/列表重复
+				continue
+			}
+			seenSections[section] = true
 			switch section {
 			case "STAT":
 				seen |= 1
@@ -160,9 +187,11 @@ func Parse(out string) (Sample, error) {
 					break
 				}
 				n := parseUint(f)
-				s.CPUTotal += n
+				if i < 8 { // guest/guest_nice 已计入 user/nice，不重复加
+					s.CPUTotal = satAdd(s.CPUTotal, n)
+				}
 				if i == 3 || i == 4 { // idle + iowait
-					s.CPUIdle += n
+					s.CPUIdle = satAdd(s.CPUIdle, n)
 				}
 			}
 		case "MEM":
@@ -184,7 +213,7 @@ func Parse(out string) (Sample, error) {
 			*dst = parseUint(f)
 		case "NET":
 			name, rest, ok := strings.Cut(trimmed, ":")
-			if !ok || name == "lo" || strings.ContainsAny(name, " |") {
+			if !ok || strings.ContainsAny(name, " |") {
 				continue
 			}
 			idx := 0
@@ -202,53 +231,50 @@ func Parse(out string) (Sample, error) {
 					tx = parseUint(f)
 				}
 			}
-			s.NetRx += rx
-			s.NetTx += tx
-			s.Ifaces = append(s.Ifaces, Iface{Name: name, Rx: rx, Tx: tx})
+			if name == "lo" {
+				loIface = &Iface{Name: name, Rx: rx, Tx: tx}
+				continue // lo 不入总量；只有 lo 时段末补进 Ifaces
+			}
+			s.NetRx = satAdd(s.NetRx, rx)
+			s.NetTx = satAdd(s.NetTx, tx)
+			if len(s.Ifaces) < 1024 {
+				s.Ifaces = append(s.Ifaces, Iface{Name: name, Rx: rx, Tx: tx})
+			}
 		case "LOAD":
 			idx := 0
 			for i := 0; i < 3; i++ {
 				var f string
 				f, idx = scanField(trimmed, idx)
-				s.Load[i], _ = strconv.ParseFloat(f, 64)
+				v, _ := strconv.ParseFloat(f, 64)
+				if v >= 0 && v < 1e6 {
+					s.Load[i] = v
+				}
 			}
 		case "UPTIME":
 			f, _ := scanField(trimmed, 0)
 			sec, _ := strconv.ParseFloat(f, 64)
-			s.Uptime = time.Duration(sec * float64(time.Second))
+			if sec >= 0 && sec < 1e12 {
+				s.Uptime = time.Duration(sec * float64(time.Second))
+			}
 		case "DF":
 			if strings.HasPrefix(trimmed, "Filesystem") {
 				continue
 			}
-			idx := 0
-			var fields [5]string
-			ok := true
-			for i := 0; i < 5; i++ {
-				fields[i], idx = scanField(trimmed, idx)
-				if fields[i] == "" {
-					ok = false
-					break
-				}
-			}
+			// 文件系统名和挂载点都可含空格：以 Capacity 列（NN% 或 -）
+			// 为锚点定位，其前三列是 blocks/used/avail，其后原文是挂载点。
+			total, used, avail, mount, ok := parseDFLine(trimmed)
 			if !ok {
 				continue
 			}
-			mount, _ := scanField(trimmed, idx)
-			if mount == "" {
-				continue
-			}
-			// 挂载点可含空格：取第 6 字段起的原文（内部多空格保留，与旧 Join 略有差异但更真实）
-			mount = strings.TrimLeft(trimmed[idx:], " \t")
-			total := parseUint(fields[1])
-			used := parseUint(fields[2])
-			avail := parseUint(fields[3])
 			if mount == "/" {
 				s.DiskTotalKB, s.DiskUsedKB = total, used
 			}
 			if total == 0 { // proc 这类大小为 0 的不列
 				continue
 			}
-			s.Disks = append(s.Disks, Disk{Mount: mount, TotalKB: total, UsedKB: used, AvailKB: avail})
+			if len(s.Disks) < 1024 {
+				s.Disks = append(s.Disks, Disk{Mount: mount, TotalKB: total, UsedKB: used, AvailKB: avail})
+			}
 		case "PAGE":
 			if n := parseUint(trimmed); n > 0 {
 				s.PageSize = n
@@ -268,8 +294,21 @@ func Parse(out string) (Sample, error) {
 			if active == "failed" || sub == "failed" {
 				state = "failed"
 			}
-			s.Services = append(s.Services, Service{
-				Name: strings.TrimSuffix(name, ".service"), State: state})
+			svcName := strings.TrimSuffix(name, ".service")
+			dup := false
+			for i := range s.Services {
+				if s.Services[i].Name == svcName {
+					if state == "failed" { // failed 优先，不被 running 盖掉
+						s.Services[i].State = "failed"
+					}
+					dup = true
+					break
+				}
+			}
+			if dup || len(s.Services) >= 500 {
+				continue
+			}
+			s.Services = append(s.Services, Service{Name: svcName, State: state})
 		case "PROC":
 			idx := 0
 			var nums [4]uint64
@@ -290,7 +329,9 @@ func Parse(out string) (Sample, error) {
 			if name == "" {
 				continue
 			}
-			raw = append(raw, rawProc{nums[0], nums[1], nums[2], nums[3], name})
+			if len(raw) < 100000 {
+				raw = append(raw, rawProc{nums[0], nums[1], nums[2], nums[3], name})
+			}
 		}
 	}
 	for i, need := range []string{"STAT", "MEM", "NET", "LOAD", "UPTIME"} {
@@ -301,6 +342,9 @@ func Parse(out string) (Sample, error) {
 	if s.CPUTotal == 0 || s.MemTotalKB == 0 {
 		return s, fmt.Errorf("采样数据不完整")
 	}
+	if len(s.Ifaces) == 0 && loIface != nil {
+		s.Ifaces = append(s.Ifaces, *loIface) // 只有 lo 也要有网卡可显示
+	}
 	sort.Slice(s.Disks, func(i, j int) bool {
 		if (s.Disks[i].Mount == "/") != (s.Disks[j].Mount == "/") {
 			return s.Disks[i].Mount == "/"
@@ -310,10 +354,55 @@ func Parse(out string) (Sample, error) {
 	for _, r := range raw {
 		s.Procs = append(s.Procs, Proc{
 			PID: int(r.pid), Name: r.name, Ticks: r.ticks, Start: r.start,
-			RSSKB: r.pages * s.PageSize / 1024, CPU: -1,
+			RSSKB: satMul(r.pages, s.PageSize) / 1024, CPU: -1,
 		})
 	}
 	return s, nil
+}
+
+// parseDFLine 解析 df -Pk 一行：找第一个 Capacity 锚点（纯数字% 或 -），
+// 要求其前至少有三列纯数字（blocks/used/avail），其后非空原文为挂载点。
+func parseDFLine(line string) (total, used, avail uint64, mount string, ok bool) {
+	type tok struct {
+		text string
+		end  int
+	}
+	var toks []tok
+	for i := 0; ; {
+		f, idx := scanField(line, i)
+		if f == "" {
+			break
+		}
+		toks = append(toks, tok{f, idx})
+		i = idx
+	}
+	isNum := func(t string) bool {
+		if t == "" {
+			return false
+		}
+		for j := 0; j < len(t); j++ {
+			if t[j] < '0' || t[j] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 4; i < len(toks); i++ {
+		capacity := toks[i].text
+		if capacity != "-" && !(strings.HasSuffix(capacity, "%") && isNum(capacity[:len(capacity)-1])) {
+			continue
+		}
+		if !isNum(toks[i-3].text) || !isNum(toks[i-2].text) || !isNum(toks[i-1].text) {
+			continue
+		}
+		mount = strings.TrimLeft(line[toks[i].end:], " \t")
+		if mount == "" {
+			continue
+		}
+		return parseUint(toks[i-3].text), parseUint(toks[i-2].text),
+			parseUint(toks[i-1].text), mount, true
+	}
+	return 0, 0, 0, "", false
 }
 
 // Rate 是两次采样之间的速率。
@@ -413,6 +502,9 @@ func TopProcsBy(prev, cur Sample, dt time.Duration, n int, byCPU bool) []Proc {
 	if n < 0 {
 		n = 0
 	}
+	if n > len(cur.Procs) {
+		n = len(cur.Procs) // API 上限：防天文数字 n 撑爆分配
+	}
 	procs := cur.Procs
 	if byCPU {
 		procs = make([]Proc, len(cur.Procs))
@@ -485,6 +577,9 @@ func NewHistory(cap int) *History {
 	if cap < 1 {
 		cap = 1
 	}
+	if cap > 1<<20 {
+		cap = 1 << 20 // API 上限
+	}
 	return &History{cap: cap, vals: make([]float64, cap)}
 }
 
@@ -492,6 +587,9 @@ func NewHistory(cap int) *History {
 func (h *History) Resize(cap int) {
 	if cap < 1 {
 		cap = 1
+	}
+	if cap > 1<<20 {
+		cap = 1 << 20
 	}
 	if cap == h.cap {
 		return
@@ -508,6 +606,9 @@ func (h *History) Resize(cap int) {
 }
 
 func (h *History) Push(v float64) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		v = 0
+	}
 	if h.n < h.cap {
 		h.vals[(h.head+h.n)%h.cap] = v
 		h.n++
@@ -538,6 +639,9 @@ func (h *History) Max() float64 {
 
 // Level 占用等级：0 低、1 中、2 高（70/90 阈值）。
 func Level(pct float64) int {
+	if math.IsNaN(pct) {
+		return 0
+	}
 	switch {
 	case pct >= 90:
 		return 2
@@ -571,7 +675,13 @@ func Compact(n float64) string {
 		i++
 	}
 	if i == 0 {
+		if n >= 1023.5 {
+			return "1K"
+		}
 		return fmt.Sprintf("%.0f", n)
+	}
+	if n >= 1023.5 && i < len(units)-1 {
+		return "1" + units[i+1]
 	}
 	if n < 100 {
 		return strings.TrimSuffix(fmt.Sprintf("%.1f", n), ".0") + units[i]
@@ -714,10 +824,16 @@ func ParseSysInfo(out string) (SysInfo, error) {
 	name, version := "", ""
 	lastIface := "" // ifconfig/ip addr 格式里地址行不带网卡名，记上一行
 	var sysDisks []SysDisk
+	seenSections := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "===") && strings.HasSuffix(line, "===") {
 			section = strings.Trim(line, "=")
+			if seenSections[section] {
+				section = "" // 重复段忽略（防 IP/磁盘重复、字段被后段覆盖）
+			}
+			seenSections[section] = true
+			lastIface = ""
 			continue
 		}
 		if line == "" {
@@ -770,26 +886,38 @@ func ParseSysInfo(out string) (SysInfo, error) {
 			f := strings.Fields(line)
 			if len(f) >= 1 && info.Uptime == 0 {
 				sec, _ := strconv.ParseFloat(f[0], 64)
-				info.Uptime = time.Duration(sec * float64(time.Second))
+				// NaN/Inf/负数/天文数字净化为 0，不转出溢出的 Duration。
+				if sec >= 0 && sec < 1e12 && !math.IsNaN(sec) && !math.IsInf(sec, 0) {
+					info.Uptime = time.Duration(sec * float64(time.Second))
+				}
 			}
 		case "IP":
-			if ip, ok := parseIPLine(line, &lastIface); ok {
-				info.IPs = append(info.IPs, ip)
+			if ip, ok := parseIPLine(line, &lastIface); ok && len(info.IPs) < 256 {
+				dup := false
+				for _, old := range info.IPs {
+					if old == ip {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					info.IPs = append(info.IPs, ip)
+				}
 			}
 		case "DISK":
 			f := strings.Fields(line)
 			if len(f) >= 3 && f[0] == "SYS" {
 				// /sys/block 兜底：SYS 名字 扇区数(512B) 型号...
 				sectors, _ := strconv.ParseUint(f[2], 10, 64)
-				if sectors > 0 && isPhysicalDisk(f[1]) {
+				if sectors > 0 && isPhysicalDisk(f[1]) && len(sysDisks) < 256 {
 					sysDisks = append(sysDisks, SysDisk{
-						Name: f[1], Bytes: sectors * 512,
+						Name: f[1], Bytes: satMul(sectors, 512),
 						Model: strings.Join(f[3:], " "),
 					})
 				}
 			} else if len(f) >= 3 && f[2] == "disk" && isPhysicalDisk(f[0]) {
 				n, _ := strconv.ParseUint(f[1], 10, 64)
-				if n > 0 {
+				if n > 0 && len(info.Disks) < 256 {
 					info.Disks = append(info.Disks, SysDisk{
 						Name: f[0], Bytes: n, Model: strings.Join(f[3:], " "),
 					})
@@ -833,7 +961,8 @@ func parseIPLine(line string, lastIface *string) (IPAddr, bool) {
 		return IPAddr{}, false
 	}
 	// ifconfig 地址行: "inet 10.0.0.5  netmask ..." / "inet6 2001:db8::5  prefixlen 64  scopeid 0x0<global>"
-	if len(f) >= 2 && (f[0] == "inet" || f[0] == "inet6") {
+	if len(f) >= 2 && (f[0] == "inet" || f[0] == "inet6") &&
+		!strings.HasPrefix(f[1], "addr:") { // BusyBox 形式走下面
 		if strings.Contains(line, "scope link") || strings.Contains(line, "scope host") {
 			return IPAddr{}, false
 		}
@@ -845,6 +974,27 @@ func parseIPLine(line string, lastIface *string) (IPAddr, bool) {
 			return IPAddr{}, false
 		}
 		return IPAddr{Iface: *lastIface, Addr: f[1]}, true
+	}
+	// BusyBox ifconfig 头行: "eth0      Link encap:Ethernet  HWaddr ..."
+	if len(f) >= 3 && f[1] == "Link" && strings.HasPrefix(f[2], "encap:") {
+		*lastIface = f[0]
+		return IPAddr{}, false
+	}
+	// BusyBox 地址行: "inet addr:192.168.1.5  Bcast:... Mask:..."
+	//               "inet6 addr: 2001:db8::5/64 Scope:Global"
+	if len(f) >= 2 && (f[0] == "inet" || f[0] == "inet6") &&
+		strings.HasPrefix(f[1], "addr:") {
+		addr := strings.TrimPrefix(f[1], "addr:")
+		if addr == "" && len(f) >= 3 {
+			addr = f[2]
+		}
+		if f[0] == "inet6" && !strings.Contains(line, "Scope:Global") {
+			return IPAddr{}, false // Scope:Link/Host 不算 global
+		}
+		if *lastIface == "" || *lastIface == "lo" || addr == "" {
+			return IPAddr{}, false
+		}
+		return IPAddr{Iface: *lastIface, Addr: addr}, true
 	}
 	return IPAddr{}, false
 }

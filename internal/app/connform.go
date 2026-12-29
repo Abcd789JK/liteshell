@@ -2,6 +2,8 @@
 package app
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -25,11 +27,42 @@ func (a *app) formJumpLabel(v string) string {
 	return "（已删除的连接）"
 }
 
+// credEntryMissing 凭据库里没有可用条目（没存或端点对不上）。
+// 其他错误（凭据库不可用）不算缺失，占位不误报、保存/连接时另报。
+func credEntryMissing(err error) bool {
+	return errors.Is(err, credstore.ErrNotFound) ||
+		errors.Is(err, credstore.ErrEndpointMismatch)
+}
+
+// formPasswordPlaceholder 密码框占位：没保存密码时明说要填，
+// 不拿「留空不改」误导副本取消补填后回来编辑的用户。
+func formPasswordPlaceholder(needs, editing bool) string {
+	switch {
+	case needs:
+		return "还没有保存的密码，填一下保存；留空则每次连接手输"
+	case editing:
+		return "留空不改已保存的密码"
+	default:
+		return "登录密码"
+	}
+}
+
+func formProxyPasswordPlaceholder(needs, editing bool) string {
+	switch {
+	case needs:
+		return "还没有保存的代理密码，需要就填一下"
+	case editing:
+		return "留空不改已保存的代理密码"
+	default:
+		return "代理密码"
+	}
+}
+
 // openForm 打开新建（c 为 nil，可预选文件夹）或编辑连接的表单。
 func (a *app) openForm(c *store.Connection, presetGroup string) {
 	a.fwdWarnAck, a.hostWarnAck, a.proxyWarnAck = "", "", "" // 警告确认不跨表单复用
 	a.editingID = ""
-	a.formNeedsPassword = false
+	a.formNeedsPassword, a.formNeedsProxyPassword = false, false
 	a.formPage.Set(0)
 	a.formErr.Set("")
 	a.fName.Set("")
@@ -82,6 +115,16 @@ func (a *app) openForm(c *store.Connection, presetGroup string) {
 		a.fProxyUser.Set(c.ProxyUser)
 		a.fwdRules = append(a.fwdRules, c.Forwards...)
 		a.fwdVer.Set(a.fwdVer.Peek() + 1)
+		// 占位按凭据库实际条目判断：复制后取消补填、再回来编辑，
+		// 没保存密码/代理密码就明说，不误报「留空不改已保存的」。
+		if c.Auth == store.AuthPassword {
+			_, err := credstore.GetBound(c.ID, connEndpoint(*c))
+			a.formNeedsPassword = credEntryMissing(err)
+		}
+		if c.ProxyType != "" && c.ProxyUser != "" {
+			_, err := credstore.GetProxyBound(c.ID, proxyEndpoint(*c))
+			a.formNeedsProxyPassword = credEntryMissing(err)
+		}
 	}
 	// 跳板候选：排除自己、已删除、自身带跳板的；当前跳板不在候选里
 	// （后来被删/带跳板）留占位，保存时校验会拦。
@@ -221,12 +264,7 @@ func (a *app) formDialog() {
 						ui.Box().Style(s.Grow(1), s.MinWidth(0))
 					})
 					ui.Show(func() bool { return a.fAuth.Get() == 0 }, func() {
-						ph := "登录密码"
-						if a.formNeedsPassword {
-							ph = "副本不带密码，填一下保存；留空则每次连接手输"
-						} else if a.editingID != "" {
-							ph = "留空不改已保存的密码"
-						}
+						ph := formPasswordPlaceholder(a.formNeedsPassword, a.editingID != "")
 						// 用户名、密码上下排左列宽（与名称/主机同宽）：和密钥模式
 						// （用户名行 + 路径行）同高，切换不跳；满宽没必要，内容都短。
 						ui.Column().Style(s.Gap(space4)).Children(func() {
@@ -291,12 +329,7 @@ func (a *app) formDialog() {
 										Style(inputStyle, s.Width(s.Fill), s.MinWidth(0), mono)
 								})
 							})
-							ph := "代理密码"
-							if a.formNeedsPassword {
-								ph = "副本不带代理密码，需要就填一下"
-							} else if a.editingID != "" {
-								ph = "留空不改已保存的代理密码"
-							}
+							ph := formProxyPasswordPlaceholder(a.formNeedsProxyPassword, a.editingID != "")
 							pair(func() {
 								colInput("用户名", "代理用户", a.fProxyUser, "可选")
 								// 密码定宽靠右，和连接页密码列同规格。
@@ -521,7 +554,7 @@ func (a *app) formFail(field, msg string) {
 	page := 0
 	if strings.HasPrefix(field, "代理") {
 		page = 1
-	} else if strings.Contains(msg, "转发") {
+	} else if field == "转发" || strings.Contains(msg, "转发") {
 		page = 2
 	}
 	a.formFocusPage(page, func() ui.Element { return a.formEls[field] })
@@ -529,12 +562,20 @@ func (a *app) formFail(field, msg string) {
 
 // formFocusPage 切到表单页并聚焦字段；换页后字段要下一帧才建好，延一帧聚焦。
 func (a *app) formFocusPage(page int, getEl func() ui.Element) {
+	focus := func() {
+		if getEl == nil {
+			return
+		}
+		if el := getEl(); el.Valid() { // 字段没登记/已销毁（零值）不聚焦
+			el.Focus()
+		}
+	}
 	if a.formPage.Peek() == page {
-		getEl().Focus()
+		focus()
 		return
 	}
 	a.formPage.Set(page)
-	ui.AfterFrame(func() { getEl().Focus() })
+	ui.AfterFrame(focus)
 }
 
 // saveForm 校验并保存连接，密码进系统凭据库，配置文件不存密码。
@@ -564,6 +605,9 @@ func (a *app) saveForm() {
 	if old := a.cfg.Find(a.editingID); old != nil {
 		c.Deleted = old.Deleted
 	}
+	if c.Name == "" {
+		c.Name = c.Host
+	}
 	c.JumpID = a.fJumpSel.Peek()
 	c.ProxyType = a.fProxyType.Peek()
 	if c.ProxyType != "" {
@@ -590,7 +634,7 @@ func (a *app) saveForm() {
 	var warnSig string
 	for _, r := range a.fwdRules {
 		if !r.Disabled && !sshconn.IsLoopbackListen(r.ListenAddr) {
-			warnSig += a.editingID + "|" + r.Type + r.ListenAddr + strconv.Itoa(r.ListenPort) + ";"
+			warnSig += fmt.Sprintf("%q|%q|%q|%d;", a.editingID, r.Type, r.ListenAddr, r.ListenPort)
 		}
 	}
 	if warnSig != "" && a.fwdWarnAck != warnSig {
@@ -603,7 +647,7 @@ func (a *app) saveForm() {
 	if old := a.cfg.Find(a.editingID); old != nil && a.fAuth.Peek() != 1 &&
 		a.fPassword.Peek() == "" &&
 		(old.Host != c.Host || old.Port != c.Port || old.User != c.User) {
-		sig := a.editingID + "|" + old.Host + strconv.Itoa(old.Port) + old.User + ">" + c.Host + strconv.Itoa(c.Port) + c.User
+		sig := fmt.Sprintf("%q|%q|%d|%q>%q|%d|%q", a.editingID, old.Host, old.Port, old.User, c.Host, c.Port, c.User)
 		if a.hostWarnAck != sig {
 			a.hostWarnAck = sig
 			a.formErr.Set("主机地址改了，密码框留空会把原来保存的密码发给新主机。确认是同一台机器，再点一次保存；要换密码就填新密码。")
@@ -616,7 +660,7 @@ func (a *app) saveForm() {
 		a.fProxyPassword.Peek() == "" && c.ProxyUser != "" &&
 		(old.ProxyType != c.ProxyType || old.ProxyHost != c.ProxyHost ||
 			old.ProxyPort != c.ProxyPort || old.ProxyUser != c.ProxyUser) {
-		sig := a.editingID + "|" + old.ProxyType + old.ProxyHost + strconv.Itoa(old.ProxyPort) + old.ProxyUser + ">" + c.ProxyType + c.ProxyHost + strconv.Itoa(c.ProxyPort) + c.ProxyUser
+		sig := fmt.Sprintf("%q|%q|%q|%d|%q>%q|%q|%d|%q", a.editingID, old.ProxyType, old.ProxyHost, old.ProxyPort, old.ProxyUser, c.ProxyType, c.ProxyHost, c.ProxyPort, c.ProxyUser)
 		if a.proxyWarnAck != sig {
 			a.proxyWarnAck = sig
 			a.formErr.Set("代理地址改了，密码框留空会把原来保存的代理密码发给新代理。确认是同一个代理的密码，再点一次保存；要换密码就填新密码。")
@@ -682,7 +726,7 @@ func (a *app) saveForm() {
 	proxyPassword := a.fProxyPassword.Peek()
 	var proxyTxn credTxn
 	proxyWritten := false
-	if c.ProxyType != "" && proxyPassword != "" {
+	if c.ProxyType != "" && c.ProxyUser != "" && proxyPassword != "" {
 		var terr error
 		proxyTxn, terr = beginProxyCredTxn(c.ID)
 		if terr != nil {
@@ -733,15 +777,15 @@ func (a *app) saveForm() {
 			a.connErrorRaw("旧密码没删掉", errHuman, err.Error())
 		}
 	}
-	if c.ProxyType == "" && snap.Find(c.ID) != nil {
-		// 保存后不使用代理才清旧代理密码（打开表单取消不删、新连接不删）。
+	if (c.ProxyType == "" || c.ProxyUser == "") && snap.Find(c.ID) != nil {
+		// 保存后不用代理/代理无用户名才清旧代理密码（打开表单取消不删、新连接不删）。
 		if err := credstore.DeleteProxyPassword(c.ID); err != nil {
 			a.connErrorRaw("旧代理密码没删掉", errHuman, err.Error())
 		}
 	}
 	a.selected.Set(c.ID)
 	a.connSelGroup.Set("")
-	a.formNeedsPassword = false
+	a.formNeedsPassword, a.formNeedsProxyPassword = false, false
 	a.fPassword.Set("")
 	a.fProxyPassword.Set("")
 	a.formOpen.Set(false)
@@ -758,6 +802,8 @@ func normalizeNote(v string) string { return strings.Join(strings.Fields(v), " "
 // formFieldFor 按校验错误文案猜出错字段，给聚焦用。
 func formFieldFor(msg string) string {
 	switch {
+	case strings.Contains(msg, "转发"):
+		return "转发"
 	case strings.Contains(msg, "名称"):
 		return "名称"
 	case strings.Contains(msg, "代理地址"):

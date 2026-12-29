@@ -45,14 +45,19 @@ func (a *app) checkUpdate() {
 	u.status.Set("checking")
 	u.detail.Set("")
 	u.open.Set(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	u.cancel = cancel // shutdown 统一取消检查/下载
 	go func() {
 		defer recoverPanic("检查更新")
 		update.SetVersion(mygo.App.Version())
-		rel, err := update.FetchLatest(context.Background(), "")
+		rel, err := update.FetchLatest(ctx, "")
 		// 信号图只能在 UI 线程写：goroutine 里直接 Set 会同步重建弹窗，
 		// available 分支重建量大（滚动区+下载按钮），真机直接闪退。
 		status, detail := updateCheckResult(mygo.App.Version(), rel, err)
 		mygo.RunOnMain(func() {
+			if ctx.Err() != nil || a.closed.Load() {
+				return // 已取消/关窗，迟到结果不回写
+			}
 			if err == nil {
 				u.rel = rel
 			}
@@ -80,7 +85,7 @@ func updateCheckResult(cur string, rel *update.Release, err error) (status, deta
 func (a *app) downloadUpdate(asset update.Asset) {
 	u := a.upd
 	rel := u.rel
-	if rel == nil {
+	if rel == nil || u.status.Peek() == "downloading" {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())

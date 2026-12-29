@@ -2,12 +2,15 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -86,15 +89,19 @@ type Config struct {
 	Groups      []string     `json:"groups,omitempty"` // 文件夹清单，空文件夹靠它存在
 	Keys        []KeyEntry   `json:"keys,omitempty"`
 	extra       configfile.Extra
+	baseHash    [32]byte // Load/Save 时磁盘内容指纹，多实例覆盖检测
+	baseSet     bool     // 已记录基线（文件不存在也算，见 baseAbsent）
+	baseAbsent  bool     // 基线时文件不存在：之后别人建了文件不许覆盖
 }
 
 // sensitiveKeys 是未知字段里也不回写的凭据类字段名。
-var sensitiveKeys = []string{"password", "passwd", "passphrase", "secret", "token", "proxyPassword", "privateKey", "credential", "apiKey"}
+// 包含匹配（StripContains）：myPassword、aws_secret_access_key 这类变体名也剥。
+var sensitiveKeys = []string{"password", "passwd", "passphrase", "secret", "token", "proxyPassword", "privateKey", "credential", "apiKey", "cookie", "sessionToken", "sessionId", "jwt", "bearer", "accessKey"}
 
 func (r *ForwardRule) UnmarshalJSON(data []byte) error {
 	type alias ForwardRule
 	extra, err := configfile.Decode(data, (*alias)(r))
-	r.extra = extra.Strip(sensitiveKeys...)
+	r.extra = extra.StripContains(sensitiveKeys...)
 	return err
 }
 
@@ -106,7 +113,7 @@ func (r ForwardRule) MarshalJSON() ([]byte, error) {
 func (c *Connection) UnmarshalJSON(data []byte) error {
 	type alias Connection
 	extra, err := configfile.Decode(data, (*alias)(c))
-	c.extra = extra.Strip(sensitiveKeys...)
+	c.extra = extra.StripContains(sensitiveKeys...)
 	return err
 }
 
@@ -118,7 +125,7 @@ func (c Connection) MarshalJSON() ([]byte, error) {
 func (k *KeyEntry) UnmarshalJSON(data []byte) error {
 	type alias KeyEntry
 	extra, err := configfile.Decode(data, (*alias)(k))
-	k.extra = extra.Strip(sensitiveKeys...)
+	k.extra = extra.StripContains(sensitiveKeys...)
 	return err
 }
 
@@ -130,7 +137,7 @@ func (k KeyEntry) MarshalJSON() ([]byte, error) {
 func (c *Config) UnmarshalJSON(data []byte) error {
 	type alias Config
 	extra, err := configfile.Decode(data, (*alias)(c))
-	c.extra = extra.Strip(sensitiveKeys...)
+	c.extra = extra.StripContains(sensitiveKeys...)
 	return err
 }
 
@@ -255,7 +262,8 @@ func migrate(oldDir, newDir string) error {
 		if err != nil {
 			return fmt.Errorf("迁移旧配置 %s 失败: %w", name, err)
 		}
-		if err := configfile.WriteAtomic(dst, data); err != nil {
+		// IfAbsent：检查与写入之间别人建了同名文件就不覆盖。
+		if err := configfile.WriteAtomicIfAbsent(dst, data); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("迁移旧配置 %s 失败: %w", name, err)
 		}
 	}
@@ -275,7 +283,9 @@ func DefaultPath() (string, error) {
 func Load(path string) (*Config, error) {
 	data, err := configfile.ReadLimited(path, 16<<20)
 	if errors.Is(err, fs.ErrNotExist) {
-		return &Config{}, nil
+		// 基线不存在也记录：之后别的实例先建了文件，
+		// 本实例 Save 不许把人家的配置整份覆盖掉。
+		return &Config{baseSet: true, baseAbsent: true}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -287,6 +297,13 @@ func Load(path string) (*Config, error) {
 	if err := cfg.validateIDs(); err != nil {
 		return nil, configfile.WithBrokenBackup(path, data, err)
 	}
+	for i := range cfg.Connections {
+		cfg.Connections[i].Group = strings.TrimSpace(cfg.Connections[i].Group)
+	}
+	for i := range cfg.Groups {
+		cfg.Groups[i] = strings.TrimSpace(cfg.Groups[i])
+	}
+	cfg.baseHash, cfg.baseSet = sha256.Sum256(data), true
 	return &cfg, nil
 }
 
@@ -317,13 +334,69 @@ func (c *Config) validateIDs() error {
 	return nil
 }
 
+// normalizeGroups 分组名规范化：连接 Group 与清单都去首尾空格，
+// 清单去空去重（保序）。Load/Save/Rows 口径一致，防 " 生产 " 与
+// "生产" 被当两个文件夹、或清单里留空名重复名。
+func (c *Config) normalizeGroups() {
+	for i := range c.Connections {
+		c.Connections[i].Group = strings.TrimSpace(c.Connections[i].Group)
+	}
+	seen := map[string]bool{}
+	groups := make([]string, 0, len(c.Groups))
+	for _, g := range c.Groups {
+		if g = strings.TrimSpace(g); g != "" && !seen[g] {
+			seen[g] = true
+			groups = append(groups, g)
+		}
+	}
+	if len(groups) == 0 {
+		groups = nil
+	}
+	c.Groups = groups
+}
+
 // Save 原子写配置，权限 0600，未知字段一并带上。
+// 保存前校验 ID（与 Load 同口径，手改/程序 bug 造的重复或含冒号
+// ID 不许落盘串凭据）并规范化分组。
 func (c *Config) Save(path string) error {
+	if err := c.validateIDs(); err != nil {
+		return err
+	}
+	c.normalizeGroups()
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err
 	}
-	return configfile.WriteAtomic(path, append(data, '\n'))
+	data = append(data, '\n')
+	unlock, err := configfile.Lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if c.baseSet {
+		disk, rerr := configfile.ReadLimited(path, 16<<20)
+		switch {
+		case rerr == nil:
+			// 基线时不存在、现在有了，或基线内容被改过：都拒绝覆盖
+			// （磁盘内容恰好与要写的相同则放行，幂等保存）。
+			if (c.baseAbsent || sha256.Sum256(disk) != c.baseHash) && !bytes.Equal(disk, data) {
+				return fmt.Errorf("配置文件已被另一个 LiteShell 实例修改，已拒绝覆盖，请重启后重试")
+			}
+		case errors.Is(rerr, fs.ErrNotExist):
+			if !c.baseAbsent {
+				// 基线时文件在、现在被删了：拒绝悄悄重建，
+				// 防删除意图被旧实例的保存复活整份配置。
+				return fmt.Errorf("配置文件已被删除，已拒绝重新创建，请重启后重试")
+			}
+		default:
+			return rerr
+		}
+	}
+	if err := configfile.WriteAtomicHeld(path, data); err != nil {
+		return err
+	}
+	c.baseHash, c.baseSet, c.baseAbsent = sha256.Sum256(data), true, false
+	return nil
 }
 
 // Validate 检查连接字段是否齐全合法。
@@ -362,25 +435,67 @@ func (c Connection) Validate() error {
 	default:
 		return errors.New("代理类型不对")
 	}
-	seen := map[string]bool{}
+	type listenKey struct {
+		addr string // 规范化后的监听地址（见 normalizeListen）
+		port int
+	}
+	var seenLocal, seenRemote []listenKey
 	for i, r := range c.Forwards {
 		if err := r.Validate(); err != nil {
 			return fmt.Errorf("第 %d 条转发规则：%w", i+1, err)
 		}
-		addr := r.ListenAddr
-		if addr == "" {
-			addr = "127.0.0.1"
-		}
 		if r.Disabled {
 			continue // 禁用不监听，不占端口也不算冲突
 		}
-		key := fmt.Sprintf("%s:%d", addr, r.ListenPort)
-		if r.Type != ForwardRemote && seen[key] {
-			return fmt.Errorf("转发监听 %s 重复了", key)
+		key := listenKey{normalizeListen(r.ListenAddr), r.ListenPort}
+		// remote 在服务器上监听、local/dynamic 在本机监听，分开判冲突。
+		occupy := &seenLocal
+		if r.Type == ForwardRemote {
+			occupy = &seenRemote
 		}
-		seen[key] = true
+		for _, old := range *occupy {
+			if old.port == key.port && listenOverlap(old.addr, key.addr) {
+				return fmt.Errorf("转发监听 %s:%d 重复了", displayListen(r.ListenAddr), r.ListenPort)
+			}
+		}
+		*occupy = append(*occupy, key)
 	}
 	return nil
+}
+
+// normalizeListen 规范化监听地址判冲突：空/localhost/127.x/::1 都是
+// 回环（同一端口互相冲突，保守合并）；0.0.0.0/::/* 是通配，与同
+// 端口任何地址冲突；其余 IP 用标准形，主机名小写去尾点。
+func normalizeListen(addr string) string {
+	a := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(addr)), ".")
+	a = strings.TrimPrefix(strings.TrimSuffix(a, "]"), "[")
+	switch a {
+	case "", "localhost":
+		return "loopback"
+	case "*", "0.0.0.0", "::":
+		return "wildcard"
+	}
+	if ip := net.ParseIP(a); ip != nil {
+		if ip.IsLoopback() {
+			return "loopback"
+		}
+		if ip.IsUnspecified() {
+			return "wildcard"
+		}
+		return ip.String()
+	}
+	return a
+}
+
+func listenOverlap(a, b string) bool {
+	return a == b || a == "wildcard" || b == "wildcard"
+}
+
+func displayListen(addr string) string {
+	if strings.TrimSpace(addr) == "" {
+		return "127.0.0.1"
+	}
+	return addr
 }
 
 // Validate 检查一条转发规则。
@@ -389,6 +504,9 @@ func (r ForwardRule) Validate() error {
 	case ForwardLocal, ForwardRemote, ForwardDynamic:
 	default:
 		return errors.New("转发类型不对")
+	}
+	if strings.ContainsAny(r.ListenAddr, " \t\r\n") || strings.ContainsAny(r.TargetAddr, " \t\r\n") {
+		return errors.New("转发地址不能带空格或换行")
 	}
 	if r.ListenPort < 1 || r.ListenPort > 65535 {
 		return errors.New("监听端口要在 1-65535 之间")

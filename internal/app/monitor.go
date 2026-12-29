@@ -41,16 +41,17 @@ type monView struct {
 
 	procs []monitor.Proc
 
-	iface     string
-	ifaces    []monitor.IfaceRate // 全部网卡速率，下拉每行显示
-	rxRate    float64
-	txRate    float64
-	rateKnown bool
-	netRx     []float64
-	netTx     []float64
-	netMax    float64
-	netTimes  []time.Time          // 与 netRx/netTx 等长，悬停浮层显示时刻
-	hists     map[string]ifaceHist // 各网卡自己的速率历史，切网卡立刻换图
+	iface      string
+	ifaces     []monitor.IfaceRate // 全部网卡速率，下拉每行显示
+	rxRate     float64
+	txRate     float64
+	rateKnown  bool
+	ratesKnown bool // 本轮有差值基线（hasPrev），切网卡时 rateKnown 跟它走
+	netRx      []float64
+	netTx      []float64
+	netMax     float64
+	netTimes   []time.Time          // 与 netRx/netTx 等长，悬停浮层显示时刻
+	hists      map[string]ifaceHist // 各网卡自己的速率历史，切网卡立刻换图
 
 	latencyMs float64
 	latKnown  bool
@@ -122,7 +123,8 @@ func applyIfaceToView(v *monView, sel string) *monView {
 	out.rxRate, out.txRate, out.rateKnown = 0, 0, false
 	for _, r := range v.ifaces {
 		if r.Name == out.iface {
-			out.rxRate, out.txRate, out.rateKnown = r.RxPerSec, r.TxPerSec, true
+			// 没差值基线时速率是 0 占位，不冒充已知速率。
+			out.rxRate, out.txRate, out.rateKnown = r.RxPerSec, r.TxPerSec, v.ratesKnown || v.rateKnown
 		}
 	}
 	if h, ok := v.hists[out.iface]; ok {
@@ -611,28 +613,32 @@ func (a *app) ifaceSelect() {
 	})
 	sel.Popup(func(panel ui.Element) {
 		panel.Style(popoverPanel, s.Width(196), s.Padding(space2), s.Gap(space1))
-		for _, name := range a.monIfaces.Peek() {
-			name := name
-			label := name
-			sel.Item(name).Label(label).Checked(a.mon().iface == name).Style(s.Direction(s.Horizontal), s.Height(24),
-				s.Padding(0, space4), s.Gap(space3), s.Align(s.Center), s.Radius(radiusSmall),
-				s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).Children(func() {
-				ui.Row().Style(s.Width(12), s.NoShrink(true)).Children(func() {
-					ui.Show(func() bool { return a.mon().iface == name }, func() {
-						ui.Icon(iconSized(iconCheck, 12)).Style(s.FontSize(textCaption), s.TextColor(cAccent))
+		// Dynamic 订阅网卡列表：弹出期间采集到新网卡/切标签，
+		// 列表随 monIfaces 更新，不停留在打开时的快照。
+		ui.Dynamic(func() {
+			for _, name := range a.monIfaces.Get() {
+				name := name
+				label := name
+				sel.Item(name).Label(label).Checked(a.mon().iface == name).Style(s.Direction(s.Horizontal), s.Height(24),
+					s.Padding(0, space4), s.Gap(space3), s.Align(s.Center), s.Radius(radiusSmall),
+					s.Cursor(s.CursorPointer), s.Hover(s.Background(cHover)), s.Pressed(s.Background(cPressed))).Children(func() {
+					ui.Row().Style(s.Width(12), s.NoShrink(true)).Children(func() {
+						ui.Show(func() bool { return a.mon().iface == name }, func() {
+							ui.Icon(iconSized(iconCheck, 12)).Style(s.FontSize(textCaption), s.TextColor(cAccent))
+						})
 					})
-				})
-				ui.Text(label).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MaxLines(1))
-				ui.Text(func() string {
-					for _, r := range a.mon().ifaces {
-						if r.Name == name {
-							return "↑" + monitor.Compact(r.TxPerSec) + " ↓" + monitor.Compact(r.RxPerSec)
+					ui.Text(label).Style(s.FontSize(textBody), s.TextColor(cText), s.Grow(1), s.MaxLines(1))
+					ui.Text(func() string {
+						for _, r := range a.mon().ifaces {
+							if r.Name == name {
+								return "↑" + monitor.Compact(r.TxPerSec) + " ↓" + monitor.Compact(r.RxPerSec)
+							}
 						}
-					}
-					return ""
-				}).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
-			})
-		}
+						return ""
+					}).Style(mono, s.FontSize(textCaption), s.TextColor(cMuted), s.MaxLines(1), s.NoShrink(true))
+				})
+			}
+		})
 	})
 }
 
@@ -863,9 +869,9 @@ func (a *app) showSysInfo() {
 		info, err := monitor.ParseSysInfo(out)
 		if err != nil {
 			msg := "没能从服务器拿到系统信息。确认连接正常后，再点一次「系统信息」重试。"
-			runOnMain(func() {
+			a.onMainIfCurrent(t, snap, func() {
 				if a.sysInfoSeq.Load() != seq || a.active() != t {
-					return // 已切标签，旧结果不弹窗
+					return // 已切标签/重连换会话，旧结果不弹窗
 				}
 				if runErr != nil {
 					errorDialogRaw("系统信息拉取失败", msg, runErr.Error())
@@ -951,6 +957,15 @@ func (st *monState) failView(host string) *monView {
 		v.status, v.stale = "", false
 	}
 	return &v
+}
+
+// clampUsedKB 已用 = 总量-可用，钳到 [0,总量]：采样字段异常
+// （可用>总量）不显示负数/超 100%。
+func clampUsedKB(total, free uint64) uint64 {
+	if free >= total {
+		return 0
+	}
+	return total - free
 }
 
 // monBoostDelay 连接/切标签首轮后补采的延迟：CPU/网速要两次采样差值，
@@ -1142,12 +1157,14 @@ func (a *app) monitorLoop() {
 		now := time.Now()
 		v := &monView{host: host, hasData: true, uptime: monitor.UptimeShort(cur.Uptime),
 			load: cur.Load}
-		memUsed := cur.MemTotalKB - cur.MemAvailKB
-		v.memPct = float64(memUsed) / float64(cur.MemTotalKB) * 100
+		memUsed := clampUsedKB(cur.MemTotalKB, cur.MemAvailKB)
+		if cur.MemTotalKB > 0 {
+			v.memPct = float64(memUsed) / float64(cur.MemTotalKB) * 100
+		}
 		v.memText = monitor.Compact(float64(memUsed)*1024) + "/" +
 			monitor.Compact(float64(cur.MemTotalKB)*1024)
 		if cur.SwapTotalKB > 0 {
-			swapUsed := cur.SwapTotalKB - cur.SwapFreeKB
+			swapUsed := clampUsedKB(cur.SwapTotalKB, cur.SwapFreeKB)
 			v.swapPct = float64(swapUsed) / float64(cur.SwapTotalKB) * 100
 			v.swapText = monitor.Compact(float64(swapUsed)*1024) + "/" +
 				monitor.Compact(float64(cur.SwapTotalKB)*1024)
@@ -1173,22 +1190,27 @@ func (a *app) monitorLoop() {
 		}
 		v.iface = monitor.PickIface(rates, a.getSettings().MonitorIface)
 		v.ifaces = rates
+		v.ratesKnown = hasPrev
 		for _, r := range rates {
 			if r.Name == v.iface && hasPrev {
 				v.rxRate, v.txRate, v.rateKnown = r.RxPerSec, r.TxPerSec, true
 			}
 		}
-		if v.rateKnown {
-			h := st.hists[v.iface]
-			if h == nil {
-				h = &ifaceHistState{rx: monitor.NewHistory(histCap), tx: monitor.NewHistory(histCap)}
-				st.hists[v.iface] = h
-			}
-			h.rx.Push(v.rxRate)
-			h.tx.Push(v.txRate)
-			h.times = append(h.times, now)
-			if len(h.times) > histCap {
-				h.times = h.times[len(h.times)-histCap:]
+		if hasPrev {
+			// 全部网卡都记历史：切网卡立刻有完整曲线，
+			// 不只记当前选中那块。
+			for _, r := range rates {
+				h := st.hists[r.Name]
+				if h == nil {
+					h = &ifaceHistState{rx: monitor.NewHistory(histCap), tx: monitor.NewHistory(histCap)}
+					st.hists[r.Name] = h
+				}
+				h.rx.Push(r.RxPerSec)
+				h.tx.Push(r.TxPerSec)
+				h.times = append(h.times, now)
+				if len(h.times) > histCap {
+					h.times = h.times[len(h.times)-histCap:]
+				}
 			}
 		}
 		st.latHist.Push(float64(latency) / float64(time.Millisecond))

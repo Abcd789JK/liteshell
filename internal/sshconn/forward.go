@@ -108,6 +108,13 @@ func (s *Session) ForwardStatus() []ForwardStatus {
 func (s *Session) startForwards(rules []ForwardRule, deadline time.Time, stageCap time.Duration) {
 	for _, r := range rules {
 		st := ForwardStatus{Rule: r}
+		if r.Type != ForwardLocal && r.Type != ForwardRemote && r.Type != ForwardDynamic {
+			st.Err = "转发类型不对：" + r.Type
+			s.fwdMu.Lock()
+			s.fwdStatus = append(s.fwdStatus, st)
+			s.fwdMu.Unlock()
+			continue
+		}
 		if r.Disabled {
 			s.fwdMu.Lock()
 			s.fwdStatus = append(s.fwdStatus, st)
@@ -212,12 +219,15 @@ func (s *Session) acceptForward(ln net.Listener, r ForwardRule) {
 	}
 }
 
-func (s *Session) trackConn(c net.Conn) func() {
+// trackConn 登记转发连接，转发已关返回 false 并关掉该连接：
+// 调用方拨号前先登记入站、拨号后登记目标，任一 false 就放弃，
+// 不让 CloseForwards 之后拨出的连接无人管理地残留。
+func (s *Session) trackConn(c net.Conn) (func(), bool) {
 	s.fwdMu.Lock()
 	if s.fwdClosed {
 		s.fwdMu.Unlock()
-		c.Close() // 转发已关，别把连接塞回已清空的表里残留
-		return func() {}
+		c.Close()
+		return func() {}, false
 	}
 	if s.fwdConns == nil {
 		s.fwdConns = map[net.Conn]struct{}{}
@@ -228,7 +238,7 @@ func (s *Session) trackConn(c net.Conn) func() {
 		s.fwdMu.Lock()
 		delete(s.fwdConns, c)
 		s.fwdMu.Unlock()
-	}
+	}, true
 }
 
 // dialSSH 带超时经 SSH 拨目标，超时放弃等待（连接晚到自动关）。
@@ -257,7 +267,11 @@ func (s *Session) dialSSH(addr string) (net.Conn, error) {
 
 func (s *Session) handleForward(c net.Conn, r ForwardRule) {
 	defer c.Close()
-	defer s.trackConn(c)()
+	untrack, ok := s.trackConn(c)
+	if !ok {
+		return // 转发已关，拨号前就放弃
+	}
+	defer untrack()
 	var target net.Conn
 	var err error
 	switch r.Type {
@@ -272,7 +286,11 @@ func (s *Session) handleForward(c net.Conn, r ForwardRule) {
 		return
 	}
 	defer target.Close()
-	defer s.trackConn(target)()
+	untrackTarget, ok := s.trackConn(target)
+	if !ok {
+		return // 拨号期间转发被关，目标连接随 defer 关掉
+	}
+	defer untrackTarget()
 	proxyConns(c, target)
 }
 
@@ -321,26 +339,31 @@ func proxyConns(a, b net.Conn) {
 			}
 		}
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			cw.CloseWrite()
+			_ = cw.CloseWrite()
+		} else {
+			dst.Close()
 		}
 		done <- struct{}{}
 	}
 	go copyHalf(a, b)
 	go copyHalf(b, a)
 	<-done
-	// 一方向已结束，另一方向只给有界宽限，不无限占转发槽。
+	// 一方向已结束（半关闭），另一方向只给硬截止宽限：到点直接
+	// 关两端。不能靠空闲看门狗——对端持续发数据会不断刷新
+	// activity，半关闭连接就能无限占转发槽。
 	grace := forwardIdleTimeout
 	if grace > 30*time.Second {
 		grace = 30 * time.Second
 	}
-	deadline := time.Now().Add(grace).UnixNano()
-	for {
-		old := activity.Load()
-		if old <= deadline || activity.CompareAndSwap(old, deadline) {
-			break
-		}
+	timer := time.NewTimer(grace)
+	select {
+	case <-done:
+		timer.Stop()
+	case <-timer.C:
+		a.Close()
+		b.Close()
+		<-done
 	}
-	<-done
 	close(stopWatch)
 }
 

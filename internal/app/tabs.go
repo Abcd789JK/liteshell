@@ -67,11 +67,26 @@ func (a *app) sendQuick(c commands.Command) {
 		a.cmdSendHint.Set("")
 	}
 	if commands.NeedsConfirm(c.Name) && a.getSettings().DangerConfirm {
-		a.pendingCmd = c.Command
+		t := a.active()
+		a.pendingCmd, a.pendingTab, a.pendingGen = c.Command, t, t.snapshot().gen
 		a.confirmOpen.Set(true)
 		return
 	}
 	a.sendToActive(c.Command)
+}
+
+// confirmPendingCmd 危险命令确认只发回打开确认时的标签/代数，
+// 确认期间切标签或重连不发错主机。
+func (a *app) confirmPendingCmd() {
+	t, gen, cmd := a.pendingTab, a.pendingGen, a.pendingCmd
+	a.pendingCmd, a.pendingTab = "", nil
+	if t == nil || a.active() != t || t.snapshot().gen != gen || !canSend(t) {
+		if a.cmdSendHint != nil {
+			a.cmdSendHint.Set("标签或连接已变化，命令未发送")
+		}
+		return
+	}
+	t.term.Send([]byte(cmd + "\r"))
 }
 
 // sendToActive 等价在当前终端键入命令加回车，断开时不静默吞。
@@ -168,6 +183,13 @@ func (a *app) markExitedGen(t *tab, gen int64) {
 // 监控先显示该标签缓存的快照（历史图也在里面），再唤醒立即采集一轮，
 // 不等下一个轮询周期；跟随 cd 的目录查询也在同一轮里做。
 func (a *app) setActive(id string) {
+	if a.activeTab.Peek() != id {
+		// 过滤词/树右键选中是界面全局态，切标签不清会串到新标签。
+		if a.fileFilter != nil {
+			a.fileFilter.Set("")
+		}
+		a.treeSel = ""
+	}
 	a.activeTab.Set(id)
 	a.retargetFind(id)
 	a.showFiles()
@@ -201,6 +223,8 @@ func (a *app) showMonCache() {
 			v = applyIfaceToView(v, a.getSettings().MonitorIface)
 			a.monIfaces.Set(t.monIfaces)
 			a.monIfaceSel.Set(a.getSettings().MonitorIface)
+		} else {
+			a.monIfaces.Set(nil) // 无缓存别留上个标签的网卡列表
 		}
 		a.monData.Set(v)
 	case t.monCache != nil:
@@ -209,6 +233,7 @@ func (a *app) showMonCache() {
 		a.monIfaceSel.Set(a.getSettings().MonitorIface)
 	default:
 		a.monData.Set(&monView{host: t.host, status: "采集中…"})
+		a.monIfaces.Set(nil)
 	}
 }
 
@@ -241,7 +266,20 @@ func (a *app) closeTabUI(t *tab) {
 	a.closeTab(t)
 }
 
+// containsTab 标签是否还在列表里（closeTab 存活守卫用，不看 closed）。
+func containsTab(tabs []*tab, t *tab) bool {
+	for _, x := range tabs {
+		if x == t {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) closeTab(t *tab) {
+	if t == nil || !containsTab(a.tabs.Peek(), t) {
+		return // 已关/不在列表：重复关不重复取消传输与关会话
+	}
 	t.autoGen++
 	a.cancelTabTransfers(t)
 	old := t.invalidateSnap(true)

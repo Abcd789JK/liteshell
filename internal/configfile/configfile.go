@@ -84,8 +84,42 @@ func Encode(alias any, extra Extra) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Strip 去掉 Extra 里指定字段（不分大小写），如密码类字段不回写。
+// Strip 去掉 Extra 里指定字段（不分大小写、精确匹配）。
 func (e Extra) Strip(keys ...string) Extra {
+	drop := map[string]bool{}
+	for _, k := range keys {
+		drop[strings.ToLower(k)] = true
+	}
+	return e.stripMatching(func(k string) bool { return drop[strings.ToLower(k)] })
+}
+
+// StripContains 去掉 Extra 里字段名包含任一关键词的字段（不分大小写，
+// 忽略 -/_/空格）：myPassword、aws_secret_access_key、private-key 这类
+// 变体名也剥，凭据类未知字段不回写。代价是 tokenCount 这类无害字段
+// 也会被剥——凭据防泄漏优先，未知字段本就不是本版本的数据。
+func (e Extra) StripContains(keys ...string) Extra {
+	var needles []string
+	for _, k := range keys {
+		if n := normalizeKey(k); n != "" {
+			needles = append(needles, n)
+		}
+	}
+	return e.stripMatching(func(k string) bool {
+		nk := normalizeKey(k)
+		for _, n := range needles {
+			if strings.Contains(nk, n) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func normalizeKey(k string) string {
+	return strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToLower(k))
+}
+
+func (e Extra) stripMatching(dropKey func(string) bool) Extra {
 	if e == "" {
 		return e
 	}
@@ -93,16 +127,12 @@ func (e Extra) Strip(keys ...string) Extra {
 	if err := json.Unmarshal([]byte(e), &fields); err != nil {
 		return e
 	}
-	drop := map[string]bool{}
-	for _, k := range keys {
-		drop[strings.ToLower(k)] = true
-	}
 	var stripValue func(raw json.RawMessage) json.RawMessage
 	stripValue = func(raw json.RawMessage) json.RawMessage {
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &obj); err == nil {
 			for k, v := range obj {
-				if drop[strings.ToLower(k)] {
+				if dropKey(k) {
 					delete(obj, k)
 				} else {
 					obj[k] = stripValue(v)
@@ -127,7 +157,7 @@ func (e Extra) Strip(keys ...string) Extra {
 		return raw
 	}
 	for k, v := range fields {
-		if drop[strings.ToLower(k)] {
+		if dropKey(k) {
 			delete(fields, k)
 		} else {
 			fields[k] = stripValue(v)
@@ -178,34 +208,44 @@ func knownKeys(v any) map[string]bool {
 
 // Lock 跨进程文件锁（path.lock 独占创建）：多实例同时改同一配置
 // 时串行化读-改-写。等 5 秒拿不到报错；锁文件超过 30 秒没动静
-// 视为上个进程崩了留下的，清掉重试。返回解锁函数。
+// 视为上个进程崩了留下的，原子夺取后重试。返回解锁函数。
 func Lock(path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	lockPath := path + ".lock"
-	var tokenB [8]byte
-	_, _ = rand.Read(tokenB[:])
-	token := hex.EncodeToString(tokenB[:])
+	token := randToken()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
 			_, _ = f.WriteString(token)
 			f.Close()
-			return func() {
-				// 只删自己那把锁，防误删别人刚拿到的。
-				if data, err := os.ReadFile(lockPath); err == nil && string(data) == token {
-					_ = os.Remove(lockPath)
+			stopBeat := make(chan struct{})
+			go func() {
+				tick := time.NewTicker(10 * time.Second)
+				defer tick.Stop()
+				for {
+					select {
+					case <-stopBeat:
+						return
+					case <-tick.C:
+						if data, err := os.ReadFile(lockPath); err == nil && string(data) == token {
+							now := time.Now()
+							_ = os.Chtimes(lockPath, now, now)
+						}
+					}
 				}
+			}()
+			return func() {
+				close(stopBeat)
+				removeLockIfToken(lockPath, token)
 			}, nil
 		}
 		if !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
-		if fi, serr := os.Stat(lockPath); serr == nil &&
-			time.Since(fi.ModTime()) > 30*time.Second {
-			_ = os.Remove(lockPath) // 陈旧锁，崩溃残留
+		if stealStaleLock(lockPath) {
 			continue
 		}
 		if time.Now().After(deadline) {
@@ -213,6 +253,73 @@ func Lock(path string) (func(), error) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func randToken() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// stealStaleLock 原子夺取陈旧锁：先记下 token 与 mtime，再 rename
+// 到唯一临时名（rename 是原子的，两个夺取者只有一个成功），核对
+// 夺到的确是刚看到的那把陈旧锁才删；若期间旧锁已被释放、新锁
+// 已建（token 变了或 mtime 不再陈旧），把误夺的新锁用硬链接
+// 还原回原位（Link 不覆盖已有文件），不删别人的新锁。
+// 返回 true 表示锁位已空、可立即重试独占创建。
+func stealStaleLock(lockPath string) bool {
+	fi, err := os.Stat(lockPath)
+	if err != nil || time.Since(fi.ModTime()) <= 30*time.Second {
+		return false
+	}
+	seen, err := os.ReadFile(lockPath)
+	if err != nil {
+		return false
+	}
+	stolen := lockPath + ".stolen-" + randToken()
+	if err := os.Rename(lockPath, stolen); err != nil {
+		return false // 被别人先夺走或刚释放
+	}
+	data, rerr := os.ReadFile(stolen)
+	sfi, serr := os.Stat(stolen)
+	if rerr == nil && serr == nil && string(data) == string(seen) &&
+		time.Since(sfi.ModTime()) > 30*time.Second {
+		_ = os.Remove(stolen) // 确认是陈旧锁，夺取成功
+		return true
+	}
+	// 误夺了新锁：还原。原位已被占时等对方释放后再链回去，
+	// 不能直接删掉——那会让锁主以为自己还持锁、别人却能进。
+	for i := 0; ; i++ {
+		if err := os.Link(stolen, lockPath); err == nil {
+			_ = os.Remove(stolen)
+			return false
+		}
+		if i > 100 { // 约 5 秒还还不回去只能放弃，锁主心跳/解锁 token 核对兜底
+			_ = os.Remove(stolen)
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// removeLockIfToken 只删自己那把锁：rename 到唯一名后核对 token，
+// 不是自己的（已被夺取、新锁已建）就硬链接还原，防误删新锁。
+func removeLockIfToken(lockPath, token string) {
+	mine := lockPath + ".unlock-" + randToken()
+	if err := os.Rename(lockPath, mine); err != nil {
+		return
+	}
+	if data, err := os.ReadFile(mine); err == nil && string(data) == token {
+		_ = os.Remove(mine)
+		return
+	}
+	for i := 0; i <= 100; i++ {
+		if err := os.Link(mine, lockPath); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = os.Remove(mine)
 }
 
 // WriteAtomic 写临时文件、落盘后再 rename 替换，失败不破坏原文件、不留临时文件。
@@ -223,6 +330,23 @@ func WriteAtomic(path string, data []byte) error {
 		return err
 	}
 	defer unlock()
+	return WriteAtomicHeld(path, data)
+}
+
+// WriteAtomicIfAbsent 只在文件不存在时原子写（迁移/首次创建用）：
+// 锁内查存在性，文件已存在返回 fs.ErrExist 且不覆盖，
+// 防 Stat 检查与写入之间的竞态把别人刚写的文件冲掉。
+func WriteAtomicIfAbsent(path string, data []byte) error {
+	unlock, err := Lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := os.Stat(path); err == nil {
+		return fmt.Errorf("%s: %w", path, fs.ErrExist)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	return WriteAtomicHeld(path, data)
 }
 

@@ -418,7 +418,7 @@ func TestShutdownCancelsAndWakes(t *testing.T) {
 	}()
 	pwDone := make(chan string, 1)
 	go func() {
-		pw, _ := a.promptPassword("输入密码", "测试")
+		pw, _, _ := a.promptPassword("输入密码", "测试")
 		pwDone <- pw
 	}()
 	waitFor(t, "弹窗与手输就绪", func() bool {
@@ -461,7 +461,7 @@ func TestShutdownCancelsAndWakes(t *testing.T) {
 	if got := a.alertsMain.ask(&alertReq{title: "x", buttons: []alertButton{{label: "取消"}}}); got != 0 {
 		t.Fatal("关窗后 ask 应立即回取消")
 	}
-	if pw, _ := a.promptPassword("输入密码", "测试"); pw != "" {
+	if pw, _, _ := a.promptPassword("输入密码", "测试"); pw != "" {
 		t.Fatal("关窗后手输应立即回取消")
 	}
 	// 关窗后拨号完成开标签：不装回。

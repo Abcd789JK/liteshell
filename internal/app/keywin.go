@@ -30,6 +30,10 @@ func (a *app) openKeyWindow() {
 	setWindowIcon(win)
 	a.keyWin = win
 	win.OnClosed(func() {
+		if a.alertsKey != nil {
+			a.alertsKey.cancelAll()
+			a.alertsKey.reset()
+		}
 		if a.keyWin == win {
 			a.keyWin = nil
 		}
@@ -42,7 +46,8 @@ var keyInfoCache = map[string]string{}
 
 func keyInfoText(e store.KeyEntry) string {
 	key := e.ID + "|" + e.Path
-	if fi, err := os.Stat(e.Path); err == nil {
+	fi, statErr := os.Stat(e.Path)
+	if statErr == nil {
 		key += "|" + fi.ModTime().String() + "|" + fmt.Sprint(fi.Size())
 	}
 	if v, ok := keyInfoCache[key]; ok {
@@ -58,7 +63,11 @@ func keyInfoText(e store.KeyEntry) string {
 	default:
 		text = "读不了：" + err.Error()
 	}
-	keyInfoCache[key] = text
+	if statErr == nil {
+		// Stat 失败（文件暂时不在/权限）不缓存：文件回来后下次重解析，
+		// 不把一次失败的「读不了」钉死在无 mtime 的键上。
+		keyInfoCache[key] = text
+	}
 	return text
 }
 
