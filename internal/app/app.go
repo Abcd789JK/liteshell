@@ -416,6 +416,8 @@ type findState struct {
 	findTabID   string // 查找作用的标签，切标签时迁移
 	confirmOpen *ui.Signal[bool]
 	pendingCmd  string
+	pendingTab  *tab
+	pendingGen  int64
 }
 
 // monitorState 监控列状态。
@@ -746,7 +748,9 @@ func newApp(cfgPath string, cfg *store.Config, known *knownhosts.Store,
 func openCrashLog(crashPath string) (*os.File, error) {
 	if fi, err := os.Lstat(crashPath); err == nil {
 		if !fi.Mode().IsRegular() {
-			_ = os.Rename(crashPath, crashPath+".bad")
+			if err := os.Rename(crashPath, crashPath+".bad"); err != nil {
+				return nil, err
+			}
 		} else if fi.Size() > 1<<20 {
 			_ = os.Remove(crashPath + ".old")
 			_ = os.Rename(crashPath, crashPath+".old")

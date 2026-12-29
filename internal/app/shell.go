@@ -56,7 +56,7 @@ func (a *app) view() {
 	a.alertsMain.mount()
 	alertDialog(a.confirmOpen, "发送这条命令？", func() string { return "这条带 ⚠️，多半是删除类操作，确认再发。" },
 		ui.AlertButton{Label: "取消"},
-		ui.AlertButton{Label: "发送", Destructive: true, OnClick: func() { a.sendToActive(a.pendingCmd) }})
+		ui.AlertButton{Label: "发送", Destructive: true, OnClick: func() { a.confirmPendingCmd() }})
 	alertDialog(a.closeTabOpen, "关闭这个标签？",
 		func() string {
 			if a.closeTabTarget != nil {

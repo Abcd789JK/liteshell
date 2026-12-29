@@ -231,7 +231,7 @@ func (s *Settings) TouchRecent(id string) {
 
 // RemoveRecent 从最近列表去掉一条（连接被删除时）。
 func (s *Settings) RemoveRecent(id string) {
-	out := s.RecentConnections[:0]
+	out := make([]string, 0, len(s.RecentConnections))
 	for _, old := range s.RecentConnections {
 		if old != id {
 			out = append(out, old)

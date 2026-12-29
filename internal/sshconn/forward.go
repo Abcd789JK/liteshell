@@ -108,6 +108,13 @@ func (s *Session) ForwardStatus() []ForwardStatus {
 func (s *Session) startForwards(rules []ForwardRule, deadline time.Time, stageCap time.Duration) {
 	for _, r := range rules {
 		st := ForwardStatus{Rule: r}
+		if r.Type != ForwardLocal && r.Type != ForwardRemote && r.Type != ForwardDynamic {
+			st.Err = "转发类型不对：" + r.Type
+			s.fwdMu.Lock()
+			s.fwdStatus = append(s.fwdStatus, st)
+			s.fwdMu.Unlock()
+			continue
+		}
 		if r.Disabled {
 			s.fwdMu.Lock()
 			s.fwdStatus = append(s.fwdStatus, st)
@@ -321,7 +328,9 @@ func proxyConns(a, b net.Conn) {
 			}
 		}
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			cw.CloseWrite()
+			_ = cw.CloseWrite()
+		} else {
+			dst.Close()
 		}
 		done <- struct{}{}
 	}

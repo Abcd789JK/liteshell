@@ -193,7 +193,24 @@ func Lock(path string) (func(), error) {
 		if err == nil {
 			_, _ = f.WriteString(token)
 			f.Close()
+			stopBeat := make(chan struct{})
+			go func() {
+				tick := time.NewTicker(10 * time.Second)
+				defer tick.Stop()
+				for {
+					select {
+					case <-stopBeat:
+						return
+					case <-tick.C:
+						if data, err := os.ReadFile(lockPath); err == nil && string(data) == token {
+							now := time.Now()
+							_ = os.Chtimes(lockPath, now, now)
+						}
+					}
+				}
+			}()
 			return func() {
+				close(stopBeat)
 				// 只删自己那把锁，防误删别人刚拿到的。
 				if data, err := os.ReadFile(lockPath); err == nil && string(data) == token {
 					_ = os.Remove(lockPath)

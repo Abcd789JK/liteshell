@@ -190,6 +190,15 @@ func (s *transferScope) addLocalCloser(c io.Closer) func() {
 // 解析失败（父目录不存在等）退回规范路径，不挡传输本身。
 func (s *transferScope) remoteLockPath(remote string) string {
 	clean := path.Clean(remote)
+	// 目标本身是链接时解析到真实文件，别名与真名同一把锁。
+	if li, err := s.client.c.Lstat(clean); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		if target, err := s.client.c.ReadLink(clean); err == nil {
+			if !path.IsAbs(target) {
+				target = path.Join(path.Dir(clean), target)
+			}
+			clean = path.Clean(target)
+		}
+	}
 	real := s.resolveRemoteDir(path.Dir(clean))
 	s.touch()
 	if real == "" {
@@ -236,6 +245,25 @@ func (s *transferScope) resolveRemoteDir(dir string) string {
 		}
 	}
 	return cur
+}
+
+// ResolveRemotePath 逐级解析远程路径符号链接（含末级），失败退回原路径。
+func (c *Client) ResolveRemotePath(p string) string {
+	s := &transferScope{client: c}
+	clean := path.Clean(p)
+	if li, err := c.c.Lstat(clean); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		if target, err := c.c.ReadLink(clean); err == nil {
+			if !path.IsAbs(target) {
+				target = path.Join(path.Dir(clean), target)
+			}
+			clean = path.Clean(target)
+		}
+	}
+	real := s.resolveRemoteDir(path.Dir(clean))
+	if real == "" {
+		return clean
+	}
+	return path.Join(real, path.Base(clean))
 }
 
 // localLockPath 解析本地父目录的真实路径，别名路径算同一把锁。

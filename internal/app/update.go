@@ -80,7 +80,7 @@ func updateCheckResult(cur string, rel *update.Release, err error) (status, deta
 func (a *app) downloadUpdate(asset update.Asset) {
 	u := a.upd
 	rel := u.rel
-	if rel == nil {
+	if rel == nil || u.status.Peek() == "downloading" {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -151,6 +151,9 @@ func (c *Client) ChmodRecursive(root string, perm uint32) (int, error) {
 
 // ChmodRecursiveCtx 同 ChmodRecursive，带 ctx 与条目上限。
 func (c *Client) ChmodRecursiveCtx(ctx context.Context, root string, perm uint32) (int, error) {
+	if IsProtectedPath(root) {
+		return 0, fmt.Errorf("%s 是系统关键目录，拒绝递归修改权限", root)
+	}
 	scope, err := c.beginTransfer(ctx)
 	if err != nil {
 		return 0, err
@@ -181,7 +184,6 @@ func (c *Client) chmodRecursiveCtx(scope *transferScope, root string, perm uint3
 		if paths[i] == root {
 			p = perm
 		}
-		changed++
 		if err := c.Chmod(paths[i], p); err != nil {
 			if cerr := scope.check(); cerr != nil {
 				return changed, cerr
@@ -190,6 +192,8 @@ func (c *Client) chmodRecursiveCtx(scope *transferScope, root string, perm uint3
 			if firstErr == nil {
 				firstErr = fmt.Errorf("%s：%w", paths[i], err)
 			}
+		} else {
+			changed++
 		}
 	}
 	if failed > 0 {

@@ -38,11 +38,12 @@ func (d diskFile) MarshalJSON() ([]byte, error) {
 
 // Store 是一份命令历史。方法带锁，主线程外调用也安全。
 type Store struct {
-	path   string
-	mu     sync.Mutex
-	cmds   []string // 最旧在前、最新在后，与文件一致
-	extra  configfile.Extra
-	broken bool // Load 失败过：Add 只记内存，不覆盖坏文件
+	path    string
+	mu      sync.Mutex
+	cmds    []string // 最旧在前、最新在后，与文件一致
+	extra   configfile.Extra
+	broken  bool     // Load 失败过：Add 只记内存，不覆盖坏文件
+	pending []string // 落盘失败待补写的条目
 }
 
 // Load 读历史；文件不存在返回空 Store 不报错。
@@ -68,7 +69,7 @@ func Load(path string) (*Store, error) {
 	return s, nil
 }
 
-var sensitiveRe = regexp.MustCompile(`(?i)(password|passwd|token|secret|api[_-]?key|authorization|bearer)\s*[:= ]|://[^/\s:@]+:[^/\s@]+@|sshpass\s+-p`)
+var sensitiveRe = regexp.MustCompile(`(?i)(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|authorization|bearer|credential)[\w-]*\s*[:= ]|://[^/\s:@]+:[^/\s@]+@|sshpass\s+-p|\b(mysql|mariadb|mysqldump)\b[^\n]*\s-p\S|\bcurl\b[^\n]*\s(-u|--user)\s*\S+:\S|BEGIN [A-Z ]*PRIVATE KEY`)
 
 // LooksSensitive 命令里像带密码/令牌：历史不落盘，快捷命令保存时提醒。
 func LooksSensitive(cmd string) bool { return sensitiveRe.MatchString(cmd) }
@@ -107,12 +108,18 @@ func (s *Store) Add(cmd string) error {
 		s.cmds = s.cmds[len(s.cmds)-MaxEntries:]
 	}
 	if s.broken {
+		if !LooksSensitive(cmd) {
+			s.pending = append(s.pending, cmd)
+		}
 		return errors.New("history.json 是坏的，命令只记在内存里（原文件未覆盖，修好或删掉后重启恢复保存）")
 	}
 	// 跨进程锁内重读合并：另一实例刚记的历史不被覆盖；
 	// 像带密钥的只留内存不落盘。
 	unlock, err := configfile.Lock(s.path)
 	if err != nil {
+		if !LooksSensitive(cmd) {
+			s.pending = append(s.pending, cmd)
+		}
 		return err
 	}
 	defer unlock()
@@ -125,9 +132,10 @@ func (s *Store) Add(cmd string) error {
 			extra = disk.extra
 		}
 	}
-	if !LooksSensitive(cmd) &&
-		(len(diskCmds) == 0 || diskCmds[len(diskCmds)-1] != cmd) {
-		diskCmds = append(diskCmds, cmd)
+	for _, c := range append(append([]string{}, s.pending...), cmd) {
+		if !LooksSensitive(c) && (len(diskCmds) == 0 || diskCmds[len(diskCmds)-1] != c) {
+			diskCmds = append(diskCmds, c)
+		}
 	}
 	if len(diskCmds) > MaxEntries {
 		diskCmds = diskCmds[len(diskCmds)-MaxEntries:]
@@ -136,7 +144,14 @@ func (s *Store) Add(cmd string) error {
 	if err != nil {
 		return err
 	}
-	return configfile.WriteAtomicHeld(s.path, append(data, '\n'))
+	if err := configfile.WriteAtomicHeld(s.path, append(data, '\n')); err != nil {
+		if !LooksSensitive(cmd) {
+			s.pending = append(s.pending, cmd)
+		}
+		return err
+	}
+	s.pending = nil
+	return nil
 }
 
 // List 返回历史副本，最新在前；没有历史返回 nil。

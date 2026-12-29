@@ -16,8 +16,8 @@ func CommandFor(withDisk bool) string {
 	df := ""
 	if withDisk {
 		df = "echo ===DF===; df -Pk; " +
-			"echo ===SVC===; systemctl list-units --type=service --state=running,failed " +
-			"--no-legend --no-pager --plain 2>/dev/null | head -n 100; "
+			"echo ===SVC===; systemctl list-units --type=service --state=failed --no-legend --no-pager --plain 2>/dev/null; systemctl list-units --type=service --state=running " +
+			"--no-legend --no-pager --plain 2>/dev/null | head -n 500; "
 	}
 	return "echo ===STAT===; cat /proc/stat; " +
 		"echo ===MEM===; cat /proc/meminfo; " +
@@ -160,7 +160,9 @@ func Parse(out string) (Sample, error) {
 					break
 				}
 				n := parseUint(f)
-				s.CPUTotal += n
+				if i < 8 { // guest/guest_nice 已计入 user/nice，不重复加
+					s.CPUTotal += n
+				}
 				if i == 3 || i == 4 { // idle + iowait
 					s.CPUIdle += n
 				}
@@ -210,12 +212,17 @@ func Parse(out string) (Sample, error) {
 			for i := 0; i < 3; i++ {
 				var f string
 				f, idx = scanField(trimmed, idx)
-				s.Load[i], _ = strconv.ParseFloat(f, 64)
+				v, _ := strconv.ParseFloat(f, 64)
+				if v >= 0 && v < 1e6 {
+					s.Load[i] = v
+				}
 			}
 		case "UPTIME":
 			f, _ := scanField(trimmed, 0)
 			sec, _ := strconv.ParseFloat(f, 64)
-			s.Uptime = time.Duration(sec * float64(time.Second))
+			if sec >= 0 && sec < 1e12 {
+				s.Uptime = time.Duration(sec * float64(time.Second))
+			}
 		case "DF":
 			if strings.HasPrefix(trimmed, "Filesystem") {
 				continue
@@ -267,6 +274,9 @@ func Parse(out string) (Sample, error) {
 			state := sub
 			if active == "failed" || sub == "failed" {
 				state = "failed"
+			}
+			if len(s.Services) >= 500 {
+				continue
 			}
 			s.Services = append(s.Services, Service{
 				Name: strings.TrimSuffix(name, ".service"), State: state})

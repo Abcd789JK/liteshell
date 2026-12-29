@@ -10,7 +10,7 @@ import (
 
 // Command 一次 exec 拿全部进程的 stat 和 cwd，tab 分隔：pid、stat 原文、cwd。
 const Command = `echo "SELF $$"; for d in /proc/[0-9]*; do p=${d#/proc/}; ` +
-	`s=$(cat "$d/stat" 2>/dev/null) || continue; c=$(readlink "$d/cwd" 2>/dev/null); ` +
+	`s=$(cat "$d/stat" 2>/dev/null) || continue; c=$(readlink "$d/cwd" 2>/dev/null | tr '\n\t' '  '); ` +
 	`printf '%s\t%s\t%s\n' "$p" "$s" "$c"; done`
 
 // Candidate 是一个可能的终端 shell。
@@ -53,7 +53,7 @@ func Parse(out string) []Candidate {
 		}
 		cwd := ""
 		if len(parts) == 3 {
-			cwd = strings.TrimSpace(parts[2])
+			cwd = strings.TrimSuffix(strings.TrimSpace(parts[2]), " (deleted)")
 		}
 		procs = append(procs, proc{pid, ppid, tty, comm, cwd})
 	}

@@ -33,6 +33,7 @@ func (a *app) openEditor(t *tab, e files.Entry) {
 	}
 	remote := files.Join(t.fileDir, e.Name)
 	if e.Size > textfile.MaxSize {
+		release()
 		errorDialog("文件太大",
 			fmt.Sprintf("%s 有 %s，超过 2 MB，不在应用内打开，请下载后编辑。",
 				e.Name, files.FormatSize(e.Size)))
@@ -76,7 +77,7 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 	closed := &atomic.Bool{}
 	ed := &editorWin{alerts: newAlertCenter(), app: a, tab: t, gen: t.snapshot().gen, name: name, remote: remote, ending: ending,
 		buf: buf, st: st, lang: lang, status: status, closed: closed,
-		baseline: files.ContentHash(textfile.Restore(content, ending))}
+		baseline: files.ContentHash([]byte(content))}
 	st.ContextMenu = ed.contextMenu
 	st.OnInput = func(ev editor.InputEvent) bool {
 		if ev.Kind != editor.InputKeyDown {
@@ -142,6 +143,7 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 	})
 	win.OnClosed(func() {
 		closed.Store(true)
+		ed.alerts.cancelAll()
 		if ed.lastW > 0 && ed.lastH > 0 {
 			w, h := ed.lastW, ed.lastH
 			a.updateSettings(func(s *settings.Settings) {
@@ -176,27 +178,32 @@ func (a *app) showEditor(t *tab, name, remote, content, ending string) {
 }
 
 type editorWin struct {
-	lastW    int // 最近一次非最大化窗口宽高，关闭时存设置
-	lastH    int
-	app      *app
-	tab      *tab
-	gen      int64 // 打开时会话代数，保存时不一致不写新会话
-	win      *mygo.Window
-	name     string
-	remote   string
-	ending   string
-	buf      *editor.Buffer
-	st       *editor.State
-	lang     *editor.Language
-	status   *ui.Signal[string]
-	closed   *atomic.Bool
-	saving   atomic.Bool
-	alerts   *alertCenter
-	baseline string // 打开/上次保存时远程内容哈希，保存前查冲突
+	lastW          int // 最近一次非最大化窗口宽高，关闭时存设置
+	lastH          int
+	app            *app
+	tab            *tab
+	gen            int64 // 打开时会话代数，保存时不一致不写新会话
+	win            *mygo.Window
+	name           string
+	remote         string
+	ending         string
+	buf            *editor.Buffer
+	st             *editor.State
+	lang           *editor.Language
+	status         *ui.Signal[string]
+	closed         *atomic.Bool
+	saving         atomic.Bool
+	closing        atomic.Bool
+	closeAfterSave atomic.Bool
+	alerts         *alertCenter
+	baseline       string // 打开/上次保存时远程内容哈希，保存前查冲突
 }
 
 // save 写回远程；closeAfter 为真时保存成功后关窗口。失败弹窗，内容保留。
 func (ed *editorWin) save(closeAfter bool) {
+	if closeAfter {
+		ed.closeAfterSave.Store(true)
+	}
 	if !ed.saving.CompareAndSwap(false, true) {
 		return
 	}
@@ -254,7 +261,7 @@ func (ed *editorWin) save(closeAfter bool) {
 			}
 			ed.buf.MarkSaved()
 			ed.status.Set("已保存 " + time.Now().Format("15:04:05"))
-			if closeAfter {
+			if closeAfter || ed.closeAfterSave.Load() {
 				ed.closed.Store(true)
 				ed.win.Destroy()
 			}
@@ -491,7 +498,11 @@ func (ed *editorWin) requestClose() {
 
 // confirmClose 未保存确认弹窗。
 func (ed *editorWin) confirmClose() {
+	if !ed.closing.CompareAndSwap(false, true) {
+		return
+	}
 	go func() {
+		defer ed.closing.Store(false)
 		defer recoverPanic("编辑")
 		switch ed.alerts.ask(&alertReq{kind: alertConfirm, title: "未保存的修改",
 			body: ed.name + " 改了还没保存。",

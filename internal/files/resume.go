@@ -469,7 +469,7 @@ func permOrDefault(m os.FileMode) os.FileMode {
 	if p := m.Perm(); p != 0 {
 		return p
 	}
-	return 0o644
+	return 0o600
 }
 
 // downKey 下载锁键：同一目标的不同路径写法算同一把锁。
@@ -601,9 +601,9 @@ func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress 
 	defer release()
 	// Open 前 Lstat 拒绝 FIFO/设备（Open FIFO 会阻塞且 ctx 打不断）；
 	// 链接指向普通文件放行。
-	if li, err := os.Lstat(local); err != nil {
+	if li, err := os.Stat(local); err != nil {
 		return err
-	} else if li.Mode()&os.ModeSymlink == 0 && !li.Mode().IsRegular() {
+	} else if !li.Mode().IsRegular() {
 		return fmt.Errorf("%s 不是普通文件，拒绝上传", local)
 	}
 	src, err := os.Open(local)
@@ -662,7 +662,9 @@ func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress 
 	// 是目录/特殊文件报错不碰。
 	if li, err := c.c.Lstat(part); err == nil {
 		if li.Mode()&os.ModeSymlink != 0 {
-			_ = c.c.Remove(part)
+			if err := c.c.Remove(part); err != nil {
+				return fmt.Errorf("远程 %s 是符号链接且删除失败，拒绝跟随写入：%w", part, err)
+			}
 			offset = 0
 		} else if !li.Mode().IsRegular() {
 			return fmt.Errorf("远程 %s 不是普通文件，拒绝写入", part)
@@ -724,7 +726,8 @@ func (c *Client) uploadCtx(scope *transferScope, local, remote string, progress 
 		return err
 	}
 	// 结束复查源没变：变了保留 .part 报错不覆盖。
-	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) {
+	if ni, err := src.Stat(); err != nil || ni.Size() != info.Size() || !ni.ModTime().Equal(info.ModTime()) ||
+		prefixHashScope(scope, src) != srcPrefix {
 		return fmt.Errorf("传输期间源文件发生变化，已保留已传部分，请重试")
 	}
 	if err := scope.check(); err != nil {

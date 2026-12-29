@@ -193,6 +193,17 @@ func (a *app) resolveOne(snap *store.Config, c store.Connection, allowPrompt boo
 			// 私钥没加密或读不了：口令用不上，拨号时自然会报私钥的问题。
 		}
 		passphrase = pw
+	} else if c.Auth == store.AuthKey && keyPath != "" {
+		if _, perr := keyfile.Parse(keyPath, ""); errors.Is(perr, keyfile.ErrPassphraseNeeded) {
+			if !allowPrompt {
+				return sshconn.Config{}, nil, &dialError{title: "私钥有口令", body: "手动填的私钥已加密，去密钥管理登记并填口令，或手动连接时输入。"}
+			}
+			pw, _ := a.promptPassword("输入私钥口令", "「"+c.Name+"」的私钥有口令，输入后直接连接。")
+			if pw == "" {
+				return sshconn.Config{}, nil, &dialError{title: "已取消连接", body: "没有输入私钥口令。"}
+			}
+			passphrase = pw
+		}
 	}
 	proxyPassword := ""
 	if c.ProxyType != "" && c.ProxyUser != "" {

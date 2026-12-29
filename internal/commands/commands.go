@@ -49,7 +49,7 @@ func (g Group) MarshalJSON() ([]byte, error) {
 }
 
 // NeedsConfirm 名字带 ⚠️ 的命令发送前要确认。
-func NeedsConfirm(name string) bool { return strings.Contains(name, "⚠️") }
+func NeedsConfirm(name string) bool { return strings.Contains(name, "⚠") }
 
 // Default 不带任何命令，快捷命令由用户自己写进 commands.json。
 func Default() []Group { return []Group{} }
@@ -106,10 +106,10 @@ func Validate(groups []Group) error {
 			if _, err := validateCommand(c); err != nil {
 				return errors.New("分类「" + name + "」里：" + err.Error())
 			}
-			if seenCmd[c.Name] {
+			if seenCmd[strings.TrimSpace(c.Name)] {
 				return errors.New("分类「" + name + "」里命令「" + c.Name + "」重复了")
 			}
-			seenCmd[c.Name] = true
+			seenCmd[strings.TrimSpace(c.Name)] = true
 		}
 	}
 	return nil

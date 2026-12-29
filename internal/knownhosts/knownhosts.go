@@ -195,6 +195,7 @@ func (s *Store) update(apply func(keys map[string]string) (bool, error)) error {
 
 // Verify 核对指纹：对上放行，第一次问 confirm 后保存，变了返回 ErrMismatch 交上层问用户。
 func (s *Store) Verify(hostport, fingerprint string, confirm func(hostport, fingerprint string) bool) error {
+	_ = s.Load() // 外部改删指纹文件后不靠内存旧信任放行
 	switch s.Check(hostport, fingerprint) {
 	case Match:
 		return nil

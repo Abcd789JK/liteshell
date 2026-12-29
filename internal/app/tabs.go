@@ -67,11 +67,26 @@ func (a *app) sendQuick(c commands.Command) {
 		a.cmdSendHint.Set("")
 	}
 	if commands.NeedsConfirm(c.Name) && a.getSettings().DangerConfirm {
-		a.pendingCmd = c.Command
+		t := a.active()
+		a.pendingCmd, a.pendingTab, a.pendingGen = c.Command, t, t.snapshot().gen
 		a.confirmOpen.Set(true)
 		return
 	}
 	a.sendToActive(c.Command)
+}
+
+// confirmPendingCmd 危险命令确认只发回打开确认时的标签/代数，
+// 确认期间切标签或重连不发错主机。
+func (a *app) confirmPendingCmd() {
+	t, gen, cmd := a.pendingTab, a.pendingGen, a.pendingCmd
+	a.pendingCmd, a.pendingTab = "", nil
+	if t == nil || a.active() != t || t.snapshot().gen != gen || !canSend(t) {
+		if a.cmdSendHint != nil {
+			a.cmdSendHint.Set("标签或连接已变化，命令未发送")
+		}
+		return
+	}
+	t.term.Send([]byte(cmd + "\r"))
 }
 
 // sendToActive 等价在当前终端键入命令加回车，断开时不静默吞。

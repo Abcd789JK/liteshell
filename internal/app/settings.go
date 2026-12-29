@@ -68,6 +68,7 @@ func (a *app) flushSettings() {
 	a.setDirty = false
 	cur := a.settings
 	if a.changedOnDisk(a.settingsPath, a.setStamp) {
+		a.setDirty = true
 		a.setMu.Unlock()
 		a.alertsSet.error("设置已被其他实例修改", "为防互相覆盖本次没落盘。关掉多余的 LiteShell 窗口后重启再改。")
 		return
@@ -75,6 +76,8 @@ func (a *app) flushSettings() {
 	err := cur.Save(a.settingsPath)
 	if err == nil {
 		a.setStamp = stampOf(a.settingsPath)
+	} else {
+		a.setDirty = true
 	}
 	a.setMu.Unlock()
 	if err != nil {

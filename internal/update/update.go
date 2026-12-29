@@ -485,6 +485,7 @@ func Download(ctx context.Context, url, dir, name string, progress func(done, to
 		return "", err
 	}
 	dst := filepath.Join(dir, name)
+	_ = os.Remove(dst)
 	if err := os.Rename(part, dst); err != nil {
 		os.Remove(part)
 		return "", err

@@ -724,14 +724,18 @@ func (c *Client) invalidateTree(dir string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	affected := map[string]bool{dir: true, Parent(dir): true}
+	prefix := dir + "/"
+	if dir == "/" {
+		prefix = "/"
+	}
 	for cached := range c.cache {
-		if cached == dir || strings.HasPrefix(cached, dir+"/") {
+		if cached == dir || strings.HasPrefix(cached, prefix) {
 			affected[cached] = true
 		}
 	}
 	// 在途未缓存的子目录也要作废，不然完成后陈旧结果入缓存。
 	for inflight := range c.calls {
-		if inflight == dir || strings.HasPrefix(inflight, dir+"/") {
+		if inflight == dir || strings.HasPrefix(inflight, prefix) {
 			affected[inflight] = true
 		}
 	}
@@ -1093,6 +1097,9 @@ func (c *Client) uploadDir(scope *transferScope, local, remoteBase string, progr
 		scope.touch()
 		remote := RemoteTarget(remoteBase, local, it.local)
 		if it.isDir {
+			if li, err := c.c.Lstat(remote); err == nil && li.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("远程 %s 是符号链接，整目录上传拒绝跟随写入链接目标", remote)
+			}
 			if err := c.c.MkdirAll(remote); err != nil {
 				return fmt.Errorf("%s: %w", it.local, err)
 			}

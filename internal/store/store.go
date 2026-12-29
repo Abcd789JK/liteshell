@@ -2,7 +2,9 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -86,6 +88,8 @@ type Config struct {
 	Groups      []string     `json:"groups,omitempty"` // 文件夹清单，空文件夹靠它存在
 	Keys        []KeyEntry   `json:"keys,omitempty"`
 	extra       configfile.Extra
+	baseHash    [32]byte // Load/Save 时磁盘内容指纹，多实例覆盖检测
+	baseSet     bool
 }
 
 // sensitiveKeys 是未知字段里也不回写的凭据类字段名。
@@ -287,6 +291,13 @@ func Load(path string) (*Config, error) {
 	if err := cfg.validateIDs(); err != nil {
 		return nil, configfile.WithBrokenBackup(path, data, err)
 	}
+	for i := range cfg.Connections {
+		cfg.Connections[i].Group = strings.TrimSpace(cfg.Connections[i].Group)
+	}
+	for i := range cfg.Groups {
+		cfg.Groups[i] = strings.TrimSpace(cfg.Groups[i])
+	}
+	cfg.baseHash, cfg.baseSet = sha256.Sum256(data), true
 	return &cfg, nil
 }
 
@@ -323,7 +334,26 @@ func (c *Config) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	return configfile.WriteAtomic(path, append(data, '\n'))
+	data = append(data, '\n')
+	unlock, err := configfile.Lock(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if c.baseSet {
+		if disk, rerr := configfile.ReadLimited(path, 16<<20); rerr == nil {
+			if sha256.Sum256(disk) != c.baseHash && !bytes.Equal(disk, data) {
+				return fmt.Errorf("配置文件已被另一个 LiteShell 实例修改，已拒绝覆盖，请重启后重试")
+			}
+		} else if !errors.Is(rerr, fs.ErrNotExist) {
+			return rerr
+		}
+	}
+	if err := configfile.WriteAtomicHeld(path, data); err != nil {
+		return err
+	}
+	c.baseHash, c.baseSet = sha256.Sum256(data), true
+	return nil
 }
 
 // Validate 检查连接字段是否齐全合法。
@@ -389,6 +419,9 @@ func (r ForwardRule) Validate() error {
 	case ForwardLocal, ForwardRemote, ForwardDynamic:
 	default:
 		return errors.New("转发类型不对")
+	}
+	if strings.ContainsAny(r.ListenAddr, " \t\r\n") || strings.ContainsAny(r.TargetAddr, " \t\r\n") {
+		return errors.New("转发地址不能带空格或换行")
 	}
 	if r.ListenPort < 1 || r.ListenPort > 65535 {
 		return errors.New("监听端口要在 1-65535 之间")

@@ -168,7 +168,7 @@ func (a *app) treeMenu(m *ui.Menu, t *tab, dir string) {
 		upload.Disabled(true)
 	}
 	m.Separator()
-	menuAddIcon(m, "修改权限", miLock, ready, func() { a.openChmodPath(t, dir) })
+	menuAddIcon(m, "修改权限", miLock, ready && !root, func() { a.openChmodPath(t, dir) })
 }
 
 // askDelete 普通删除确认，dir 为目标所在目录。
@@ -227,6 +227,15 @@ func (a *app) rmDialog() {
 				go func() {
 					defer recoverPanic("快速删除")
 					defer done()
+					// 中间链接可把非保护字符串指到系统目录，执行前解析真实路径再查。
+					if fc := t.filesClientFor(snap); fc != nil {
+						if real := fc.ResolveRemotePath(p); files.IsProtectedPath(real) {
+							a.onMainIfCurrent(t, snap, func() {
+								errorDialog("不能快速删除 "+p, p+" 实际指向系统关键目录 "+real+"，快速删除拒绝执行。")
+							})
+							return
+						}
+					}
 					out, err := snap.sess.RunCtx(ctx, files.RmCmd(p))
 					a.onMainIfCurrent(t, snap, func() {
 						if err != nil && !isCancelErr(err) {
@@ -548,9 +557,9 @@ func (a *app) packUploadArchive(t *tab, dir string) {
 
 // snapshotArchive 把压缩包复制成 0600 临时快照，防检查后被换。
 func snapshotArchive(ctx context.Context, local string) (string, error) {
-	if li, err := os.Lstat(local); err != nil {
+	if li, err := os.Stat(local); err != nil {
 		return "", err
-	} else if li.Mode()&os.ModeSymlink == 0 && !li.Mode().IsRegular() {
+	} else if !li.Mode().IsRegular() {
 		return "", fmt.Errorf("%s 不是普通文件", local)
 	}
 	src, err := os.Open(local)
@@ -758,6 +767,9 @@ var (
 // archiveIsGzip 按魔数判 gzip，不看后缀：.tar 改名 .tar.gz、
 // gzip 改名 .tar 都能正确解。
 func archiveIsGzip(archive string) (bool, error) {
+	if fi, err := os.Stat(archive); err != nil || !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("%s 不是普通文件", archive)
+	}
 	f, err := os.Open(archive)
 	if err != nil {
 		return false, err
@@ -771,6 +783,9 @@ func archiveIsGzip(archive string) (bool, error) {
 // checkArchiveEntries 解压前扫一遍包内路径：越界路径、指向包外的链接、
 // 链接名之下的条目、设备文件一律拒绝，防写到目标目录外。
 func checkArchiveEntries(archive string) error {
+	if fi, err := os.Stat(archive); err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s 不是普通文件", archive)
+	}
 	f, err := os.Open(archive)
 	if err != nil {
 		return err
