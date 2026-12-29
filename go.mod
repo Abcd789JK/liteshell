@@ -3,7 +3,7 @@ module github.com/Abcd789JK/liteshell
 go 1.27.5
 
 require (
-	github.com/egoist/mygo v1.0.0-beta.14
+	github.com/egoist/mygo v1.0.0-beta.16
 	github.com/pkg/sftp v1.13.13
 	github.com/zalando/go-keyring v0.2.9
 	golang.org/x/crypto v0.62.0
