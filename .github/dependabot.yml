@@ -8,7 +8,7 @@ updates:
     schedule:
       interval: "daily"
       timezone: "Asia/Hong_Kong"
-      time: "02:30"
+      time: "16:50"
     pull-request-branch-name:
       separator: "-"
   - package-ecosystem: "gomod"
@@ -16,6 +16,6 @@ updates:
     schedule:
       interval: "daily"
       timezone: "Asia/Hong_Kong"
-      time: "02:30"
+      time: "16:53"
     pull-request-branch-name:
       separator: "-"
